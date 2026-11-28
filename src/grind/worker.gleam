@@ -451,10 +451,10 @@ pub fn with_abandonment(
 ///   `LeaveUncertain`, and resolve the job from the checker with
 ///   `admin.resolve_uncertain`.
 /// - Return `Error(reason)` to try again later. The next try waits a lease
-///   of the queue, doubling up to one hour; `abandoned.try_number` says
-///   which try this is. A crash, a lost connection or a decision Grind
-///   refuses (a value the output or error codec rejects) is tried again the
-///   same way.
+///   of the queue, doubling up to the larger of one hour and one lease;
+///   `abandoned.try_number` says which try this is. A crash, a lost
+///   connection or a decision Grind refuses (a value the output or error
+///   codec rejects) is tried again the same way.
 /// - `ConfirmFailure` on a worker without an error codec ends the job as a
 ///   failure with no stored error, as the handler's own `Failed` does.
 ///   `AuthorizeReplay` while a cancellation is pending declines the job for
