@@ -432,9 +432,9 @@ pub fn with_abandonment(
 ///
 /// An attempt is abandoned when its lease expires without an
 /// acknowledgement and `with_abandonment` allows no further replay, or when
-/// its handler exceeds its timeout under `HoldUncertain`. A handler's own
-/// `Uncertain` response is not handed over: it already asked for an
-/// operator.
+/// its handler exceeds its timeout or crashes under `HoldUncertain`. A
+/// handler's own `Uncertain` response is not handed over: it already asked
+/// for an operator.
 ///
 /// The queue's consumer calls `settle` with an open transaction on the
 /// runtime's pool and the abandoned job (`grind/abandoned`). It runs under
@@ -451,10 +451,12 @@ pub fn with_abandonment(
 ///   `LeaveUncertain`, and resolve the job from the checker with
 ///   `admin.resolve_uncertain`.
 /// - Return `Error(reason)` to try again later. The next try waits a lease
-///   of the queue, doubling up to one hour; `abandoned.try_number` says
-///   which try this is. A crash, a lost connection or a decision Grind
-///   refuses (a value the output or error codec rejects) is tried again the
-///   same way.
+///   of the queue, doubling up to the larger of one hour and one lease;
+///   `abandoned.try_number` says which try this is. A crash, a lost
+///   connection or a decision Grind refuses (a value the output or error
+///   codec rejects) is tried again the same way, unless the commit had
+///   already succeeded: a lost commit reply leaves the outcome unknown, and
+///   a later take retries only if the job is still due.
 /// - `ConfirmFailure` on a worker without an error codec ends the job as a
 ///   failure with no stored error, as the handler's own `Failed` does.
 ///   `AuthorizeReplay` while a cancellation is pending declines the job for
