@@ -2,8 +2,6 @@
 
 <a id="adr-0021"></a>
 
-> **Amended.** ADR-0022 adds a third abandonment cause, a handler crash, to the closed cause below. ADR-0023 and schema version 15 add the dedicated index for the settler's selection of due jobs, `grind_jobs_settle_due_idx`, which the last alternative below rejected; version 14 itself still adds no index.
-
 ## Decision
 
 - A worker may declare a settlement with `worker.with_settlement`: a function of an open transaction and the abandoned job that returns ConfirmSuccess, ConfirmFailure, AuthorizeReplay or LeaveUncertain, or an error to ask for a later try. The abandoned job is an opaque `grind/abandoned` value read through accessors, with a closed cause (lease expired or timed out) and the count of replays already authorized; `testing.abandoned` builds one for a test.
