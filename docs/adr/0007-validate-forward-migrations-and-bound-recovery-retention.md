@@ -2,8 +2,6 @@
 
 <a id="adr-0007"></a>
 
-> **Note.** The evidence line below records versions 11–13, current when it was written. Schema versions 14 (ADR-0021) and 15 (ADR-0023) followed under the same forward-step and exact-shape rules.
-
 - **Decision.** The source migration list is authoritative and mirrored byte-for-byte by priv migrations. Each forward step locks, rereads markers, applies DDL and validates exact shape before commit. Terminal pruning cascades admission, ACK and resolution receipts; Uncertain is excluded.
 
 - **Rationale.** Schema marker alone cannot prove physical compatibility. Per-step transactions allow interrupted upgrades to resume without discarding committed earlier work. Cascading receipts makes retained uniqueness and command-recovery lifetimes explicit rather than permanent tombstones.
