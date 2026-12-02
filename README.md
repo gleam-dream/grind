@@ -3,7 +3,7 @@
 > **Grind 0.3.0 is a breaking release.** Read the [migration guide](https://github.com/gleam-dream/grind/blob/main/docs/MIGRATION.md) before you upgrade from 0.2.
 >
 > - Schema version 15 builds an index with `CREATE INDEX CONCURRENTLY`, outside a transaction: never wrap Grind migrations in one transaction, and budget the build for a large jobs table.
-> - Grind depends on `sinal >= 0.2.0 and < 0.3.0`.
+> - Grind depends on `sinal >= 0.2.0 and < 0.4.0`.
 > - Under the default `HoldUncertain` policy, a crashed handler's job is held `uncertain` at once with the new cause `abandoned.HandlerCrashed`; under `ReplayAfterLeaseExpiry` it is left to lease-expiry recovery.
 > - A lost lease stops the handler; lease-expiry recovery records the job as `LeaseExpired`.
 > - `grind.SubmitError` has two new variants, `BatchRefused` and `BatchCommitUnknown`, returned by the new `grind.submit_many`.
