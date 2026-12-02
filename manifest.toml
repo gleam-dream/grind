@@ -56,5 +56,5 @@ gleeunit = { version = ">= 1.0.0 and < 2.0.0" }
 pgo = { version = ">= 0.20.0 and < 0.21.0" }
 pog = { version = ">= 4.1.0 and < 4.2.0" }
 simplifile = { version = ">= 2.7.0 and < 3.0.0" }
-sinal = { version = ">= 0.2.0 and < 0.3.0" }
+sinal = { version = ">= 0.2.0 and < 0.4.0" }
 squirrel = { version = ">= 4.7.0 and < 5.0.0" }

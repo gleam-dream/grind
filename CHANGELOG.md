@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+### Changed
+
+- Grind accepts `sinal >= 0.2.0 and < 0.4.0`, so an application can use it beside Sinal 0.3.
+
+### Fixed
+
+- The documentation of `worker.with_settlement` names a handler crash under `HoldUncertain` as a cause of abandonment, states that the wait between tries doubles up to the larger of one hour and one lease, and says that a lost commit reply leaves the outcome unknown.
+
 ## 0.3.0
 
 This release breaks the public API and adds schema version 15. Read the [migration guide](https://github.com/gleam-dream/grind/blob/main/docs/MIGRATION.md) before upgrading from 0.2.
