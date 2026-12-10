@@ -127,6 +127,41 @@ pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
   mark_database_test_executed("settlement-declined-keeps-job")
 }
 
+/// A try that writes and then fails leaves nothing; the next try on the
+/// same job writes again and confirms, and only its writes commit, with the
+/// decision.
+pub fn postgres_retried_try_commits_its_writes_once_with_the_decision_test() {
+  use database <- with_database()
+  let name = queue_name("settle-retry")
+  let notices = notices_table(database, name)
+  let agent =
+    agent_worker(name, fn(transaction, abandoned) {
+      insert_notice(transaction, notices, abandonment.job_id(abandoned))
+      case abandonment.try_number(abandoned) {
+        1 -> Error("the provider cannot be asked yet")
+        _ -> Ok(worker.ConfirmFailure("the provider never saw the request"))
+      }
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let _ = abandon(database, name, agent)
+  let assert Ok(settlement.TryFailed(job_id, _)) =
+    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
+  count_notices(database, notices, job_id) |> should.equal(0)
+  make_due_now(database, job_id)
+
+  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  |> should.equal(Ok(settlement.Settled(job_id, job.BusinessFailed)))
+
+  postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
+  count_notices(database, notices, job_id) |> should.equal(1)
+  mark_tries(database, job_id) |> should.equal(2)
+  make_due_now(database, job_id)
+  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  |> should.equal(Ok(settlement.NothingDue))
+  mark_database_test_executed("settlement-retried-try-commits-once")
+}
+
 pub fn postgres_crashing_function_is_a_failed_try_test() {
   use database <- with_database()
   let name = queue_name("settle-crash")
