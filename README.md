@@ -15,6 +15,8 @@
 
 Grind is a durable background-job runtime for Gleam applications on Erlang/OTP and PostgreSQL. It retains typed job outcomes in PostgreSQL and runs handlers under OTP supervision.
 
+Grind is its own implementation in Gleam, Erlang and SQL. It does not wrap or call [Oban](https://github.com/oban-bg/oban), and it does not use Oban's schema. Its test suite compares chosen scenarios against Oban OSS 2.24.1 as a behavioural reference, and Grind differs from Oban on purpose where its design says so ([oracle reference](https://github.com/gleam-dream/grind/blob/main/docs/ORACLE.md)).
+
 Use Grind for work that must outlive its request in an Erlang/OTP and PostgreSQL application: notifications, provider callbacks, and delayed or retryable tasks. Jobs can be admitted in the same database transaction as an application write. Operators can recover work when an external effect is uncertain.
 
 Grind is a fit for durable individual jobs with local per-node queue limits. It does not currently provide cron schedules, durable dependency workflows, batch coordination, or cluster-wide rate limits.

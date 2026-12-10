@@ -3,7 +3,7 @@ version = "0.3.1"
 target = "erlang"
 gleam = ">= 1.18.0"
 licenses = ["Apache-2.0"]
-description = "A strongly-typed Oban for Gleam: durable, typed background jobs on OTP + Postgres."
+description = "Durable, typed background jobs for Gleam on Erlang/OTP and PostgreSQL."
 repository = { type = "github", user = "gleam-dream", repo = "grind" }
 
 [dependencies]
