@@ -124,9 +124,10 @@ fn run_cancellation_observation_emission_test(database_url: String) -> Nil {
   requested_metadata_2.outcome
   |> should.equal(telemetry.CancellationDecidedWhileRunning)
 
+  // The handler ignores the request and completes, so its success commits.
   process.send(release, ReleaseAttempt)
   let assert Ok(_) = process.receive(reply, within: 5000)
-  postgres.state(database, executing_handle) |> should.equal(Ok(job.Cancelled))
+  postgres.state(database, executing_handle) |> should.equal(Ok(job.Succeeded))
   mark_database_test_executed("cancellation-observation-emission-passed")
 }
 

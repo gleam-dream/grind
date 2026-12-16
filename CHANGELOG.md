@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- A running job whose cancellation is pending keeps its handler's result when the handler returns `Succeeded`: the job commits `succeeded` with its output instead of `cancelled` with no output, and a later `cancel` returns `AlreadyFinished(Succeeded)`. A result Grind refuses (`Failed` with `RuntimeFailure`) likewise commits as a runtime failure instead of `cancelled`. A handler that fails, snoozes, discards or stops still ends `Cancelled`, with no retry. Cancellation cannot undo a performed effect, and reporting one as cancelled discarded its output and said the work was not done. See ADR-0024.
+
 ## 0.3.1
 
 ### Changed

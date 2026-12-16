@@ -31,10 +31,24 @@ pub fn postgres_cancel_after_completion_preserves_result_test() {
   }
 }
 
-pub fn postgres_cancel_running_worker_overrides_proposal_on_ack_test() {
+pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
   case queue_database_url() {
     Error(Nil) -> Nil
     Ok(database_url) -> run_cancel_running_ack_test(database_url)
+  }
+}
+
+pub fn postgres_cancel_running_runtime_failure_is_kept_on_ack_test() {
+  case queue_database_url() {
+    Error(Nil) -> Nil
+    Ok(database_url) -> run_cancel_running_runtime_failure_test(database_url)
+  }
+}
+
+pub fn postgres_cancel_running_retryable_failure_ends_cancelled_test() {
+  case queue_database_url() {
+    Error(Nil) -> Nil
+    Ok(database_url) -> run_cancel_running_retryable_test(database_url)
   }
 }
 
@@ -220,11 +234,16 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Error(queue.QueueBusy))
   postgres.state(database, handle) |> should.equal(Ok(job.Executing))
 
+  // The handler ignores the request and returns its output: its effect is
+  // done, so the completion wins and the request lapses.
   process.send(release, ReleaseAttempt)
   process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
-  postgres.state(database, handle) |> should.equal(Ok(job.Cancelled))
+  postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
-  |> should.equal(Ok(job.CancelledWithReason("cancelled by caller")))
+  |> should.equal(Ok(job.SucceededWith("completed-despite-cancel-9")))
+  cancellation_pending(database, handle) |> should.equal(False)
+  postgres.cancel(database, handle)
+  |> should.equal(Ok(postgres.AlreadyFinished(job.Succeeded)))
   let assert Ok(receipt) =
     pog.query(
       "SELECT command_id, attempt_id, attempt_epoch, committed_state, failure_cause, octet_length(proposal_sha256) FROM grind_job_acknowledgements WHERE job_id = $1",
@@ -247,7 +266,7 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
       ))
     })
     |> pog.execute(on: postgres.connection(database))
-  let assert [#(command_id, attempt_id, attempt_epoch, "cancelled", None, 32)] =
+  let assert [#(command_id, attempt_id, attempt_epoch, "succeeded", None, 32)] =
     receipt.rows
   let assert Ok(postgres.AcknowledgementReceipt(
     command_id: receipt_command,
@@ -260,7 +279,7 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
   receipt_command |> should.equal(command_id)
   receipt_attempt |> should.equal(attempt_id)
   receipt_epoch |> should.equal(attempt_epoch)
-  receipt_state |> should.equal(job.Cancelled)
+  receipt_state |> should.equal(job.Succeeded)
   receipt_cause |> should.equal(None)
   should.be_true(committed_at > 0)
   let assert Ok(_) =
@@ -280,7 +299,7 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
       committed_at_unix_ms: committed_at,
     )),
   )
-  mark_database_test_executed("cancel-running-ack-wins")
+  mark_database_test_executed("cancel-running-success-wins")
 }
 
 fn run_cancel_running_uncertain_test(database_url: String) -> Nil {
@@ -591,4 +610,153 @@ fn run_cancelled_expired_attempt_test(database_url: String) -> Nil {
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("confirmed-without-replay")))
   mark_database_test_executed("cancel-pending-expiry-quarantined")
+}
+
+/// The handler ran and returned an output its codec refused: the job
+/// commits `runtime_failed`, not `cancelled`, under a pending cancellation.
+fn run_cancel_running_runtime_failure_test(database_url: String) -> Nil {
+  let assert Ok(validated) =
+    postgres.settings(database_url) |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let assert Ok(input_codec) =
+    worker.codec(
+      "cancel-runtime-failed-input-v1",
+      worker.infallible(json.int),
+      decode.int,
+    )
+  let assert Ok(output_codec) =
+    worker.codec(
+      "cancel-runtime-failed-output-v1",
+      fn(_) { Error("output refused") },
+      decode.string,
+    )
+  let started = process.new_subject()
+  let assert Ok(definition) =
+    worker.define(
+      "worker.cancel.runtime-failed",
+      "v1",
+      input_codec,
+      output_codec,
+      fn(value) {
+        let release = process.new_subject()
+        process.send(started, LongHandlerStarted(release))
+        let _ = process.receive(release, within: 10_000)
+        Ok("unencodable-" <> int.to_string(value))
+      },
+    )
+  let queue_name = "cancel-running-runtime-failed"
+  let assert Ok(workers) = registry.new(queue_name)
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(handle) = postgres.submit(database, queue_name, definition, 21)
+  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
+  use <- exception.defer(fn() { queue.stop(consumer) })
+
+  cancel_while_running(database, consumer, handle, started)
+  postgres.state(database, handle) |> should.equal(Ok(job.RuntimeFailed))
+  postgres.outcome(database, handle)
+  |> should.equal(
+    Ok(job.RuntimeFailedWith(
+      "output codec rejected the handler's output: output refused",
+    )),
+  )
+  cancellation_pending(database, handle) |> should.equal(False)
+  postgres.cancel(database, handle)
+  |> should.equal(Ok(postgres.AlreadyFinished(job.RuntimeFailed)))
+  mark_database_test_executed("cancel-running-runtime-failure-kept")
+}
+
+/// A retryable failure under a pending cancellation ends `cancelled`: the
+/// attempt did not complete the work, and the request forbids another.
+fn run_cancel_running_retryable_test(database_url: String) -> Nil {
+  let assert Ok(validated) =
+    postgres.settings(database_url) |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let assert Ok(input_codec) =
+    worker.codec(
+      "cancel-retryable-input-v1",
+      worker.infallible(json.int),
+      decode.int,
+    )
+  let assert Ok(output_codec) =
+    worker.codec(
+      "cancel-retryable-output-v1",
+      worker.infallible(json.string),
+      decode.string,
+    )
+  let started = process.new_subject()
+  let assert Ok(definition) =
+    worker.define(
+      "worker.cancel.retryable",
+      "v1",
+      input_codec,
+      output_codec,
+      fn(value) {
+        let release = process.new_subject()
+        process.send(started, LongHandlerStarted(release))
+        let _ = process.receive(release, within: 10_000)
+        Error(AccountMissing(value))
+      },
+    )
+  let queue_name = "cancel-running-retryable"
+  let assert Ok(workers) = registry.new(queue_name)
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(handle) = postgres.submit(database, queue_name, definition, 22)
+  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
+  use <- exception.defer(fn() { queue.stop(consumer) })
+
+  cancel_while_running(database, consumer, handle, started)
+  postgres.state(database, handle) |> should.equal(Ok(job.Cancelled))
+  postgres.outcome(database, handle)
+  |> should.equal(Ok(job.CancelledWithReason("cancelled by caller")))
+  cancellation_pending(database, handle) |> should.equal(False)
+  queue.process_one(consumer) |> should.equal(Ok(False))
+  process.receive(started, within: 0) |> should.equal(Error(Nil))
+  let assert Ok(attempts) =
+    pog.query("SELECT attempt_count FROM grind_jobs WHERE id = $1")
+    |> pog.parameter(pog.int(job.id_value(handle)))
+    |> pog.returning(decode.at([0], decode.int))
+    |> pog.execute(on: postgres.connection(database))
+  attempts.rows |> should.equal([1])
+  mark_database_test_executed("cancel-running-retryable-ends-cancelled")
+}
+
+/// Runs one claimed attempt whose handler waits on `started`, requests
+/// cancellation while it is executing, then lets the handler return.
+fn cancel_while_running(
+  database: postgres.Database,
+  consumer: queue.Consumer,
+  handle: job.JobHandle(input, output, error),
+  started: process.Subject(concurrency.LongHandlerSignal),
+) -> Nil {
+  let reply = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      process.send(reply, queue.process_one(consumer))
+    })
+  let assert Ok(LongHandlerStarted(release)) =
+    process.receive(started, within: 5000)
+  postgres.state(database, handle) |> should.equal(Ok(job.Executing))
+  postgres.cancel(database, handle)
+  |> should.equal(Ok(postgres.CancellationRequested))
+  process.send(release, ReleaseAttempt)
+  process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
+}
+
+fn cancellation_pending(
+  database: postgres.Database,
+  handle: job.JobHandle(input, output, error),
+) -> Bool {
+  let assert Ok(pending) =
+    pog.query(
+      "SELECT cancel_requested_at IS NOT NULL FROM grind_jobs WHERE id = $1",
+    )
+    |> pog.parameter(pog.int(job.id_value(handle)))
+    |> pog.returning(decode.at([0], decode.bool))
+    |> pog.execute(on: postgres.connection(database))
+  let assert [requested] = pending.rows
+  requested
 }

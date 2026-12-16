@@ -277,7 +277,7 @@ A handler that performs an outside effect returns `Failed` (or `Snoozed`) only w
 - A lost admission reply can return `CommitUnknown(pending)`. Retain that pending command and call `grind.reconcile_submission`; a missing receipt is still unknown. Reuse the same command identity when retrying.
 - External effects are not exactly-once: submission receipts deduplicate the admission command, not a provider call. Use a provider-enforced idempotency key or an application ledger when effects must not repeat.
 - An abandoned attempt is `Uncertain` by default because its external effect may have happened. Investigate the provider or business ledger before confirming the outcome or authorizing replay, or declare a settlement on the worker. Resolution attribution does not enforce operator permissions.
-- Cancellation is cooperative intent. It cannot retract an effect or promise that the handler did no work.
+- Cancellation is cooperative intent. It cannot retract an effect or promise that the handler did no work. A running handler that returns `Succeeded` anyway, or whose result Grind refuses, keeps that outcome; one that fails, snoozes, discards or stops ends `Cancelled`, with no retry.
 - `await` may return `Pending`; it does not cancel the job. Its final storage read can exceed the requested wait, and queued database checkout can exceed the storage-call deadline.
 - Receipts are pruned with finished jobs. For deduplication or audit history that must outlive job retention, keep an application-owned business record.
 

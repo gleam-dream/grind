@@ -569,7 +569,9 @@ class Runner:
         wait_for(lambda: self.effects(running_key), "running cancellation effect")
         assert admin.command("cancel", id=running)["outcome"] == "requested"
         release.touch()
-        self.await_state(running, "cancelled")
+        # The handler ignores the request and completes its effect, so its
+        # success wins over the pending cancellation.
+        self.await_state(running, "succeeded")
         wait_for(lambda: all(row["state"] in ("succeeded", "cancelled") for row in self.jobs()),
                  "mixed batch durable drain")
         rows = {row["id"]: row for row in self.jobs()}
@@ -587,7 +589,7 @@ class Runner:
         assert len([receipt for receipt in receipts if receipt["job_id"] == running]) == 1
         assert worker.command("stop")["outcome"] == "clean"
         self.record("soak_mixed_batch_verified", batch=prefix, submitted=26,
-                    normal=8, retried=8, snoozed=8, cancelled_before=1, cancelled_running=1,
+                    normal=8, retried=8, snoozed=8, cancelled_before=1, completed_after_cancel=1,
                     effects=25, receipts=41)
 
     def prune_all(self, admin):
