@@ -268,7 +268,7 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | `Failed` outcome with `ContractMismatch`                                                           | failed         | The handler did not run.                                                                                           |
 | `Uncertain(evidence)`, `LeaveUncertain(reason)`, an abandoned attempt under `HoldUncertain`        | uncertain      | Held until an operator or a declared settlement decides.                                                           |
 | `Failed` outcome with `RuntimeFailure`                                                             | uncertain      | The handler's result was refused after it ran, or its stored input did not decode; the outcome does not say which. |
-| `Snoozed`, `Discarded`, `Cancelled`                                                                | none           | Decisions about running again; a cancellation can win over an attempt that acted.                                  |
+| `Snoozed`, `Discarded`, `Cancelled`                                                                | none           | Decisions about running again; a cancellation replaces only an attempt that failed, snoozed or stopped.            |
 
 A handler that performs an outside effect returns `Failed` (or `Snoozed`) only when the effect certainly did not happen, and `Uncertain(evidence)` when it may have. A settlement or an operator confirms failure or authorizes replay only on the same evidence. `Pending(state)` is an unfinished job, not an outcome. `ReplayAfterLeaseExpiry` runs an abandoned attempt again without a decision, so use it only for idempotent effects.
 
