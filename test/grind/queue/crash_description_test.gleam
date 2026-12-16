@@ -1,4 +1,5 @@
 import exception
+import gleam/bit_array
 import gleam/erlang/process
 import gleam/string
 import grind/internal/queue/worker
@@ -12,7 +13,7 @@ pub fn crash_description_is_bounded_in_bytes_test() {
   let assert Error(exception.Errored(reason)) =
     exception.rescue(fn() { panic as message })
   let description = worker.crash_description(process.Abnormal(reason))
-  assert string.byte_size(description) <= 2000
+  assert bit_array.byte_size(bit_array.from_string(description)) <= 2000
   assert string.starts_with(description, "handler exited: panic in ")
 }
 
