@@ -146,6 +146,20 @@
     #points([A payload is valid for storage only when PostgreSQL jsonb can hold it: jsonb refuses the NUL escape `\u0000` (SQLSTATE 22P05), so Grind refuses a NUL character in any encoded input, output, error or resolution value before sending it, whatever its size. An escaped backslash followed by u0000 is ordinary text.])
     #behavior(title: "A data exception refuses an acknowledgement", level: "boundary", area: "Worker outcomes")[#given[The handler returned and its proposal passed every payload check.] #when[Storage rolls the acknowledgement back with a data exception, such as a NUL character in a failure description.] #then[The proposal is replaced once rather than retried for the lease. A refused output or error commits RuntimeFailed; a text-only proposal commits its own disposition with a description naming the refusal code.]]
     #points([The default payload bound is one MiB. No codec version string proves equivalent implementations; applications change versions and retain compatible deployed code. See #adr(2), #lnk("../../src/grind/worker.gleam")[worker contracts] and #lnk("../../consumer/test/grind_consumer/codec_test.gleam")[external codec consumer].])
+    #subsection(title: "Outcomes as done, failed or uncertain")[
+      #points([A durable runtime, or any caller that records attempts at an outside effect, reads each outcome as one of three: done, performed with a result; failed, certainly not performed, so trying again cannot duplicate the effect; uncertain, not known whether it was performed. Grind has no type for these three. This table states how its own types map to them.])
+      #md-table(3, ([Grind value], [Effect outcome], [Why],
+        [Response Succeeded(output); ConfirmSuccess(output); Outcome Succeeded(output)], [done], [The attempt acted and its output is committed],
+        [Response Failed(error); ConfirmFailure(error); Outcome Failed with Business(error) or BusinessUnrecorded], [failed], [Only under the rule below: Grind retries Failed under the retry policy and records no claim that the effect did not happen],
+        [AuthorizeReplay], [failed], [Under the rule below: the abandoned attempt did not act, and the job runs again],
+        [Outcome Failed with ContractMismatch], [failed], [The stored contract was refused before the handler ran],
+        [Response Uncertain(evidence); LeaveUncertain(reason); an attempt abandoned under HoldUncertain; Outcome Uncertain(evidence)], [uncertain], [The job is held until an operator or a declared settlement decides],
+        [Outcome Failed with RuntimeFailure], [uncertain], [The handler's output or error was refused after it ran, so its effect may have happened; the same outcome records stored input that did not decode, before the handler ran],
+        [Snoozed, Discarded, Cancelled; Outcome Discarded or Cancelled], [none], [Decisions about whether and when the job runs again, not claims about the effect],
+      ))
+      #points([The rule for a handler of an outside effect: it returns Failed only when the effect certainly did not happen, and Uncertain(evidence) when it may have. Snoozed runs the handler again, so the same rule applies to it. A declared settlement or an operator returns ConfirmFailure or AuthorizeReplay only on the same evidence. Grind does not check the rule; it is how the existing responses keep their meaning for such a caller.])
+      #points([Snoozed runs the handler again later without spending an attempt. Discarded ends the job without retrying. Cancelled ends it, and a committed cancellation takes precedence over a success acknowledgement, so an Outcome Cancelled or Discarded does not prove the effect absent. Pending(state) is a job that has not finished, not an outcome. Under ReplayAfterLeaseExpiry an abandoned attempt that may have acted runs again without a decision; that policy is for handlers whose effect is idempotent.])
+    ]
     #subsection(title: "Public modules and defaults")[
       #md-table(2, ([Module], [Holds],
         [grind], [Config, the runtime (start, supervised, named, stop, connection, migrate), submit, submit_in, reads, await, cancel, errors and their kinds],

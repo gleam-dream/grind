@@ -256,6 +256,22 @@ The function runs inside that transaction and is for database writes only: the n
 
 A periodic sweep of `admin.list(... |> admin.in_state(job.Uncertain))` is still needed for a handler that returns `Uncertain` itself, for workers that declare no settlement, for worker versions no running consumer registers, and for queues no node consumes.
 
+## Outcomes as done, failed or uncertain
+
+A durable runtime, or any caller that records attempts at an outside effect, needs to know for each outcome whether the effect is done (performed, with a result), failed (certainly not performed, so trying again cannot duplicate it) or uncertain (not known whether it was performed). Grind keeps its own types; they map to these three:
+
+| Grind value                                                                                        | Effect outcome | Why                                                                                                                |
+| -------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `Succeeded(output)`, `ConfirmSuccess(output)`                                                      | done           | The attempt acted and its output is committed.                                                                     |
+| `Failed(error)`, `ConfirmFailure(error)`, `Failed` outcome with `Business` or `BusinessUnrecorded` | failed         | Only under the rule below; Grind retries `Failed` and records no claim about the effect.                           |
+| `AuthorizeReplay`                                                                                  | failed         | Under the rule below; the job runs again.                                                                          |
+| `Failed` outcome with `ContractMismatch`                                                           | failed         | The handler did not run.                                                                                           |
+| `Uncertain(evidence)`, `LeaveUncertain(reason)`, an abandoned attempt under `HoldUncertain`        | uncertain      | Held until an operator or a declared settlement decides.                                                           |
+| `Failed` outcome with `RuntimeFailure`                                                             | uncertain      | The handler's result was refused after it ran, or its stored input did not decode; the outcome does not say which. |
+| `Snoozed`, `Discarded`, `Cancelled`                                                                | none           | Decisions about running again; a cancellation can win over an attempt that acted.                                  |
+
+A handler that performs an outside effect returns `Failed` (or `Snoozed`) only when the effect certainly did not happen, and `Uncertain(evidence)` when it may have. A settlement or an operator confirms failure or authorizes replay only on the same evidence. `Pending(state)` is an unfinished job, not an outcome. `ReplayAfterLeaseExpiry` runs an abandoned attempt again without a decision, so use it only for idempotent effects.
+
 ## Recovery and operating limits
 
 - A lost admission reply can return `CommitUnknown(pending)`. Retain that pending command and call `grind.reconcile_submission`; a missing receipt is still unknown. Reuse the same command identity when retrying.
