@@ -149,7 +149,7 @@
     #subsection(title: "Outcomes as done, failed or uncertain")[
       #points([A durable runtime, or any caller that records attempts at an outside effect, reads each outcome as one of three: done, performed with a result; failed, certainly not performed, so trying again cannot duplicate the effect; uncertain, not known whether it was performed. Grind has no type for these three. This table states how its own types map to them.])
       #md-table(3, ([Grind value], [Effect outcome], [Why],
-        [Response Succeeded(output); ConfirmSuccess(output); Outcome Succeeded(output)], [done], [The attempt acted and its output is committed],
+        [Response Succeeded(output); ConfirmSuccess(output); Outcome Succeeded(output)], [done], [The handler or an operator reports the effect performed; only a committed Outcome Succeeded(output) proves the output is stored. An output its encoder refuses commits RuntimeFailed instead, and a ConfirmSuccess staged in a caller's transaction commits only with that transaction],
         [Response Failed(error); ConfirmFailure(error); Outcome Failed with Business(error) or BusinessUnrecorded], [failed], [Only under the rule below: Grind retries Failed under the retry policy and records no claim that the effect did not happen],
         [AuthorizeReplay], [failed], [Under the rule below: the abandoned attempt did not act, and the job runs again],
         [Outcome Failed with ContractMismatch], [failed], [The stored contract was refused before the handler ran],
@@ -158,7 +158,7 @@
         [Snoozed, Discarded, Cancelled; Outcome Discarded or Cancelled], [none], [Decisions about whether and when the job runs again, not claims about the effect],
       ))
       #points([The rule for a handler of an outside effect: it returns Failed only when the effect certainly did not happen, and Uncertain(evidence) when it may have. Snoozed runs the handler again, so the same rule applies to it. A declared settlement or an operator returns ConfirmFailure or AuthorizeReplay only on the same evidence. Grind does not check the rule; it is how the existing responses keep their meaning for such a caller.])
-      #points([Snoozed runs the handler again later without spending an attempt. Discarded ends the job without retrying. Cancelled ends it, and a committed cancellation takes precedence over a success acknowledgement, so an Outcome Cancelled or Discarded does not prove the effect absent. Pending(state) is a job that has not finished, not an outcome. Under ReplayAfterLeaseExpiry an abandoned attempt that may have acted runs again without a decision; that policy is for handlers whose effect is idempotent.])
+      #points([Snoozed runs the handler again later without spending an attempt. Discarded ends the job without retrying. Cancelled ends it. Under pending cancellation intent a returned success or a refused result keeps its outcome, and a returned failure, snooze or discard commits Cancelled (see Cancellation). An Outcome Cancelled or Discarded does not prove the effect absent: the handler may have acted before it stopped. Pending(state) is a job that has not finished, not an outcome. Under ReplayAfterLeaseExpiry an abandoned attempt that may have acted runs again without a decision; that policy is for handlers whose effect is idempotent.])
     ]
     #subsection(title: "Public modules and defaults")[
       #md-table(2, ([Module], [Holds],
