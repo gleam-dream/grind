@@ -556,7 +556,8 @@ pub fn correlation(context: Context) -> Correlation {
 /// A selector that yields once a caller's `grind.cancel` of this job has
 /// committed. Grind sees the cancellation at the attempt's next lease
 /// renewal, within a third of the queue's lease. A handler that stops early
-/// returns `Cancelled`.
+/// returns `Cancelled`; one that returns `Succeeded` anyway commits its
+/// output, because its work is done.
 pub fn cancellation(context: Context) -> process.Selector(Nil) {
   context.cancellation
 }

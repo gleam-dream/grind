@@ -1361,9 +1361,12 @@ pub type CancelResult {
   /// The job had not started; it is cancelled.
   CancelledBeforeRun
   /// The job is running. Its handler's `worker.cancellation` fires at the
-  /// attempt's next lease renewal, and its outcome becomes `Cancelled`
-  /// unless it finishes first or reports `Uncertain`. Explicit uncertainty
-  /// retains its evidence and cancellation intent.
+  /// attempt's next lease renewal. If the handler still returns
+  /// `Succeeded`, or Grind refuses the result it returned (`Failed` with
+  /// `RuntimeFailure`), that outcome commits and the request lapses: the
+  /// handler ran to its end, and cancelling cannot undo it. A handler that
+  /// fails, snoozes, discards or stops ends `Cancelled`, with no retry.
+  /// Explicit uncertainty retains its evidence and cancellation intent.
   CancellationRequested
   AlreadyCancelled
   /// The job remains uncertain. Cancellation intent is recorded and blocks

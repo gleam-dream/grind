@@ -7,6 +7,7 @@
 //// `define_with_error_codec`, `with_queue_handler`), which keep the shapes
 //// the storage tests were written against.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -795,7 +796,7 @@ fn bounded(
   max_payload_bytes: Int,
 ) -> Result(#(String, String), String) {
   use #(version, text) <- result.try(encoded)
-  let bytes = string.byte_size(text)
+  let bytes = bit_array.byte_size(bit_array.from_string(text))
   case bytes > max_payload_bytes {
     True -> Error(payload_too_large_reason(bytes, max_payload_bytes))
     False -> jsonb_storable(text) |> result.replace(#(version, text))

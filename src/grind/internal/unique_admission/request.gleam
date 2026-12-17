@@ -5,7 +5,6 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import grind/internal/job
 import grind/internal/submission
 import grind/internal/unique
@@ -117,7 +116,7 @@ pub fn build_request(
     |> result.map_error(submission.InvalidInput),
   )
   use Nil <- result.try({
-    let bytes = string.byte_size(encoded_input)
+    let bytes = bit_array.byte_size(bit_array.from_string(encoded_input))
     case bytes > max_payload_bytes {
       True ->
         Error(submission.PayloadTooLarge(bytes:, limit: max_payload_bytes))

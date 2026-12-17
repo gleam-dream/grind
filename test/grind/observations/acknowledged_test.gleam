@@ -665,8 +665,8 @@ pub fn postgres_acknowledged_observation_committed_state_overrides_proposal_test
 }
 
 /// Proposed vs. committed (same cancel-while-running technique as
-/// `postgres_cancel_running_worker_overrides_proposal_on_ack_test`): the
-/// worker proposes success, but a concurrent cancellation overrides it, and
+/// `postgres_cancel_running_retryable_failure_ends_cancelled_test`): the
+/// worker proposes a retry, but a concurrent cancellation overrides it, and
 /// the durable commit is `Cancelled`. The observation's `proposed` and
 /// `committed_state` fields diverge accordingly and `committed_state` comes
 /// from the commit, never from the proposal. Named mutation: building
@@ -702,11 +702,8 @@ fn run_acknowledged_observation_committed_state_overrides_proposal_test(
       fn(value) {
         let release = process.new_subject()
         process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) ->
-            Ok("completed-despite-cancel-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
+        let _ = process.receive(release, within: 10_000)
+        Error(AccountMissing(value))
       },
     )
   let assert Ok(workers) = registry.new("observation-cancel-running")
@@ -739,7 +736,7 @@ fn run_acknowledged_observation_committed_state_overrides_proposal_test(
 
   let assert Ok(AcknowledgedSignal(_measurements, metadata)) =
     process.receive(signal, within: 5000)
-  metadata.proposed |> should.equal(telemetry.ProposedSuccess)
+  metadata.proposed |> should.equal(telemetry.ProposedRetryable)
   metadata.committed_state |> should.equal(public_job.Cancelled)
   metadata.confirmation |> should.equal(telemetry.Replied)
 
