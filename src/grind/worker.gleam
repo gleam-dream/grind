@@ -29,7 +29,9 @@
 //// Each job carries a closure over the whole worker definition: the handler,
 //// the codecs, the retry policy and the settlement, with everything they
 //// capture. Grind copies it three times per job: into the attempt
-//// supervisor, the attempt actor and the handler process. Only the handler keeps it while the job runs. A copy
+//// supervisor, the attempt actor and the handler process. Only the handler
+//// keeps it while the job runs, except for a `with_ending` function, which
+//// the attempt actor keeps as well. A copy
 //// loses internal sharing, so each costs the closure's flat size. Capture
 //// small references, such as an id or a process name, and keep static data
 //// in module constants, which Gleam inlines and the runtime does not copy.

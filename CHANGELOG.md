@@ -4,6 +4,9 @@
 
 ### Added
 
+- `worker.with_ending` gives a worker a function that Grind runs in the transaction that ends a job without success, so the application's own rows commit with the ending or not at all. It covers a discard, a cancellation, a last or declined attempt, the snooze limit and a refused output. The function reads the job through the new module `grind/ended`, may run more than once and must write only on its transaction. If it keeps refusing for one to two leases the attempt is lost, and the worker's abandonment policy decides whether the handler runs again. Workers without it behave as before, and there is no migration. See ADR-0025.
+- `testing.ended` builds the value such a function receives, for a test.
+- `telemetry.ending_failed` is a new diagnostic event, `[grind, diagnostic, ending_failed]`, with the job, the attempt and the kind of failure of an ending function.
 - `telemetry.parking_failed` is a new diagnostic event, `[grind, diagnostic, parking_failed]`. It reports a claimed job whose stored codec version no longer matches its worker when the write that would mark it `contract_mismatch` fails. It carries the job, the attempt, both codec versions and the kind of failure. Previously nothing said why such a job later turned uncertain although its handler never ran.
 
 ### Changed

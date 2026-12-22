@@ -4,6 +4,7 @@
 
 import gleeunit
 import grind_usage/copy_cost
+import grind_usage/endings
 import grind_usage/handler_testing
 import grind_usage/handlers
 import grind_usage/isolation
@@ -80,6 +81,10 @@ pub fn uniqueness_test() {
 
 pub fn uncertain_test() {
   with_database(uncertain.run)
+}
+
+pub fn endings_test() {
+  with_database(endings.run)
 }
 
 pub fn retention_test() {

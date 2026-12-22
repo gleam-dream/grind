@@ -16,6 +16,7 @@ Compiled, runnable public API examples, one module under `src/grind_usage/` per 
 | `observations`    | Sinal events for acknowledgements and capacity.                                          |
 | `uniqueness`      | Finding an existing job and rescheduling one across queues.                              |
 | `uncertain`       | Resolving an uncertain job, alone and in a transaction; declaring a worker's settlement. |
+| `endings`         | Writing the application's rows in the transaction that ends a job without success.       |
 | `retention`       | Queue statistics and bounded pruning.                                                    |
 | `migrations`      | `grind.migrate` as a deploy step, and cigogne sharing Grind's pool.                      |
 

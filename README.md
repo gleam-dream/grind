@@ -137,7 +137,7 @@ Queue concurrency is local to each node. Budget one dedicated renewal connection
 
 BEAM processes share no heap. Sending a term to another process copies it and loses its internal sharing, so each copy costs the term's flat size, which can be many times what the term occupies on the sender's heap. Module literals and binaries over 64 bytes are the exceptions: the runtime passes them by reference.
 
-Each claimed job carries its worker's execution closure, which captures the whole worker definition: your `perform` or `handle` function, the codecs, the retry policy and the settlement, and everything they capture. Grind copies that closure three times per job: into the attempt supervisor's start call, into the attempt actor, and into the handler process. Only the handler keeps its copy while the job runs. The attempt actor drops its copy once the handler starts, and the lease renewer receives only the attempt's fence. A worker with a flat size of 1 MB therefore costs about 3 MB of copying per job, and each running handler's heap holds about 1.5 MB of it after collection, on top of whatever the handler itself allocates. Grind copies only the worker that runs the job, not the other registered workers, and the input and output travel as encoded JSON strings. Separately, each queue's consumer holds that queue's whole registry in its supervisor's child specification and in its coordinator, and in its settler when a worker declares a settlement, and copies it each time one of them starts. A worker that declares a settlement is also copied into the process that runs each settlement try.
+Each claimed job carries its worker's execution closure, which captures the whole worker definition: your `perform` or `handle` function, the codecs, the retry policy and the settlement, and everything they capture. Grind copies that closure three times per job: into the attempt supervisor's start call, into the attempt actor, and into the handler process. Only the handler keeps its copy while the job runs. The attempt actor drops its copy once the handler starts, except for the function given to `with_ending` and what it captures, and the lease renewer receives only the attempt's fence. A worker with a flat size of 1 MB therefore costs about 3 MB of copying per job, and each running handler's heap holds about 1.5 MB of it after collection, on top of whatever the handler itself allocates. Grind copies only the worker that runs the job, not the other registered workers, and the input and output travel as encoded JSON strings. Separately, each queue's consumer holds that queue's whole registry in its supervisor's child specification and in its coordinator, and in its settler when a worker declares a settlement, and copies it each time one of them starts. A worker that declares a settlement is also copied into the process that runs each settlement try.
 
 Calls copy no workers into the process that makes them, however many the runtime registers. `submit`, `submit_in`, `reconcile_submission`, the reads, `await`, `cancel`, `migrate` and the `admin` functions receive only the database handle from the runtime. `stop` receives the root supervisor and each queue's coordinator name and grace. `testing.drain` runs its jobs in a process it starts, and only that process receives the queue's workers. `admin.settle_due` runs settlements in the calling process, so each call copies the settlements of its queue's workers, each a closure over its worker's definition, and no other worker.
 
@@ -213,6 +213,44 @@ let assert Ok(grind.Inserted(handle)) =
 <!-- prettier-ignore-end -->
 
 The [runnable transaction example](examples/usage/src/grind_usage/transactions.gleam) also shows rollback behavior.
+
+## Writing with a job's ending
+
+A job that ends without success often has a row of the application's to set aside with it. Written by the handler, that row commits before the job does, so a crash between the two leaves them disagreeing, and a last attempt, a cancellation or a refused output is decided only after the handler returned. `worker.with_ending` gives the worker a function that Grind runs inside the transaction that ends the job:
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/grind_usage/endings.gleam#declare-ending -->
+```gleam
+worker.responding(
+  "invoice.import",
+  input: id(),
+  output: id(),
+  handle: fn(_context, _id) { worker.Discarded("the invoice has no lines") },
+)
+|> worker.with_ending(set_aside(imports))
+```
+
+<!-- snips: examples/usage/src/grind_usage/endings.gleam#set-aside -->
+```gleam
+fn(transaction, job) {
+  pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
+  |> pog.parameter(pog.int(ended.input(job)))
+  |> pog.parameter(pog.text(ended.description(job)))
+  |> pog.execute(on: transaction)
+  |> result.replace(Nil)
+  |> result.map_error(string.inspect)
+}
+```
+
+<!-- prettier-ignore-end -->
+
+The write and the ending commit together or not at all.
+
+- Grind calls it when an attempt ends its job `discarded`, `cancelled` or failed. It does not call it for a success, or for a job no attempt ends: one cancelled while it waits, settled or resolved by an operator.
+- It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
+- Returning `Error` commits nothing, and the attempt tries again without running the handler. After one to two leases of refusals the attempt is lost: `ReplayAfterLeaseExpiry` then runs the handler again, and `HoldUncertain` holds the job. `telemetry.ending_failed` reports each refusal.
+- Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
 ## When a job is left uncertain
 
