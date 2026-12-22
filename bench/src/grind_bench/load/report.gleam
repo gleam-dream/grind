@@ -296,7 +296,7 @@ pub fn reduced_audit_and_report(
     audit.check_no_executing_after_drain(ledger, grind_schema)
   let log_window = postgres_log_window(log_lines_before)
   let log_result = case log_window {
-    Ok(window) -> audit.check_postgres_log(window)
+    Ok(window) -> audit.check_postgres_log(window, expected_lock_waits: [])
     Error(Nil) -> Ok(Nil)
   }
   let _ = postgres.close(database)

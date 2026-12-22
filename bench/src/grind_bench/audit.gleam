@@ -423,7 +423,13 @@ pub fn check_no_ledger_write_errors(
 ///   - `"ERROR:"` (PostgreSQL's own severity marker, not a bare substring
 ///     match on the word "error" -- avoids matching an application's own
 ///     log line that merely mentions the word)
-pub fn check_postgres_log(log_window: List(String)) -> Result(Nil, Violation) {
+///
+/// `expected_lock_waits` names the locks a scenario waits for on purpose, as
+/// PostgreSQL logs them. They are not allowed yet: every wait fails.
+pub fn check_postgres_log(
+  log_window: List(String),
+  expected_lock_waits _expected_lock_waits: List(String),
+) -> Result(Nil, Violation) {
   let matches =
     list.filter(log_window, fn(line) {
       string.contains(line, "deadlock detected")
@@ -509,7 +515,8 @@ pub fn run(
   ))
   let log_violations = case postgres_log_window {
     Error(Nil) -> []
-    Ok(window) -> result_to_violations(check_postgres_log(window))
+    Ok(window) ->
+      result_to_violations(check_postgres_log(window, expected_lock_waits: []))
   }
   let checks = [
     result_to_violations(missing),

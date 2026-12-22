@@ -579,7 +579,7 @@ fn reduced_l6t2_audit_and_report(
     runtime.counter_value(runtime.forwarder_drop_counter)
   let log_window = report.postgres_log_window(log_lines_before)
   let log_result = case log_window {
-    Ok(window) -> audit.check_postgres_log(window)
+    Ok(window) -> audit.check_postgres_log(window, expected_lock_waits: [])
     Error(Nil) -> Ok(Nil)
   }
   let _ = postgres.close(database)

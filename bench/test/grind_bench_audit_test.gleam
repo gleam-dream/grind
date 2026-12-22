@@ -518,7 +518,8 @@ pub fn i6_postgres_log_scan_red_then_green_test() {
     "2026-01-01 00:00:00 UTC LOG:  statement: SELECT 1",
     "2026-01-01 00:00:00 UTC LOG:  duration: 0.123 ms",
   ]
-  audit.check_postgres_log(clean_window) |> should.equal(Ok(Nil))
+  audit.check_postgres_log(clean_window, expected_lock_waits: [])
+  |> should.equal(Ok(Nil))
 
   // Seed: a deadlock line and a lock-wait line, both PostgreSQL's own
   // wording (`log_lock_waits=on`/the deadlock detector).
@@ -527,11 +528,12 @@ pub fn i6_postgres_log_scan_red_then_green_test() {
     "2026-01-01 00:00:02 UTC LOG:  process 123 still waiting for ShareLock on transaction 456",
   ]
   let assert Error(audit.PostgresLogAnomaliesObserved(lines)) =
-    audit.check_postgres_log(dirty_window)
+    audit.check_postgres_log(dirty_window, expected_lock_waits: [])
   list.length(lines) |> should.equal(2)
 
   // Undo: the same window, minus the two anomalous lines.
-  audit.check_postgres_log(clean_window) |> should.equal(Ok(Nil))
+  audit.check_postgres_log(clean_window, expected_lock_waits: [])
+  |> should.equal(Ok(Nil))
 
   mark("bench-audit-i6-log-scan-red-then-green-passed")
 }
