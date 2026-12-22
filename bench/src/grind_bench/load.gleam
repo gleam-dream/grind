@@ -56,7 +56,6 @@ import gleam/string
 import grind_bench/load/admission
 import grind_bench/load/baseline
 import grind_bench/load/maintenance
-import grind_bench/load/observers
 import grind_bench/load/open_loop
 import grind_bench/load/profile
 import grind_bench/load/runtime
@@ -214,20 +213,4 @@ fn parse_or_panic(value: String) -> Int {
     Ok(n) -> n
     Error(Nil) -> panic as { "not an integer: " <> value }
   }
-}
-
-pub const ledger_error_counter = runtime.ledger_error_counter
-
-pub const quarantine_counter = runtime.quarantine_counter
-
-pub const forwarder_drop_counter = runtime.forwarder_drop_counter
-
-pub const l4_submission_counter = runtime.l4_submission_counter
-
-pub fn counter_value(key: Int) -> Int {
-  runtime.counter_value(key)
-}
-
-pub fn attach_audit_observers() -> Nil {
-  observers.attach_audit_observers()
 }

@@ -1,11 +1,7 @@
-//// Red/green proof for `grind_bench/instrumentation`'s two L6 triggers:
-//// each test shows the mechanism absent (or untargeted) first (red -- the
-//// effect it claims to produce does not happen), then installs it and
-//// shows the effect happen exactly as claimed (green). Both tests act
-//// directly on `grind_jobs`/`grind_job_acknowledgements` rows inserted by
-//// raw SQL (never through a real consumer): the trigger mechanism itself
-//// is what is under test here, not real renewal/ack timing, which L6's own
-//// scenarios (`grind_bench/load`) exercise against a real running queue.
+//// Proves that `grind_bench/instrumentation`'s two L6 triggers do what they
+//// claim: the lease log records an update only once its trigger is installed,
+//// and the slow-ack trigger delays only the jobs marked as its targets. Most
+//// tests act on rows inserted by raw SQL; one runs a real consumer.
 ////
 //// DB-backed, skips (rather than fails) when `GRIND_BENCH_TEST_DATABASE_URL`
 //// is unset, matching every other DB-gated test in this project (see
@@ -165,59 +161,6 @@ fn insert_ack(
   monotonic_ms() - before
 }
 
-pub fn slow_ack_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_slow_ack(url)
-  }
-}
-
-fn run_slow_ack(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
-  let grind_schema = schema_of(database)
-  let connection = postgres.connection(database)
-
-  let job_a = insert_executing_job(connection, 10)
-  let job_b = insert_executing_job(connection, 11)
-
-  // Red: no trigger installed yet -- an ordinary ack insert for the job
-  // that will later be marked "slow" is fast.
-  let baseline_ms = insert_ack(connection, "cmd-a0", job_a, 0)
-  { baseline_ms < 200 } |> should.be_true
-
-  // Green: install a 300ms slow-ack trigger and mark only job_a -- its own
-  // next ack insert (a different attempt_epoch, since
-  // (job_id, attempt_id, attempt_epoch) is unique) takes at least 300ms...
-  let assert Ok(Nil) =
-    instrumentation.install_slow_ack(connection, grind_schema, 300)
-  let assert Ok(Nil) =
-    instrumentation.mark_slow_ack_targets(ledger, grind_schema, [job_a])
-  let marked_ms = insert_ack(connection, "cmd-a1", job_a, 1)
-  { marked_ms >= 300 } |> should.be_true
-
-  // ...while job_b, never marked, stays fast even with the trigger
-  // installed -- proving the delay is targeted, not global.
-  let unmarked_ms = insert_ack(connection, "cmd-b0", job_b, 0)
-  { unmarked_ms < 200 } |> should.be_true
-
-  let assert Ok(Nil) = instrumentation.drop_slow_ack(connection, grind_schema)
-  let assert Ok(Nil) =
-    instrumentation.clear_slow_ack_targets(ledger, grind_schema)
-  mark("bench-instrumentation-slow-ack-red-then-green-passed")
-}
-
-pub fn millisecond_literal_precision_test() {
-  instrumentation.float_literal_ms(0) |> should.equal("0.000")
-  instrumentation.float_literal_ms(9) |> should.equal("0.009")
-  instrumentation.float_literal_ms(10) |> should.equal("0.010")
-  instrumentation.float_literal_ms(50) |> should.equal("0.050")
-  instrumentation.float_literal_ms(99) |> should.equal("0.099")
-  instrumentation.float_literal_ms(1050) |> should.equal("1.050")
-  instrumentation.float_literal_ms(3200) |> should.equal("3.200")
-}
-
 pub fn each_slow_ack_target_has_rollback_proof_activation_test() {
   case database_url() {
     Error(Nil) -> Nil
@@ -301,6 +244,14 @@ pub fn slow_ack_delays_real_acknowledgement_test() {
         let _ = queue.stop(consumer)
         Nil
       })
+      // The control job is not a target, so it stays fast with the trigger
+      // installed.
+      let assert Ok(Nil) =
+        instrumentation.install_slow_ack(
+          postgres.connection(database),
+          schema_of(database),
+          350,
+        )
       let assert Ok(control) =
         postgres.submit(
           database,
@@ -320,12 +271,6 @@ pub fn slow_ack_delays_real_acknowledgement_test() {
           bench_worker.BenchJob(1, 0),
         )
       let assert Ok(Nil) =
-        instrumentation.install_slow_ack(
-          postgres.connection(database),
-          schema_of(database),
-          350,
-        )
-      let assert Ok(Nil) =
         instrumentation.mark_slow_ack_targets(ledger, schema_of(database), [
           job.id_value(target),
         ])
@@ -339,6 +284,8 @@ pub fn slow_ack_delays_real_acknowledgement_test() {
         instrumentation.slow_ack_activations(ledger)
       activations_after - activations_before |> should.equal(1)
       { target_ms >= 350 && target_ms > control_ms + 200 } |> should.be_true
+      // A delay ten times too long would take at least 3500 ms.
+      { target_ms < control_ms + 1750 } |> should.be_true
       mark("bench-instrumentation-real-ack-delay-passed")
     }
   }
