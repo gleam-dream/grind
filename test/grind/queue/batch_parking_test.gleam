@@ -1,8 +1,12 @@
 import exception
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/erlang/atom.{type Atom}
+import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
+import gleam/result
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
@@ -200,3 +204,126 @@ fn run_lapsed_park_test(database_url: String) -> Nil {
   )
   postgres.state(database, handle) |> should.equal(Ok(job.ContractMismatch))
 }
+
+/// A parking write PostgreSQL refuses leaves the job executing until its
+/// lease expires, and it then turns uncertain although its handler never ran.
+/// The event names that job and why it could not be parked. It is read by its
+/// native name, as a handler outside Gleam reads it.
+pub fn postgres_failed_parking_is_reported_test() {
+  case queue_database_url() {
+    Error(Nil) -> Nil
+    Ok(database_url) -> run_failed_parking_test(database_url)
+  }
+}
+
+fn run_failed_parking_test(database_url: String) -> Nil {
+  let queue_name = "failed-parking-" <> int.to_string(unique_test_run_id())
+  let assert Ok(validated) =
+    postgres.settings(database_url) |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let connection = postgres.connection(database)
+  let assert Ok(input_codec) =
+    worker.codec("failed-input-v1", worker.infallible(json.int), decode.int)
+  let assert Ok(output_codec) =
+    worker.codec(
+      "failed-output-v1",
+      worker.infallible(json.string),
+      decode.string,
+    )
+  let assert Ok(drifted) =
+    worker.define("failed.drifted", "v1", input_codec, output_codec, fn(n) {
+      Ok(int.to_string(n))
+    })
+  let assert Ok(workers) = registry.new(queue_name)
+  let assert Ok(workers) = registry.register(workers, drifted)
+  let assert Ok(handle) = postgres.submit(database, queue_name, drifted, 1)
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE grind_jobs SET output_version = 'failed-output-v2' WHERE queue = $1",
+    )
+    |> pog.parameter(pog.text(queue_name))
+    |> pog.execute(on: connection)
+
+  let function = "refused_parking_" <> int.to_string(unique_test_run_id())
+  let assert Ok(_) =
+    pog.query(
+      "CREATE FUNCTION "
+      <> function
+      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'parking refused'; END $$",
+    )
+    |> pog.execute(on: connection)
+  let assert Ok(_) =
+    pog.query(
+      "CREATE TRIGGER "
+      <> function
+      <> " BEFORE UPDATE ON grind_jobs FOR EACH ROW WHEN (NEW.state = 'contract_mismatch' AND NEW.queue = '"
+      <> queue_name
+      <> "') EXECUTE FUNCTION "
+      <> function
+      <> "()",
+    )
+    |> pog.execute(on: connection)
+  use <- exception.defer(fn() {
+    let _ =
+      pog.query("DROP TRIGGER IF EXISTS " <> function <> " ON grind_jobs")
+      |> pog.execute(on: connection)
+    let _ =
+      pog.query("DROP FUNCTION IF EXISTS " <> function <> "()")
+      |> pog.execute(on: connection)
+    Nil
+  })
+
+  let reported = process.new_subject()
+  let assert Ok(Nil) =
+    native_attach(
+      queue_name,
+      list.map(["grind", "diagnostic", "parking_failed"], atom.create),
+      fn(_measurements, metadata) { process.send(reported, metadata) },
+    )
+  use <- exception.defer(fn() { native_detach(queue_name) })
+
+  let assert Ok(policy) =
+    queue.default_policy()
+    |> queue.with_poll_interval(60_000)
+    |> queue.validate_policy
+  let assert Ok(consumer) = queue.start(database, workers, policy)
+  use <- exception.defer(fn() { queue.stop(consumer) })
+
+  process.receive(reported, within: 5000)
+  |> result.map(decode.run(_, reported_parking_failure()))
+  |> should.equal(
+    Ok(
+      Ok(#(
+        job.id_value(handle),
+        "output",
+        "failed-output-v2",
+        "failed-output-v1",
+        "rejected",
+      )),
+    ),
+  )
+  postgres.state(database, handle) |> should.equal(Ok(job.Executing))
+}
+
+fn reported_parking_failure() -> decode.Decoder(
+  #(Int, String, String, String, String),
+) {
+  use job_id <- decode.field(atom.create("job_id"), decode.int)
+  use kind <- decode.field(atom.create("kind"), decode.string)
+  use expected <- decode.field(atom.create("expected_version"), decode.string)
+  use actual <- decode.field(atom.create("actual_version"), decode.string)
+  use failure <- decode.field(atom.create("failure"), decode.string)
+  decode.success(#(job_id, kind, expected, actual, failure))
+}
+
+@external(erlang, "grind_diagnostic_wire_probe", "attach")
+fn native_attach(
+  id: String,
+  name: List(Atom),
+  callback: fn(Dynamic, Dynamic) -> Nil,
+) -> Result(Nil, Nil)
+
+@external(erlang, "grind_diagnostic_wire_probe", "detach")
+fn native_detach(id: String) -> Nil
