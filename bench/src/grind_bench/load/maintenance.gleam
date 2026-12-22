@@ -227,8 +227,6 @@ fn count_prune_events(
   }
 }
 
-// -- L6: lease-log/slow-ack instrumentation, T1 and T2 -----------------------
-
 /// Healthy long-lived work at the real L=30s/D=4s defaults. Job costs
 /// are staggered across a full lease, with at least three leases of work.
 /// Successful renewal timing is complemented by independent all-attempt

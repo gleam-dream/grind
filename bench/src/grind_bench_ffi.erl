@@ -9,7 +9,7 @@
 node_name() ->
     atom_to_binary(erlang:node(), utf8).
 
-%% A schema-name-safe, per-process-unique suffix (item 1: fresh Grind schema
+%% A schema-name-safe, per-process-unique suffix (a fresh Grind schema
 %% per bench run, `bench_jobs_<run_id>`) -- combines wall-clock microseconds
 %% with `erlang:unique_integer/1` so two runs started in the same
 %% microsecond (unlikely, but `gleam run` is fast to start) still never
@@ -20,7 +20,7 @@ fresh_run_id() ->
     Unique = erlang:unique_integer([positive]),
     iolist_to_binary(io_lib:format("~p_~p", [Micros, Unique])).
 
-%% Item 9: postmaster + every child backend's own cumulative CPU time, in
+%% Postmaster + every child backend's own cumulative CPU time, in
 %% milliseconds, read via `ps -o time= -p <pid>` for the postmaster and every
 %% pid under it (`ps --ppid`/pgrep is not portable to macOS, so this walks
 %% `ps -eo pid,ppid` once and follows the tree in Erlang instead). Returns
@@ -72,9 +72,7 @@ parse_ps_line(Line) ->
 
 %% `ps time` is `[[dd-]hh:]mm:ss[.ff]` -- macOS's own `ps` reports
 %% `MM:SS.ff` (hundredths of a second after a literal `.`, e.g.
-%% `"84:04.37"`), which this crashed on the first time it ran for real
-%% (`list_to_integer("04.37")` raises `badarg`, and multiplying the
-%% resulting `{'EXIT', _}` tuple by an integer is `badarith`). Only the
+%% `"84:04.37"`). Only the
 %% final (seconds) segment can carry a fractional part; every other segment
 %% (minutes, hours, an optional leading `D-` days prefix) is a plain
 %% integer.
@@ -126,7 +124,7 @@ getenv(Name) ->
         Value -> {ok, unicode:characters_to_binary(Value)}
     end.
 
-%% Sets the harness's own exit code -- `scripts/bench-postgres.sh`'s smoke
+%% Sets the harness's own exit code -- `scripts/bench-smoke.sh`'s smoke
 %% step relies on this to fail the gate when the audit itself fails, since a
 %% Gleam program run via `gleam run` otherwise always exits 0.
 halt(Code) ->
@@ -135,7 +133,7 @@ halt(Code) ->
 monotonic_ms() ->
     erlang:monotonic_time(millisecond).
 
-%% Item 13 provenance: a wall-clock (not monotonic) unix-ms timestamp for
+%% A wall-clock (not monotonic) unix-ms timestamp for
 %% each CSV row.
 wall_clock_unix_ms() ->
     os:system_time(millisecond).

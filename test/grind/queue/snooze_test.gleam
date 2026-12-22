@@ -13,7 +13,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/queue_signals.{LaterWorkerInvoked, WorkerInvoked}
 import grind/support/queue_timing.{database_time_milliseconds}
 import grind/support/worker_failure.{AccountMissing}
@@ -110,7 +110,6 @@ fn run_worker_snooze_test(database_url: String) -> Nil {
   should.be_true(available_at_ms <= after_ack_ms + 60_000)
   should.be_true(sampled_now_ms >= after_ack_ms)
   queue.process_one(consumer) |> should.equal(Ok(False))
-  mark_database_test_executed("worker-snooze-scheduled-passed")
 }
 
 pub fn postgres_worker_snooze_receipt_write_failure_rolls_back_test() {
@@ -213,7 +212,7 @@ fn run_snooze_receipt_rollback_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   let assert [#("executing", 1, 0, True)] = state_after_rollback.rows
-  mark_database_test_executed("worker-snooze-receipt-rollback-passed")
+  Nil
 }
 
 pub fn postgres_worker_snooze_ack_receipt_binds_delay_test() {
@@ -361,9 +360,6 @@ fn run_snooze_after_replay_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   evidence.rows |> should.equal([#(1, 20, 2, 1, "scheduled", None, 32)])
-  mark_database_test_executed(
-    "worker-snooze-audited-replay-refunds-current-attempt",
-  )
 }
 
 fn run_snooze_delay_receipt_test(database_url: String) -> Nil {
@@ -456,5 +452,4 @@ fn run_snooze_delay_receipt_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: postgres.connection(database))
   receipt.rows |> should.equal([#("scheduled", 0, 1, "scheduled", 32)])
-  mark_database_test_executed("worker-snooze-delay-receipt-conflict-passed")
 }

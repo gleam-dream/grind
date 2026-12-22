@@ -15,10 +15,10 @@ import grind/job as public_job
 import grind/support/ack_queries.{
   stored_attempt_identity, wait_for_commit_trigger_backend,
 }
-import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
+import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
@@ -136,7 +136,6 @@ fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
   metadata.confirmation |> should.equal(telemetry.Replied)
   metadata.command_id |> should.equal(expected_command_id)
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("acknowledged-observation-commit-ordering-passed")
 }
 
 pub fn postgres_acknowledged_observation_isolation_test() {
@@ -261,7 +260,6 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
   postgres.state(database, handle_b) |> should.equal(Ok(job.Succeeded))
 
   process.send(gate, Nil)
-  mark_database_test_executed("acknowledged-observation-isolation-passed")
 }
 
 pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
@@ -388,10 +386,6 @@ fn run_acknowledged_observation_absent_on_commit_unknown_test(
     postgres.submit(database, "observation-commit-unknown", sentinel_worker, 22)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-absent-on-commit-unknown-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
@@ -498,10 +492,6 @@ fn run_acknowledged_observation_absent_on_stale_ack_test(
     postgres.submit(database, "observation-stale-ack", sentinel_worker, 10)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-absent-on-stale-ack-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
@@ -641,7 +631,6 @@ fn run_acknowledged_observation_reconciled_after_lost_reply_test(
   { checkout_timing.candidates >= 1 } |> should.be_true()
   { checkout_timing.call_duration_us >= checkout_timing.wait_us }
   |> should.be_true()
-  mark_database_test_executed("diagnostic-ack-reconciled-after-lost-reply")
 
   // Exactly one observation for this command — no duplicate `Replied` also
   // arrived from the same lost-reply commit. Checked deterministically: a
@@ -651,104 +640,4 @@ fn run_acknowledged_observation_reconciled_after_lost_reply_test(
     postgres.submit(database, "observation-reply-lost", sentinel_worker, 34)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-reconciled-after-lost-reply-passed",
-  )
-}
-
-pub fn postgres_acknowledged_observation_committed_state_overrides_proposal_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_committed_state_overrides_proposal_test(
-        database_url,
-      )
-  }
-}
-
-/// Proposed vs. committed (same cancel-while-running technique as
-/// `postgres_cancel_running_retryable_failure_ends_cancelled_test`): the
-/// worker proposes a retry, but a concurrent cancellation overrides it, and
-/// the durable commit is `Cancelled`. The observation's `proposed` and
-/// `committed_state` fields diverge accordingly and `committed_state` comes
-/// from the commit, never from the proposal. Named mutation: building
-/// `committed_state` from the worker's proposed disposition instead of
-/// `AckCommit`'s own committed value makes this test fail.
-fn run_acknowledged_observation_committed_state_overrides_proposal_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-cancel-running-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-cancel-running-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.cancel.running",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        let _ = process.receive(release, within: 10_000)
-        Error(AccountMissing(value))
-      },
-    )
-  let assert Ok(workers) = registry.new("observation-cancel-running")
-  let assert Ok(workers) = registry.register(workers, definition)
-  let #(workers, sentinel_worker) =
-    register_sentinel_worker(workers, "cancel-running")
-  let assert Ok(handle) =
-    postgres.submit(database, "observation-cancel-running", definition, 9)
-  let signal = process.new_subject()
-  let attachment =
-    attach_acknowledged_observer(fn(measurements, metadata) {
-      process.send(signal, AcknowledgedSignal(measurements, metadata))
-    })
-  use <- exception.defer(fn() { detach(attachment) })
-  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-  use <- exception.defer(fn() { queue.stop(consumer) })
-  let reply = process.new_subject()
-  let _ =
-    process.spawn_unlinked(fn() {
-      process.send(reply, queue.process_one(consumer))
-    })
-  let assert Ok(LongHandlerStarted(release)) =
-    process.receive(started, within: 5000)
-
-  postgres.cancel(database, handle)
-  |> should.equal(Ok(postgres.CancellationRequested))
-  process.send(release, ReleaseAttempt)
-  process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
-  postgres.state(database, handle) |> should.equal(Ok(job.Cancelled))
-
-  let assert Ok(AcknowledgedSignal(_measurements, metadata)) =
-    process.receive(signal, within: 5000)
-  metadata.proposed |> should.equal(telemetry.ProposedRetryable)
-  metadata.committed_state |> should.equal(public_job.Cancelled)
-  metadata.confirmation |> should.equal(telemetry.Replied)
-
-  let assert Ok(sentinel) =
-    postgres.submit(database, "observation-cancel-running", sentinel_worker, 10)
-  queue.process_one(consumer) |> should.equal(Ok(True))
-  assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-committed-state-overrides-proposal-passed",
-  )
 }

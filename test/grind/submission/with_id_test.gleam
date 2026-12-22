@@ -10,7 +10,7 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{await_overlap_shape}
 import grind/support/submission_helpers.{submit_with_id_immediately}
@@ -52,7 +52,6 @@ fn run_submit_with_id_first_submit_test(database_url: String) -> Nil {
     )
   postgres.arguments(database, handle) |> should.equal(Ok(7))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-  mark_database_test_executed("submit-with-id-first-submit-inserted-passed")
 }
 
 pub fn postgres_submit_with_id_same_request_retry_returns_original_test() {
@@ -90,7 +89,6 @@ fn run_submit_with_id_retry_test(database_url: String) -> Nil {
     )
   job.id_value(first_handle) |> should.equal(job.id_value(retry_handle))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-  mark_database_test_executed("submit-with-id-retry-returns-original-passed")
 }
 
 pub fn postgres_submit_with_id_different_input_same_id_conflict_test() {
@@ -130,7 +128,6 @@ fn run_submit_with_id_different_input_conflict_test(
   )
   |> should.equal(Error(submission.SubmissionConflict))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-  mark_database_test_executed("submit-with-id-different-input-conflict-passed")
 }
 
 /// A genuinely committed plain admission whose reply is lost after
@@ -192,10 +189,6 @@ fn run_submit_with_id_committed_reply_lost_test(database_url: String) -> Nil {
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
   unique_receipt_exists(connection, submission_text)
   |> should.equal(True)
-
-  mark_database_test_executed(
-    "submit-with-id-committed-reply-lost-inserted-passed",
-  )
 }
 
 /// The exact query text `insert_job` (`grind/internal/unique_admission`)
@@ -308,8 +301,6 @@ fn run_submit_with_id_concurrent_test(database_url: String) -> Nil {
     _, _ -> should.fail()
   }
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed("submit-with-id-concurrent-one-row-passed")
 }
 
 /// The same barrier-forced overlap as
@@ -419,8 +410,4 @@ fn run_submit_with_id_concurrent_different_input_test(
   list.length(inserted) |> should.equal(1)
   list.length(conflicts) |> should.equal(1)
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed(
-    "submit-with-id-concurrent-different-input-conflict-passed",
-  )
 }

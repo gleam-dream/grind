@@ -15,9 +15,7 @@ import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
   spawn_submit, unique_test_lock_key,
 }
-import grind/support/env.{
-  mark_database_test_executed, prune_owner_b_url, prune_url,
-}
+import grind/support/env.{prune_owner_b_url, prune_url}
 import grind/support/observers.{detach}
 import grind/support/retention_rows.{
   job_row_exists, seed_acknowledgement_receipt, seed_nonterminal_job,
@@ -65,7 +63,6 @@ fn run_prune_validation_test(database_url: String) -> Nil {
     limit: postgres.prune_limit_maximum() + 1,
   )
   |> should.equal(Error(postgres.PruneLimitTooLarge))
-  mark_database_test_executed("prune-finished-validates-arguments")
 }
 
 pub fn postgres_prune_finished_deletes_old_terminal_rows_test() {
@@ -476,7 +473,7 @@ fn run_prune_finished_test(database_url: String, owner_b_url: String) -> Nil {
     pog.query("DELETE FROM grind_jobs WHERE queue = 'prune-young'")
     |> pog.execute(on: connection)
 
-  mark_database_test_executed("prune-finished-deletes-old-terminal-rows")
+  Nil
 }
 
 /// Installs a `BEFORE INSERT` trigger on `grind_unique_submissions`, scoped
@@ -702,7 +699,7 @@ fn run_prune_admission_race_test(database_url: String) -> Nil {
   let assert Ok(_) =
     postgres.prune_finished(database, older_than_ms: 1000, limit: 100)
 
-  mark_database_test_executed("prune-finished-admission-race-no-orphan")
+  Nil
 }
 
 /// Installs a PL/pgSQL function called from inside a `WHERE` clause, one
@@ -891,6 +888,4 @@ fn run_prune_cascade_snapshot_race_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   orphan_check.rows |> should.equal([True])
-
-  mark_database_test_executed("prune-finished-cascade-survives-snapshot-race")
 }

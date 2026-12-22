@@ -10,7 +10,6 @@ import gleam/time/duration
 import grind
 import grind/queue
 import grind/worker
-import grind_usage/support
 import pog
 
 fn text() -> worker.Codec(String) {
@@ -94,5 +93,4 @@ pub fn run() -> Nil {
     grind.check(tuned(pool) |> grind.with_max_payload_bytes(0))
   let assert grind.NotPositive(setting: "payload limit", value: 0) = error
   io.println("limits: " <> grind.describe_config_error(error))
-  support.mark("usage-limits-passed")
 }

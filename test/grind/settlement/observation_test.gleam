@@ -17,9 +17,7 @@ import grind/internal/registry
 import grind/internal/settlement
 import grind/job as public_job
 import grind/support/diagnostics
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/telemetry
 import grind/worker
 import pog
@@ -111,7 +109,6 @@ pub fn postgres_settlement_reports_each_try_test() {
         <> int.to_string(attempt_id),
       )
       diagnostics.await(tried, fn(_) { True }, 100) |> should.equal(Error(Nil))
-      mark_database_test_executed("settlement-observations")
     }
   }
 }

@@ -17,7 +17,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/worker_failure.{
   type LookupFailure, AccountMissing, decode_lookup_failure,
   encode_lookup_failure,
@@ -166,7 +166,6 @@ fn run_snooze_then_run_test(database_url: String) -> Nil {
     postgres.bind_handle(database, definition, job.id_value(handle))
   postgres.outcome(database, bound)
   |> should.equal(Ok(job.SucceededWith("ran after snooze 1")))
-  mark_database_test_executed("error-contract-snooze-then-run-passed")
 }
 
 fn run_success_then_bind_test(database_url: String) -> Nil {
@@ -188,7 +187,6 @@ fn run_success_then_bind_test(database_url: String) -> Nil {
     postgres.bind_handle(database, definition, job.id_value(handle))
   postgres.outcome(database, bound)
   |> should.equal(Ok(job.SucceededWith("done 2")))
-  mark_database_test_executed("error-contract-success-then-bind-passed")
 }
 
 fn run_failure_then_bind_test(database_url: String) -> Nil {
@@ -213,7 +211,6 @@ fn run_failure_then_bind_test(database_url: String) -> Nil {
   |> should.equal(
     Ok(job.BusinessFailedWithCause(AccountMissing(3), worker.BudgetExhausted)),
   )
-  mark_database_test_executed("error-contract-failure-then-bind-passed")
 }
 
 fn run_discard_and_cancel_then_bind_test(database_url: String) -> Nil {
@@ -246,7 +243,6 @@ fn run_discard_and_cancel_then_bind_test(database_url: String) -> Nil {
     postgres.bind_handle(database, discarding, job.id_value(cancelled))
   postgres.outcome(database, bound_cancelled)
   |> should.equal(Ok(job.CancelledWithReason("cancelled by caller")))
-  mark_database_test_executed("error-contract-discard-cancel-then-bind-passed")
 }
 
 fn run_replay_then_run_test(database_url: String) -> Nil {
@@ -284,5 +280,4 @@ fn run_replay_then_run_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(True))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("replayed 6")))
-  mark_database_test_executed("error-contract-replay-then-run-passed")
 }

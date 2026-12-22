@@ -346,7 +346,6 @@ pub fn lost_commit_reply_recovers_from_the_application_acknowledgment_test() {
       assert s.prune(f, 1) == 1
       assert s.confirmed(f.db, 1)
       assert s.invocations(f.db) == 1
-      env.mark("consumer-resolution-transaction-passed")
     }
   }
 }

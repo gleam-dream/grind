@@ -15,9 +15,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import pog
 
 pub fn postgres_v14_marks_jobs_held_uncertain_by_lease_expiry_test() {
@@ -90,7 +88,6 @@ fn run_backfill(url: String) -> Nil {
   |> should.equal(Some(attempt_id(connection, expired)))
   mark(connection, reported) |> should.equal(None)
   mark(connection, waiting) |> should.equal(None)
-  mark_database_test_executed("settlement-v14-backfill")
 }
 
 /// The attempt the job's settlement mark names, when it is due.

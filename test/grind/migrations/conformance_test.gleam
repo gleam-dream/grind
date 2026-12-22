@@ -19,7 +19,6 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed}
 import grind/support/migration_fixtures.{grind_catalog_digest}
 import pog
 import simplifile
@@ -360,8 +359,6 @@ fn run_cigogne_e2e_test(e2e_url: String, fresh_url: String) -> Nil {
   marker_after_migrate_noop |> should.equal(5)
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("cigogne-9")))
-
-  mark_database_test_executed("cigogne-e2e-migrate-noop-passed")
 }
 
 /// A 64-bit advisory key appears in `pg_locks` as two unsigned 32-bit halves;
@@ -549,5 +546,4 @@ fn run_cigogne_concurrent_test(database_url: String) -> Nil {
 
   let assert Ok(marker_count) = schema_marker_count(connection)
   marker_count |> should.equal(5)
-  mark_database_test_executed("cigogne-migrate-concurrent-serialize-passed")
 }

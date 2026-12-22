@@ -12,9 +12,10 @@ import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/observation_fixtures.{
-  AcknowledgedSignal, attach_acknowledged_observer,
+  AcknowledgedSignal, assert_next_observation_is_sentinel,
+  attach_acknowledged_observer, register_sentinel_worker,
 }
 import grind/support/observers.{detach}
 import grind/support/queue_timing.{database_time_milliseconds}
@@ -87,9 +88,6 @@ fn run_acknowledged_observation_available_at_retry_test(
   should.be_true(available_at_ms >= before_ack_ms + 15_000)
   // The default backoff adds up to 10% jitter.
   should.be_true(available_at_ms <= after_ack_ms + 16_500)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-committed-retry-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test() {
@@ -161,9 +159,6 @@ fn run_acknowledged_observation_available_at_snooze_test(
   let assert Some(available_at_ms) = metadata.available_at_unix_ms
   should.be_true(available_at_ms >= before_ack_ms + 60_000)
   should.be_true(available_at_ms <= after_ack_ms + 60_000)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-committed-snooze-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
@@ -221,6 +216,8 @@ fn run_acknowledged_observation_available_at_cancel_overrides_retry_test(
     )
   let assert Ok(workers) = registry.new("observation-available-at-cancel-retry")
   let assert Ok(workers) = registry.register(workers, definition)
+  let #(workers, sentinel_worker) =
+    register_sentinel_worker(workers, "cancel-overrides-retry")
   let assert Ok(handle) =
     postgres.submit(
       database,
@@ -255,7 +252,15 @@ fn run_acknowledged_observation_available_at_cancel_overrides_retry_test(
   metadata.proposed |> should.equal(telemetry.ProposedRetryable)
   metadata.committed_state |> should.equal(public_job.Cancelled)
   metadata.available_at_unix_ms |> should.equal(None)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-none-cancel-overrides-retry-passed",
-  )
+  metadata.confirmation |> should.equal(telemetry.Replied)
+
+  let assert Ok(sentinel) =
+    postgres.submit(
+      database,
+      "observation-available-at-cancel-retry",
+      sentinel_worker,
+      10,
+    )
+  queue.process_one(consumer) |> should.equal(Ok(True))
+  assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }

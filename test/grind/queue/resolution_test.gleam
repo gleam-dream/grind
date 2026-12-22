@@ -14,9 +14,7 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  database_url, mark_database_test_executed, queue_database_url,
-}
+import grind/support/env.{database_url, queue_database_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{WorkerInvoked}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
@@ -154,7 +152,6 @@ fn run_uncertain_resolution_test(database_url: String) -> Nil {
     ),
   )
   |> should.equal(Ok(postgres.ResolutionAlreadyApplied(job.Queued)))
-  mark_database_test_executed("audited-uncertain-resolution-passed")
 }
 
 pub fn postgres_resolution_command_binds_typed_payload_test() {
@@ -229,7 +226,6 @@ fn run_resolution_payload_test(database_url: String) -> Nil {
   |> should.equal(Error(postgres.ResolutionCommandConflict))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("approved")))
-  mark_database_test_executed("resolution-payload-bound")
 }
 
 /// R4: `reconcile_matching_owner`'s idempotency check
@@ -404,6 +400,4 @@ fn run_resolution_concurrent_test(database_url: String) -> Nil {
     |> pog.execute(on: connection_a)
   let assert [1] = resolution_count_returned.rows
   postgres.state(database_a, handle) |> should.equal(Ok(job.Queued))
-
-  mark_database_test_executed("resolution-concurrent-same-outcome-applied-once")
 }

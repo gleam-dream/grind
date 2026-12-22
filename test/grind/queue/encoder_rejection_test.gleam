@@ -18,9 +18,7 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/support/lease_queries
 import grind/support/worker_failure.{
   type LookupFailure, AccountMissing, decode_lookup_failure,
@@ -252,7 +250,6 @@ fn run_rejected_input_test(database_url: String) -> Nil {
       submission.Immediately,
     )
   jobs_for(database, worker_id) |> should.equal(1)
-  mark_database_test_executed("encoder-rejected-input-writes-nothing-passed")
 }
 
 fn run_rejected_output_test(database_url: String) -> Nil {
@@ -280,7 +277,6 @@ fn run_rejected_output_test(database_url: String) -> Nil {
   )
   |> should.equal(Ok(1))
   queue.process_one(consumer) |> should.equal(Ok(False))
-  mark_database_test_executed("encoder-rejected-output-runtime-failed-passed")
 }
 
 fn run_rejected_error_test(database_url: String) -> Nil {
@@ -308,7 +304,6 @@ fn run_rejected_error_test(database_url: String) -> Nil {
   )
   |> should.equal(Ok(1))
   queue.process_one(consumer) |> should.equal(Ok(False))
-  mark_database_test_executed("encoder-rejected-error-runtime-failed-passed")
 }
 
 fn run_rejected_resolution_test(database_url: String) -> Nil {
@@ -361,9 +356,6 @@ fn run_rejected_resolution_test(database_url: String) -> Nil {
     ),
   )
   |> should.equal(Ok(postgres.ResolutionApplied(job.Succeeded)))
-  mark_database_test_executed(
-    "encoder-rejected-resolution-writes-nothing-passed",
-  )
 }
 
 fn run_nul_output_test(database_url: String) -> Nil {
@@ -394,7 +386,6 @@ fn run_nul_output_test(database_url: String) -> Nil {
   )
   |> should.equal(Ok(1))
   queue.process_one(consumer) |> should.equal(Ok(False))
-  mark_database_test_executed("encoder-nul-output-runtime-failed-passed")
 }
 
 /// A NUL in a discard reason reaches the `text` failure description, which
@@ -418,5 +409,4 @@ fn run_nul_discard_reason_test(database_url: String) -> Nil {
   |> should.equal(
     Ok(job.DiscardedWithReason(worker.storage_refusal_reason("22021"))),
   )
-  mark_database_test_executed("encoder-nul-discard-reason-kept-passed")
 }

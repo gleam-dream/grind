@@ -9,7 +9,6 @@
 import gleam/dynamic/decode
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import grind/internal/postgres
@@ -17,15 +16,14 @@ import grind/internal/worker
 import grind_bench/harness_db
 import pog
 
-/// One job to preload. `available_at_ms: None` means immediately available
-/// (`queued`), matching `postgres.submit`'s own default; `Some(ms)` mirrors
-/// `postgres.submit_at`.
+/// One job to preload, immediately available (`queued`) as `postgres.submit`
+/// admits it.
 pub type PreloadJob {
-  PreloadJob(bench_index: Int, cost_ms: Int, available_at_ms: Option(Int))
+  PreloadJob(bench_index: Int, cost_ms: Int)
 }
 
 pub fn immediate(bench_index: Int, cost_ms: Int) -> PreloadJob {
-  PreloadJob(bench_index:, cost_ms:, available_at_ms: None)
+  PreloadJob(bench_index:, cost_ms:)
 }
 
 /// The preload's literal INSERT column list. The schema guard compares this
@@ -146,7 +144,7 @@ fn preload_batch(
   let value_tuples =
     list.map(indexed, fn(entry) {
       let #(index, _job) = entry
-      let base = index * 9
+      let base = index * 8
       "($"
       <> itoa(base + 1)
       <> ", $"
@@ -163,16 +161,7 @@ fn preload_batch(
       <> itoa(base + 7)
       <> ", $"
       <> itoa(base + 8)
-      <> ", CASE WHEN $"
-      <> itoa(base + 9)
-      <> "::bigint IS NULL OR $"
-      <> itoa(base + 9)
-      <> "::bigint <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint THEN 'queued' ELSE 'scheduled' END, "
-      <> "CASE WHEN $"
-      <> itoa(base + 9)
-      <> "::bigint IS NULL THEN clock_timestamp() ELSE to_timestamp($"
-      <> itoa(base + 9)
-      <> "::double precision / 1000.0) END)"
+      <> ", 'queued', clock_timestamp())"
     })
     |> string.join(", ")
   let sql =
@@ -182,12 +171,7 @@ fn preload_batch(
   let query =
     list.fold(indexed, pog.query(sql), fn(query, entry) {
       let #(_, job) = entry
-      let PreloadJob(available_at_ms:, ..) = job
       let input_json = encode_input(job)
-      let availability_parameter = case available_at_ms {
-        Some(ms) -> pog.int(ms)
-        None -> pog.null()
-      }
       query
       |> pog.parameter(pog.text(queue))
       |> pog.parameter(pog.text(meta.id))
@@ -197,7 +181,6 @@ fn preload_batch(
       |> pog.parameter(pog.text(meta.output_version))
       |> pog.parameter(pog.null())
       |> pog.parameter(pog.int(meta.max_attempts))
-      |> pog.parameter(availability_parameter)
     })
     |> pog.returning({
       use job_id <- decode.field(0, decode.int)

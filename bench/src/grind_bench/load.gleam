@@ -4,7 +4,7 @@
 ////   smoke [job_count]
 ////     Preload `job_count` jobs (default 1000), drain them, run the full
 ////     I1-I7 audit, and exit non-zero if it fails. This is
-////     `scripts/bench-postgres.sh`'s own gate step.
+////     `scripts/bench-smoke.sh`'s own gate step.
 ////
 ////   l1 <job_count> <consumers> <concurrency> <queues> <cost_ms> [repeat]
 ////     One point of the drain-throughput matrix: `consumers` independent
@@ -12,10 +12,10 @@
 ////     with `queue.with_maximum_concurrency(concurrency)`) draining
 ////     `job_count` preloaded jobs whose handler sleeps `cost_ms` before
 ////     completing. Appends one row to `<results_dir>/l1.csv` (and one to
-////     `<results_dir>/statements.csv` -- item 9's `pg_stat_statements`
+////     `<results_dir>/statements.csv` -- the `pg_stat_statements`
 ////     bucket split). `repeat` (default `0`) is a caller-supplied repeat
 ////     index, carried through to the CSV row only -- see
-////     `scripts/bench-matrix.sh`, item 8's "≥3 repeats, discard warm-up".
+////     `scripts/bench-matrix.sh`.
 ////
 ////   l7 <job_count> <consumers> <concurrency> [repeat]
 ////     One point of the coordinator-bottleneck matrix: like `l1` but always
@@ -27,7 +27,7 @@
 ////     `<results_dir>/l7.csv`.
 ////
 ////   profile <job_count> <consumers> <concurrency>
-////     Item 11: a statistical profiler for the coordinator-bottleneck
+////     A statistical profiler for the coordinator-bottleneck
 ////     question -- samples every consumer's own coordinator `current_function`
 ////     and total `reductions` every 2ms for the run's own duration (a
 ////     `tools`-application-free stand-in for `eprof`/`fprof`; see
@@ -37,17 +37,17 @@
 ////     and stdout. Same one-queue, `cost_ms = 1` shape as `l7`.
 ////
 //// Every scenario reads `GRIND_BENCH_DATABASE_URL` (required, Grind's own
-//// pool -- item 10's `grind_a` role) and `GRIND_BENCH_RESULTS_DIR` (default
+//// pool -- the `grind_a` role) and `GRIND_BENCH_RESULTS_DIR` (default
 //// `"results/adhoc"`, relative to the bench project's own working
 //// directory -- this module is always run via `cd bench && gleam run -m
 //// grind_bench/load -- ...`, matching how `consumer/`'s own test suite is
-//// always run from `consumer/`). `GRIND_BENCH_CTL_DATABASE_URL` (item 10's
+//// always run from `consumer/`). `GRIND_BENCH_CTL_DATABASE_URL` (the
 //// `grind_ctl` role -- ledger, drain polling, samplers) defaults to
-//// `GRIND_BENCH_DATABASE_URL` when unset. `GRIND_BENCH_POSTGRES_LOG` (item
-//// 6/I6, the disposable cluster's own log file) and
-//// `GRIND_BENCH_PG_DATA_DIR` (item 9, DB CPU via `ps`) are both optional --
+//// `GRIND_BENCH_DATABASE_URL` when unset. `GRIND_BENCH_POSTGRES_LOG` (I6,
+//// the disposable cluster's own log file) and
+//// `GRIND_BENCH_PG_DATA_DIR` (DB CPU via `ps`) are both optional --
 //// their checks/measurements are skipped, not failed, when unset.
-//// `GRIND_BENCH_COMMIT`/`GRIND_BENCH_DIRTY` (item 13 provenance) default to
+//// `GRIND_BENCH_COMMIT`/`GRIND_BENCH_DIRTY` default to
 //// `"unknown"`/`"0"`.
 
 import gleam/int
@@ -56,7 +56,6 @@ import gleam/string
 import grind_bench/load/admission
 import grind_bench/load/baseline
 import grind_bench/load/maintenance
-import grind_bench/load/observers
 import grind_bench/load/open_loop
 import grind_bench/load/profile
 import grind_bench/load/runtime
@@ -214,20 +213,4 @@ fn parse_or_panic(value: String) -> Int {
     Ok(n) -> n
     Error(Nil) -> panic as { "not an integer: " <> value }
   }
-}
-
-pub const ledger_error_counter = runtime.ledger_error_counter
-
-pub const quarantine_counter = runtime.quarantine_counter
-
-pub const forwarder_drop_counter = runtime.forwarder_drop_counter
-
-pub const l4_submission_counter = runtime.l4_submission_counter
-
-pub fn counter_value(key: Int) -> Int {
-  runtime.counter_value(key)
-}
-
-pub fn attach_audit_observers() -> Nil {
-  observers.attach_audit_observers()
 }
