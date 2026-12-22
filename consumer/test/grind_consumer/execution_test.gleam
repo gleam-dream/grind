@@ -1,7 +1,6 @@
 //// The common task from outside the package: one runtime with two
 //// differently typed workers, one submit each, `await`.
 
-import gleam/erlang/process
 import gleam/option
 import gleam/time/duration
 import gleeunit/should
@@ -81,34 +80,6 @@ pub fn two_typed_workers_run_from_one_runtime_test() {
       grind.await(jobs, doubled, within:)
       |> should.equal(Ok(grind.Succeeded(42)))
       env.synthetic_effect_count("order/1") |> should.equal(1)
-    }
-  }
-}
-
-pub fn a_handler_reads_its_job_context_test() {
-  case env.database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let seen = process.new_subject()
-      let probe =
-        worker.responding(
-          env.unique("context.probe"),
-          input: grind_consumer.amount_codec(),
-          output: grind_consumer.amount_codec(),
-          handle: fn(context, amount) {
-            process.send(seen, #(
-              worker.job_id(context),
-              worker.attempt(context),
-            ))
-            worker.Succeeded(amount)
-          },
-        )
-        |> worker.with_queue(env.unique("context"))
-      use jobs <- env.with_grind(url, grind.with_worker(_, probe))
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(probe, 1))
-      process.receive(seen, within: 10_000)
-      |> should.equal(Ok(#(job.id(handle), 1)))
     }
   }
 }

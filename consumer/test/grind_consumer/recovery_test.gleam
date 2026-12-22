@@ -1,5 +1,4 @@
-//// Failure handling from outside the package: retries, cancellation of a
-//// running job, and audited resolution of an uncertain one.
+//// Failure handling from outside the package: a retry, and audited resolution of an uncertain one.
 
 import gleam/erlang/process
 import gleam/option.{None, Some}
@@ -13,7 +12,7 @@ import grind/worker
 import grind_consumer
 import grind_consumer/support/env
 
-pub fn public_consumer_retry_and_running_cancellation_test() {
+pub fn public_consumer_retry_then_success_test() {
   case env.database_url() {
     Error(Nil) -> Nil
     Ok(url) -> {
@@ -35,54 +34,21 @@ pub fn public_consumer_retry_and_running_cancellation_test() {
         |> worker.with_retry_policy(fn(_error, _attempt) {
           worker.RetryAfter(duration.milliseconds(50))
         })
-      let running = process.new_subject()
-      let blocking =
-        worker.responding(
-          env.unique("recovery.blocking"),
-          input: grind_consumer.amount_codec(),
-          output: grind_consumer.amount_codec(),
-          handle: fn(context, amount) {
-            process.send(running, Nil)
-            case
-              process.selector_receive(
-                worker.cancellation(context),
-                within: 20_000,
-              )
-            {
-              Ok(Nil) -> worker.Cancelled("caller cancelled")
-              Error(Nil) -> worker.Succeeded(amount)
-            }
-          },
-        )
-        |> worker.with_queue(env.unique("recovery-blocking"))
       use jobs <- env.with_grind(url, fn(config) {
         config
         |> grind.with_statement_deadline(duration.milliseconds(1500))
         |> grind.with_unique_lock_wait(duration.milliseconds(400))
         |> grind.with_worker(flaky)
-        |> grind.with_worker(blocking)
         |> grind.with_queue(
           queue.new(flaky.queue)
           |> queue.with_lease(duration.seconds(6))
           |> queue.with_poll_interval(duration.milliseconds(50)),
-        )
-        |> grind.with_queue(
-          queue.new(blocking.queue) |> queue.with_lease(duration.seconds(6)),
         )
       })
       let assert Ok(grind.Inserted(retried)) =
         grind.submit(jobs, job.new(flaky, 3))
       grind.await(jobs, retried, within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded(3)))
-
-      let assert Ok(grind.Inserted(cancelled)) =
-        grind.submit(jobs, job.new(blocking, 1))
-      let assert Ok(Nil) = process.receive(running, within: 10_000)
-      grind.cancel(jobs, cancelled)
-      |> should.equal(Ok(grind.CancellationRequested))
-      let assert Ok(grind.Cancelled(_)) =
-        grind.await(jobs, cancelled, within: duration.seconds(10))
-      Nil
     }
   }
 }

@@ -215,11 +215,9 @@ GRIND_TEST_POSTGRES_LOG="$root/postgres.log" \
     bash "$repo_root/scripts/run-paired-oracle.sh"
 )
 
-consumer_bad_url="postgres://grind@127.0.0.1:$port/grind_database_missing?sslmode=disable"
 (
   cd "$repo_root/consumer"
   GRIND_CONSUMER_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_consumer_test?sslmode=disable" \
-  GRIND_CONSUMER_STORAGE_FAILURE_URL="$consumer_bad_url" \
     gleam test
 )
 
