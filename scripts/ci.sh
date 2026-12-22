@@ -50,7 +50,7 @@ case "$profile" in
   full) full ;;
   matrix)
     export GRIND_BENCH_RESULTS_DIR="$artifacts/matrix"
-    export GRIND_BENCH_T2_STRESS=1 GRIND_BENCH_DRAIN_TIMEOUT_MS=600000
+    export GRIND_BENCH_REPEATS=3 GRIND_BENCH_T2_STRESS=1 GRIND_BENCH_DRAIN_TIMEOUT_MS=600000
     export GRIND_BENCH_RELEASE_EVIDENCE=1
     unset GRIND_BENCH_ALLOW_T2_FAILURE
     bash scripts/bench-matrix.sh all
