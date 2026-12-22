@@ -389,9 +389,9 @@ type ConsumerState {
     /// `request_fill` sends `FillSlots` after every automatic attempt that
     /// finished its job, without checking capacity: the check happens when the
     /// message is handled, inside `fill_automatic_slots`. Sending a message
-    /// instead of claiming at once lets the completions, renewal statuses and
-    /// shutdown requests already in the mailbox run first, so one claim
-    /// statement fills every slot they freed.
+    /// instead of claiming at once lets the completions and shutdown requests
+    /// already in the mailbox run first, so one claim statement fills every
+    /// slot they freed.
     fill_pending: Bool,
     hooks: Hooks,
     shutting_down: Bool,
@@ -1435,8 +1435,8 @@ fn fill_automatic_slots(
 
 /// Asks this coordinator's own incarnation to run `fill_automatic_slots`
 /// again, via a `FillSlots` message rather than a direct call, so any
-/// message already ahead of it in the mailbox (another completion, a renewal
-/// status, a shutdown request) is handled first. `fill_pending` is the
+/// message already ahead of it in the mailbox (another completion, a
+/// shutdown request) is handled first. `fill_pending` is the
 /// single-outstanding-message guard: a completion that arrives while a
 /// `FillSlots` is already queued does not send a second one, exactly like
 /// `continue_if_idle`'s `poll_scheduled` guard for `Poll`.
