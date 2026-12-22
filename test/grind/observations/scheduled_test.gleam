@@ -12,7 +12,7 @@ import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, attach_acknowledged_observer,
 }
@@ -87,9 +87,6 @@ fn run_acknowledged_observation_available_at_retry_test(
   should.be_true(available_at_ms >= before_ack_ms + 15_000)
   // The default backoff adds up to 10% jitter.
   should.be_true(available_at_ms <= after_ack_ms + 16_500)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-committed-retry-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test() {
@@ -161,9 +158,6 @@ fn run_acknowledged_observation_available_at_snooze_test(
   let assert Some(available_at_ms) = metadata.available_at_unix_ms
   should.be_true(available_at_ms >= before_ack_ms + 60_000)
   should.be_true(available_at_ms <= after_ack_ms + 60_000)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-committed-snooze-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
@@ -255,7 +249,4 @@ fn run_acknowledged_observation_available_at_cancel_overrides_retry_test(
   metadata.proposed |> should.equal(telemetry.ProposedRetryable)
   metadata.committed_state |> should.equal(public_job.Cancelled)
   metadata.available_at_unix_ms |> should.equal(None)
-  mark_database_test_executed(
-    "acknowledged-observation-available-at-none-cancel-overrides-retry-passed",
-  )
 }

@@ -4,7 +4,7 @@ import gleam/erlang/process
 import gleeunit/should
 import grind/internal/postgres
 import grind/internal/store
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import pog
 
 /// A migration session that ends with `RetireSession` is disconnected, so
@@ -26,7 +26,6 @@ pub fn postgres_retired_migration_session_drops_its_lock_test() {
 
       let assert Ok(Nil) = with_lock(connection, 731_002, store.RetireSession)
       released(connection, 731_002, 100) |> should.equal(True)
-      mark_database_test_executed("retired-migration-session-drops-lock")
     }
   }
 }

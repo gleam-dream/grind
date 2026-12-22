@@ -43,7 +43,6 @@ pub fn facade_success_after_cancellation_keeps_its_output_test() -> Nil {
       grind.cancel(jobs, handle)
       |> should.equal(Ok(grind.AlreadyFinished(job.Succeeded)))
       only_attempt(jobs, succeeding.queue, job.Succeeded)
-      env.mark_database_test_executed("facade-cancel-success-kept-passed")
     }
   }
 }
@@ -81,7 +80,6 @@ pub fn facade_refused_output_after_cancellation_is_runtime_failed_test() -> Nil 
       grind.cancel(jobs, handle)
       |> should.equal(Ok(grind.AlreadyFinished(job.RuntimeFailed)))
       only_attempt(jobs, refusing.queue, job.RuntimeFailed)
-      env.mark_database_test_executed("facade-cancel-refused-kept-passed")
     }
   }
 }
@@ -115,9 +113,6 @@ pub fn facade_retryable_failure_after_cancellation_ends_cancelled_test() -> Nil 
       grind.cancel(jobs, handle) |> should.equal(Ok(grind.AlreadyCancelled))
       // The failure did not schedule a retry: the one attempt is the last.
       only_attempt(jobs, failing.queue, job.Cancelled)
-      env.mark_database_test_executed(
-        "facade-cancel-retryable-cancelled-passed",
-      )
     }
   }
 }

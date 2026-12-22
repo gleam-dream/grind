@@ -4,7 +4,7 @@ import gleeunit/should
 import grind/internal/postgres
 import grind/internal/pruner
 import grind/internal/worker
-import grind/support/env.{mark_database_test_executed, monotonic_ms, prune_url}
+import grind/support/env.{monotonic_ms, prune_url}
 import grind/support/observers.{detach}
 import grind/support/retention_rows.{job_row_exists, seed_terminal_job}
 import grind/telemetry
@@ -138,8 +138,6 @@ fn run_supervised_pruner_test(database_url: String) -> Nil {
   let assert Ok(telemetry.PruneCompletedMeasurements(jobs:)) =
     process.receive(signal, within: 5000)
   { jobs >= 1 } |> should.equal(True)
-
-  mark_database_test_executed("supervised-pruner-ticks-and-prunes")
 }
 
 /// Drains `signal` until `deadline_ms` (`monotonic_ms()`), counting however
@@ -228,6 +226,4 @@ fn run_supervised_pruner_restart_test(database_url: String) -> Nil {
   // ever a few ms apart) without also reaching the next legitimate one.
   let deadline_ms = monotonic_ms() + interval_ms + interval_ms / 2
   count_events_until(signal, deadline_ms) |> should.equal(1)
-
-  mark_database_test_executed("supervised-pruner-restart-ticks-once")
 }

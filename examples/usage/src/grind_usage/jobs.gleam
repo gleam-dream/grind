@@ -56,5 +56,4 @@ pub fn run(url: String) -> Nil {
   let assert Ok(4) = grind.arguments(jobs, later)
 
   io.println("jobs: three jobs admitted and finished")
-  support.mark("usage-jobs-passed")
 }

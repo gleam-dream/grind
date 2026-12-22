@@ -99,5 +99,4 @@ pub fn run(url: String) -> Nil {
   script(url)
   submit_only(url)
   configuration()
-  support.mark("usage-runtime-passed")
 }

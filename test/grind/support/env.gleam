@@ -83,9 +83,6 @@ pub fn repeatable_read_url() -> Result(String, Nil)
 @external(erlang, "grind_test_env", "quarantine_url")
 pub fn quarantine_url() -> Result(String, Nil)
 
-@external(erlang, "grind_test_env", "mark_database_test_executed")
-pub fn mark_database_test_executed(contract: String) -> Nil
-
 @external(erlang, "grind_test_env", "monotonic_ms")
 pub fn monotonic_ms() -> Int
 

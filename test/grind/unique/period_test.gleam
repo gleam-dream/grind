@@ -4,7 +4,7 @@ import grind/internal/job
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/unique_admission
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
 import grind/support/unique_rows.{force_job_timestamp}
@@ -47,8 +47,6 @@ fn run_period_predicate_exact_instant_test(database_url: String) -> Nil {
   let assert [#(at_boundary, past_boundary)] = returned.rows
   at_boundary |> should.equal(True)
   past_boundary |> should.equal(False)
-
-  mark_database_test_executed("unique-period-predicate-exact-instant-passed")
 }
 
 /// `FromInsertion` at the database clock, live through
@@ -133,7 +131,7 @@ fn run_period_from_insertion_boundary_test(database_url: String) -> Nil {
       policy,
     )
 
-  mark_database_test_executed("unique-period-from-insertion-boundary-passed")
+  Nil
 }
 
 /// `FromSchedule`, "compared to the scheduled time" (Oban's
@@ -218,10 +216,6 @@ fn run_period_from_schedule_past_boundary_test(database_url: String) -> Nil {
     )
   submission.conflict_job_id(conflict_inside)
   |> should.equal(job.id_value(handle_inside))
-
-  mark_database_test_executed(
-    "unique-period-from-schedule-past-boundary-passed",
-  )
 }
 
 /// A future `FromSchedule` deadline extends the occupancy
@@ -313,10 +307,6 @@ fn run_period_from_schedule_future_extends_window_test(
       policy_from_schedule,
     )
   submission.conflict_job_id(conflict) |> should.equal(job_id)
-
-  mark_database_test_executed(
-    "unique-period-from-schedule-future-extends-window-passed",
-  )
 }
 
 /// `while_retained()` has no time boundary at all — a row
@@ -370,6 +360,4 @@ fn run_period_while_retained_old_row_test(database_url: String) -> Nil {
       policy,
     )
   submission.conflict_job_id(conflict) |> should.equal(job.id_value(handle))
-
-  mark_database_test_executed("unique-period-while-retained-old-row-passed")
 }

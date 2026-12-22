@@ -7,7 +7,7 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{spawn_submit}
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/job_state.{retry_transient_query}
 import grind/support/submissions.{
@@ -104,8 +104,6 @@ fn run_unique_closed_before_send_test(database_url: String) -> Nil {
   count_jobs_in_queue(postgres.connection(reopened), test_queue)
   |> should.equal(1)
   postgres.arguments(reopened, handle) |> should.equal(Ok(1))
-
-  mark_database_test_executed("unique-closed-before-send-recovers-passed")
 }
 
 /// (b) An aborted commit: a deferred constraint trigger's `pg_sleep(30)`
@@ -246,8 +244,6 @@ fn run_unique_aborted_commit_test(database_url: String) -> Nil {
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
   retry_transient_query(fn() { postgres.arguments(database, handle) }, 20)
   |> should.equal(Ok(1))
-
-  mark_database_test_executed("unique-aborted-commit-is-commit-unknown-passed")
 }
 
 /// (c) A genuinely committed admission whose reply is lost after PostgreSQL
@@ -320,8 +316,6 @@ fn run_unique_committed_reply_lost_test(database_url: String) -> Nil {
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
   unique_receipt_exists(connection, submission_text)
   |> should.equal(True)
-
-  mark_database_test_executed("unique-committed-reply-lost-inserted-passed")
 }
 
 /// (d) Committed, reply lost, *and* Grind's own pool closed while the commit
@@ -501,10 +495,6 @@ fn run_unique_committed_reply_lost_store_unavailable_test(
     )
   job.id_value(retried_handle) |> should.equal(original_job_id)
   count_jobs_in_queue(observer_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed(
-    "unique-committed-reply-lost-store-unavailable-passed",
-  )
 }
 
 /// (e) A reschedule whose commit reply is lost: replay via the same internal
@@ -590,6 +580,4 @@ fn run_unique_reschedule_reply_lost_test(database_url: String) -> Nil {
   job_available_at_ms(connection, job_id)
   |> should.equal(job.available_at_unix_milliseconds(new_target))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed("unique-reschedule-reply-lost-rescheduled-passed")
 }

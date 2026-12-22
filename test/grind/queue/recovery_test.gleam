@@ -12,7 +12,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{
   attempt_snapshot, wait_for_job_state, wait_for_succeeded,
 }
@@ -103,7 +103,6 @@ fn run_owner_restart_test(database_url: String) -> Nil {
   let root_supervisor = queue.supervisor_pid(consumer)
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedCleanly))
   process.is_alive(root_supervisor) |> should.equal(False)
-  mark_database_test_executed("supervised-owner-restart-resumed-polling")
 }
 
 /// Polls the database clock (never local wall-clock time) until it passes
@@ -299,7 +298,6 @@ fn run_coordinator_loss_test(database_url: String) -> Nil {
   final_delivery_count |> should.equal(2)
 
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedCleanly))
-  mark_database_test_executed("coordinator-loss-quarantined-no-replay")
 }
 
 fn run_stale_consumer_handle_test(database_url: String) -> Nil {
@@ -340,7 +338,6 @@ fn run_stale_consumer_handle_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Queued))
   queue.process_one(second_consumer) |> should.equal(Ok(True))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("stale-consumer-handle-rejected")
 }
 
 pub fn postgres_manual_wait_survives_a_handler_longer_than_thirty_seconds_test() {
@@ -410,7 +407,7 @@ fn run_long_handler_wait_test(database_url: String) -> Nil {
   |> should.equal(Ok(LongCallReturned(Ok(True))))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   let _ = process.demonitor_process(monitor)
-  mark_database_test_executed("long-handler-wait-passed")
+  Nil
 }
 
 /// The owner and pool losses here are sequential, not concurrent: the pool is
@@ -572,5 +569,5 @@ fn run_owner_loss_recovers_after_pool_restart_test(
   final_attempt_count |> should.equal(2)
   final_delivery_count |> should.equal(2)
   let _ = process.demonitor_process(owner_monitor)
-  mark_database_test_executed("owner-loss-pool-restart-quarantined-no-replay")
+  Nil
 }

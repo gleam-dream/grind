@@ -21,7 +21,6 @@ pub fn run(url: String) -> Nil {
   let assert Ok(Nil) = grind.migrate(jobs)
   let assert Ok(Nil) = grind.migrate(jobs)
   io.println("migrations: migrate applied twice, the second a no-op")
-  support.mark("usage-migrations-passed")
 }
 
 /// Cigogne applies the published `priv/migrations` files through the pool
@@ -44,5 +43,4 @@ pub fn run_cigogne(url: String) -> Nil {
   // snips-end: migrate-cigogne
   let assert Ok(Nil) = grind.migrate(jobs)
   io.println("migrations: cigogne applied the schema, migrate was a no-op")
-  support.mark("usage-cigogne-passed")
 }

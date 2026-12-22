@@ -14,7 +14,7 @@ import grind/admin
 import grind/facade/support.{fast, int_codec, unique, with_runtime}
 import grind/job
 import grind/queue
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/observers.{detach}
 import grind/telemetry
 import grind/testing
@@ -59,7 +59,6 @@ pub fn facade_snooze_limit_ends_the_job_test() {
           "snooze limit of 2 reached: 429",
         )),
       )
-      mark_database_test_executed("facade-snooze-limit-passed")
     }
   }
 }
@@ -108,7 +107,7 @@ pub fn facade_handler_timeout_holds_the_job_uncertain_test() {
             details: "handler was stuck",
           ),
         )
-      mark_database_test_executed("facade-timeout-uncertain-passed")
+      Nil
     }
   }
 }
@@ -204,7 +203,6 @@ pub fn facade_abandoned_attempt_replays_after_lease_expiry_test() {
         )
       summary.replay_count |> should.equal(1)
       summary.attempt |> should.equal(1)
-      mark_database_test_executed("facade-abandonment-replay-passed")
     }
   }
 }
@@ -250,7 +248,7 @@ pub fn facade_cancellation_reaches_the_running_handler_test() {
       // handler.
       let assert Ok(grind.Cancelled(_)) =
         grind.await(jobs, handle, within: duration.seconds(10))
-      mark_database_test_executed("facade-cancellation-reaches-handler-passed")
+      Nil
     }
   }
 }
@@ -344,7 +342,6 @@ pub fn facade_submit_in_commits_with_the_caller_test() {
           Ok(path)
         })
       path |> should.equal("pg_catalog")
-      mark_database_test_executed("facade-submit-in-passed")
     }
   }
 }
@@ -403,7 +400,6 @@ pub fn facade_drain_is_bounded_test() {
         within: duration.milliseconds(300),
       )
       |> should.equal(Error(testing.DrainTimedOut(0)))
-      mark_database_test_executed("facade-drain-passed")
     }
   }
 }

@@ -14,9 +14,7 @@ import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 
 /// A handler that crashes abandons its attempt at once: under the default
 /// `HoldUncertain` the job is held `Uncertain` without waiting for its lease
@@ -98,7 +96,6 @@ fn run_handler_crash_test(database_url: String) -> Nil {
     settlement.settle_next(database, workers, 30_000)
   process.receive(causes, within: 0)
   |> should.equal(Ok(worker.HandlerCrashed))
-  mark_database_test_executed("handler-crash-held-uncertain")
 }
 
 fn description_of(

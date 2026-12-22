@@ -101,5 +101,4 @@ pub fn run(url: String) -> Nil {
     grind.submit(jobs, job.new(charge, Invoice("inv-3", -1)))
   let assert grind.InvalidInput("an invoice total must not be negative") = error
   io.println("workers: " <> grind.describe_submit_error(error))
-  support.mark("usage-workers-passed")
 }

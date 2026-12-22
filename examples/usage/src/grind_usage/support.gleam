@@ -14,9 +14,6 @@ pub fn database_url() -> Result(String, Nil)
 @external(erlang, "grind_usage_env", "cigogne_url")
 pub fn cigogne_url() -> Result(String, Nil)
 
-@external(erlang, "grind_usage_env", "mark")
-pub fn mark(name: String) -> Nil
-
 @external(erlang, "grind_usage_env", "stop_supervisor")
 pub fn stop_supervisor(pid: process.Pid) -> Nil
 

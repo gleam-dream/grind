@@ -6,7 +6,7 @@ import gleam/result
 import gleeunit/should
 import grind/internal/pool
 import grind/internal/store
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import pog
 
 @external(erlang, "grind_reconnect_probe", "stale_holder_queries")
@@ -25,30 +25,24 @@ fn stale_holder_deadline(connection: pog.Connection) -> Bool
 /// A crashed idle connection leaves its old holder in pinned pgo's pool queue.
 /// A replacement must make progress without handing that dead entry out forever.
 pub fn postgres_retires_dead_connection_holder_after_failure_test() {
-  run_reconnect_probe(True, "retires-dead-connection-holder")
+  run_reconnect_probe(True)
 }
 
 /// A connection process may reconnect without changing PID. Its old socket is
 /// still unusable, so checking only whether the connection owner lives is unsafe.
 pub fn postgres_retires_closed_socket_holder_with_live_owner_test() {
-  run_reconnect_probe(False, "retires-closed-socket-holder")
+  run_reconnect_probe(False)
 }
 
 pub fn postgres_discards_multiple_stale_holders_without_repeating_callback_test() {
-  run_additional_probe(
-    multiple_stale_single_call,
-    "multiple-stale-holders-callback-once",
-  )
+  run_additional_probe(multiple_stale_single_call)
 }
 
 pub fn postgres_stale_holder_discard_preserves_original_deadline_test() {
-  run_additional_probe(stale_holder_deadline, "stale-holder-original-deadline")
+  run_additional_probe(stale_holder_deadline)
 }
 
-fn run_additional_probe(
-  probe: fn(pog.Connection) -> Bool,
-  marker: String,
-) -> Nil {
+fn run_additional_probe(probe: fn(pog.Connection) -> Bool) -> Nil {
   case database_url() {
     Error(Nil) -> Nil
     Ok(url) -> {
@@ -62,12 +56,11 @@ fn run_additional_probe(
         pool.start_unlinked(fn() { static_supervisor.start(root) })
       use <- exception.defer(fn() { pool.abort_start(started.pid) })
       probe(pog.named_connection(name)) |> should.be_true()
-      mark_database_test_executed(marker)
     }
   }
 }
 
-fn run_reconnect_probe(kill_owner: Bool, marker: String) -> Nil {
+fn run_reconnect_probe(kill_owner: Bool) -> Nil {
   case database_url() {
     Error(Nil) -> Nil
     Ok(url) -> {
@@ -96,7 +89,6 @@ fn run_reconnect_probe(kill_owner: Bool, marker: String) -> Nil {
       { results |> list.count(fn(ok) { !ok }) <= 1 } |> should.be_true()
       // The same managed pool survives and the final repeated reads succeed.
       results |> list.drop(1) |> list.all(fn(ok) { ok }) |> should.be_true()
-      mark_database_test_executed(marker)
     }
   }
 }
