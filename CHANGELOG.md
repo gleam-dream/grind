@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `telemetry.parking_failed` is a new diagnostic event, `[grind, diagnostic, parking_failed]`. It reports a claimed job whose stored codec version no longer matches its worker when the write that would mark it `contract_mismatch` fails. It carries the job, the attempt, both codec versions and the kind of failure. Previously nothing said why such a job later turned uncertain although its handler never ran.
+
+### Fixed
+
+- `grind.stop` waits one shutdown grace for a job that outlives it, then returns `StoppedWithActiveWork`. It used to wait a second grace, and with the default grace it returned `StopTimedOut` after 21 seconds.
+- `grind.stop` returns `StopTimedOut` when a queue cannot report whether its jobs have finished, because its process is blocked or absent. Such a queue used to count as having no running jobs, so `stop` could return `StoppedCleanly` while a job was still running. The result can now be `StopTimedOut` even though every process has stopped.
+- `grind.stop` counts the running jobs of every queue when queues have different graces. It could miss a queue with a long grace when one with a short grace answered first.
+
 ## 0.4.0
 
 ### Breaking
