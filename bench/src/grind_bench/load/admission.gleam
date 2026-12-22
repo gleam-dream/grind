@@ -11,6 +11,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/submission
 import grind/internal/unique
+import grind/internal/unique_admission/query
 import grind/internal/worker
 import grind_bench/audit
 import grind_bench/load/context
@@ -19,6 +20,7 @@ import grind_bench/load/report
 import grind_bench/load/runtime
 import grind_bench/sampler_db
 import grind_bench/summarize
+import pog
 
 type L4Acc {
   L4Acc(
@@ -153,6 +155,39 @@ fn l4_submit_loop(
   }
 }
 
+/// The uniqueness locks that submissions of `keys` wait for when they
+/// collide, as PostgreSQL's log names them. The key is computed by Grind's own
+/// SQL, so a changed derivation cannot leave another lock accepted here.
+pub fn uniqueness_lock_waits(
+  database: postgres.Database,
+  worker_def: worker.Worker(Int, Int, Nil),
+  selection: unique.Key(Int),
+  keys: List(Int),
+) -> List(String) {
+  let metadata = worker.metadata(worker_def)
+  list.map(keys, fn(key) {
+    let assert Ok(encoded_input) = worker.encode_input(worker_def, key)
+    let assert Ok(#(key_contract, encoded_key)) =
+      unique.key_material(selection, key, metadata.input_version, encoded_input)
+    // PostgreSQL shows a one-argument advisory lock as its database, the high
+    // and low halves of the key, and 1.
+    let assert Ok(pog.Returned(rows: [lock], ..)) =
+      pog.query(
+        "SELECT format('ExclusiveLock on advisory lock [%s,%s,%s,1]', (SELECT oid FROM pg_database WHERE datname = current_database()), (key >> 32) & 4294967295, key & 4294967295) FROM (SELECT "
+        <> query.lock_key_sql(2)
+        <> " AS key) AS uniqueness",
+      )
+      |> pog.parameter(pog.text(context.schema_of(database)))
+      |> pog.parameter(pog.text(metadata.id))
+      |> pog.parameter(pog.text(metadata.worker_version))
+      |> pog.parameter(pog.text(key_contract))
+      |> pog.parameter(pog.text(encoded_key))
+      |> pog.returning(decode.at([0], decode.string))
+      |> pog.execute(on: postgres.connection(database))
+    lock
+  })
+}
+
 /// Hot/cold admission comparison at a fixed pool size of 80 and a live C10
 /// consumer. The observer uses its own connection and requires at least 30
 /// lock samples. Latency, CPU and actual lock waits are separate evidence;
@@ -193,6 +228,15 @@ pub fn run_l4(
   let key_fn = case mode {
     "hot" -> fn(index: Int) { index % 10 }
     _ -> fn(index: Int) { index }
+  }
+  // Hot submitters collide on ten keys, so they wait for those keys' locks by
+  // design. Cold submitters never share a key.
+  let expected_lock_waits = case mode {
+    "hot" ->
+      uniqueness_lock_waits(database, worker_def, key, [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+      ])
+    _ -> []
   }
   let per_submitter = int.max(1, total_submissions / submitters)
   let actual_total = per_submitter * submitters
@@ -318,7 +362,7 @@ pub fn run_l4(
     runtime.counter_value(runtime.forwarder_drop_counter)
   let log_window = report.postgres_log_window(log_lines_before)
   let log_result = case log_window {
-    Ok(window) -> audit.check_postgres_log(window, expected_lock_waits: [])
+    Ok(window) -> audit.check_postgres_log(window, expected_lock_waits:)
     Error(Nil) -> Ok(Nil)
   }
   let grind_schema = context.schema_of(database)

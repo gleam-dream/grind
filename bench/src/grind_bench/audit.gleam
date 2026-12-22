@@ -425,21 +425,30 @@ pub fn check_no_ledger_write_errors(
 ///     log line that merely mentions the word)
 ///
 /// `expected_lock_waits` names the locks a scenario waits for on purpose, as
-/// PostgreSQL logs them. They are not allowed yet: every wait fails.
+/// PostgreSQL logs them: mode, object and lock tag, for example
+/// `ExclusiveLock on advisory lock [16386,1,2,1]`. Only a wait for exactly
+/// one of them is accepted; every other anomaly still fails.
 pub fn check_postgres_log(
   log_window: List(String),
-  expected_lock_waits _expected_lock_waits: List(String),
+  expected_lock_waits expected_lock_waits: List(String),
 ) -> Result(Nil, Violation) {
   let matches =
     list.filter(log_window, fn(line) {
       string.contains(line, "deadlock detected")
-      || string.contains(line, "still waiting for")
+      || is_unexpected_lock_wait(line, expected_lock_waits)
       || string.contains(line, "ERROR:")
     })
   case matches {
     [] -> Ok(Nil)
     lines -> Error(PostgresLogAnomaliesObserved(lines))
   }
+}
+
+fn is_unexpected_lock_wait(line: String, expected: List(String)) -> Bool {
+  string.contains(line, "still waiting for")
+  && !list.any(expected, fn(lock) {
+    string.contains(line, "still waiting for " <> lock <> " after ")
+  })
 }
 
 /// I7: zero `[sinal, forwarder, dropped]` events observed during this run.
