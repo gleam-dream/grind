@@ -26,8 +26,8 @@ fn fresh_run_id() -> String
 /// two schema names it splits Grind's own installation from the bench
 /// ledger.
 ///
-/// `database_url` and `ctl_database_url` are deliberately allowed to differ
-/// (item 10, "roles"): a hardened matrix run connects Grind's own pool as
+/// `database_url` and `ctl_database_url` are deliberately allowed to differ:
+/// a hardened matrix run connects Grind's own pool as
 /// one PostgreSQL role (e.g. `grind_a`) and the harness's own ledger/drain
 /// poll/samplers as another (`grind_ctl`), so `pg_stat_activity`/
 /// `pg_stat_statements` can attribute load to one side or the other.
@@ -46,7 +46,7 @@ pub type Config {
 }
 
 /// `grind_schema` defaults to a fresh, run-scoped name (`bench_jobs_<run_id>`
-/// -- item 1: every bench run gets its own Grind schema, created and
+/// -- every bench run gets its own Grind schema, created and
 /// migrated by `postgres.migrate`, never a schema shared with any other run
 /// or left over from a crashed one -- see `drop_schema`/
 /// `drop_stale_bench_schemas`, which callers use to keep this from
@@ -72,7 +72,7 @@ pub fn with_ledger_pool_size(config: Config, pool_size: Int) -> Config {
   Config(..config, ledger_pool_size: pool_size)
 }
 
-/// Item 10: points the harness's own ledger/drain-poll/samplers connections
+/// Points the harness's own ledger/drain-poll/samplers connections
 /// at a distinct role from Grind's own pool. Defaults to `database_url`
 /// (same role) when never called.
 pub fn with_ctl_database_url(
@@ -82,14 +82,14 @@ pub fn with_ctl_database_url(
   Config(..config, ctl_database_url:)
 }
 
-/// Item 6: the ledger pool must never bottleneck drain detection or effect
+/// The ledger pool must never bottleneck drain detection or effect
 /// recording -- size it to at least the run's total concurrency
-/// (`consumers * concurrency`), the same rule the plan calls for.
+/// (`consumers * concurrency`).
 pub fn ledger_pool_size_for_concurrency(total_concurrency: Int) -> Int {
   int.max(total_concurrency, 4)
 }
 
-/// `grind/postgres.Settings` for this bench run's own Grind installation,
+/// `postgres.Settings` for this bench run's own Grind installation,
 /// scoped to `config.grind_schema` -- never `config.ledger_schema`.
 pub fn grind_settings(config: Config) -> postgres.Settings {
   postgres.settings(config.database_url)
@@ -105,8 +105,7 @@ pub type LedgerStartError {
 
 /// Starts a small, bench-owned PostgreSQL pool whose `search_path` resolves
 /// to `config.ledger_schema` -- entirely independent of Grind's own pool
-/// (started separately via `grind_settings`/`postgres.start`), matching the
-/// plan's "bench-owned pool" for ledger writes: a stalled or contended
+/// (started separately via `grind_settings`/`postgres.start`): a stalled or contended
 /// ledger write must never compete with, or be mistaken for, Grind's own
 /// storage calls.
 pub fn start_ledger_pool(
@@ -184,7 +183,7 @@ fn bench_sql_path() -> String {
   "priv/bench.sql"
 }
 
-/// Item 6: a single dedicated connection for drain polling -- never the
+/// A single dedicated connection for drain polling -- never the
 /// handler ledger pool (`start_ledger_pool`'s own connection, which
 /// `bench_effects` writes contend for under load). A 1-connection pool is
 /// deliberate: drain detection issues one query at a time in a poll loop, so
@@ -205,12 +204,7 @@ pub fn start_drain_connection(
     // Every audit check (`grind_bench/audit`'s own SQL) references
     // `bench_submissions`/`bench_effects` unqualified, relying on
     // `search_path` resolving them -- exactly like `start_ledger_pool`'s own
-    // connection. Missing this the first time this connection existed made
-    // every drain-poll query fail with "relation bench_submissions does not
-    // exist", which `grind_bench/load.poll_drain`'s own catch-all silently
-    // treated as "not yet drained" until the poll timed out -- a real
-    // 500-job run that finished in under a second still reported "timed out
-    // waiting for drain" 30 seconds later.
+    // connection.
     |> pog.connection_parameter(
       name: "search_path",
       value: config.ledger_schema,
@@ -221,7 +215,7 @@ pub fn start_drain_connection(
   Ok(started.data)
 }
 
-/// Item 1: `DROP SCHEMA IF EXISTS <schema> CASCADE` against `connection`
+/// `DROP SCHEMA IF EXISTS <schema> CASCADE` against `connection`
 /// (any plain connection -- the ledger or drain connection both work, since
 /// this is a fully-qualified, one-shot statement independent of
 /// `search_path`). `schema` is always one this module itself generated
@@ -239,8 +233,7 @@ pub fn drop_schema(
   |> result.map(fn(_) { Nil })
 }
 
-/// Item 1: "drop old ones, or keep only the last run with BENCH_KEEP" --
-/// called once at the start of every scenario's own `setup`, before the
+/// Called once at the start of every scenario's own `setup`, before the
 /// fresh schema for *this* run is created, so a schema orphaned by a
 /// previous run that crashed (or was interrupted) before its own end-of-run
 /// cleanup ran never accumulates. Every prior run's own end-of-run cleanup
@@ -270,7 +263,7 @@ fn bench_schema_names(
   |> result.map(fn(returned) { returned.rows })
 }
 
-/// Item 1: "assert the queue is empty before preload" -- guards against a
+/// Guards against a
 /// `fresh_run_id` collision (astronomically unlikely, but cheap to check)
 /// or a caller that accidentally pointed `grind_schema` at a pre-existing,
 /// non-empty installation instead of a freshly migrated one.

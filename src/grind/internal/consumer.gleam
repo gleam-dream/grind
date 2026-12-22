@@ -3,8 +3,8 @@
 ////
 //// Build a `QueuePolicy` from `default_policy()` with the `with_` setters and
 //// check it with `validate_policy`. Then
-//// `start` a `Consumer` for a `grind/postgres` `Database` and a
-//// `grind/registry` `Registry`. With automatic polling, the consumer claims due
+//// `start` a `Consumer` for a `grind/internal/postgres` `Database` and a
+//// `grind/internal/registry` `Registry`. With automatic polling, the consumer claims due
 //// jobs into every free slot up to `maximum_concurrency`. With manual polling,
 //// the caller drives it with `process_one` or `process_available`. Each
 //// attempt holds a database-time lease that a separate pool renews. `stop`
@@ -28,7 +28,6 @@ import grind/internal/diagnostics
 import grind/internal/pool
 import grind/internal/postgres.{type Database}
 import grind/internal/queue/active.{type ActiveAttempt, ActiveAttempt} as queue_active
-import grind/internal/queue/handoff as queue_handoff
 import grind/internal/queue/renewer as queue_renewer
 import grind/internal/queue/settler as queue_settler
 import grind/internal/queue/timing as queue_timing
@@ -217,14 +216,12 @@ pub type StartError {
   NoRegisteredWorkers
   QueueActorStartFailed(actor.StartError)
   QueueSupervisorStartFailed(actor.StartError)
-  QueueActorHandoffFailed
-  QueueSupervisorStopTimedOut
   /// The reserved renewal checkout is bounded by D and runs every L/3.
   /// Require L >= 4D, independent of worker concurrency: renewal batches
   /// the consumer's leases and never queues behind claims or acknowledgements.
   /// The initial claim reply plus a full interval and renewal need at most
   /// 2D + L/3 of bounded storage time, leaving 2D/3 at the minimum.
-  /// Actor handoff and OS scheduling are outside that bound; unavailable
+  /// OS scheduling is outside that bound; unavailable
   /// storage still fails closed through expiry, not automatic replay.
   LeaseTooShortForDeadline(attempted_ms: Int, minimum_ms: Int)
 }
@@ -392,9 +389,9 @@ type ConsumerState {
     /// `request_fill` sends `FillSlots` after every automatic attempt that
     /// finished its job, without checking capacity: the check happens when the
     /// message is handled, inside `fill_automatic_slots`. Sending a message
-    /// instead of claiming at once lets the completions, renewal statuses and
-    /// shutdown requests already in the mailbox run first, so one claim
-    /// statement fills every slot they freed.
+    /// instead of claiming at once lets the completions and shutdown requests
+    /// already in the mailbox run first, so one claim statement fills every
+    /// slot they freed.
     fill_pending: Bool,
     hooks: Hooks,
     shutting_down: Bool,
@@ -460,45 +457,6 @@ fn start_configured_consumer(
   // keeps routing to whichever incarnation is currently alive. This bounds
   // atom creation to one name per `Consumer` value, not one per restart.
   let coordinator_name = process.new_name("grind_queue_coordinator")
-  let handoff_reply = process.new_subject()
-  let handoff_pid = queue_handoff.start(handoff_reply, process.self())
-  case process.receive(handoff_reply, within: 5000) {
-    Error(Nil) -> {
-      process.kill(handoff_pid)
-      Error(QueueActorHandoffFailed)
-    }
-    Ok(queue_handoff.HandoffSubjects(actor_ready, stop_handoff)) ->
-      start_configured_consumer_with_handoff(
-        database,
-        workers,
-        queue_name,
-        policy,
-        hooks,
-        coordinator_name,
-        handoff_reply,
-        handoff_pid,
-        actor_ready,
-        stop_handoff,
-      )
-    Ok(queue_handoff.HandoffStarted(_)) -> {
-      process.kill(handoff_pid)
-      Error(QueueActorHandoffFailed)
-    }
-  }
-}
-
-fn start_configured_consumer_with_handoff(
-  database: Database,
-  workers: Registry,
-  queue_name: String,
-  policy: ValidatedPolicy,
-  hooks: Hooks,
-  coordinator_name: process.Name(Message),
-  handoff_reply: process.Subject(queue_handoff.HandoffMessage(Message)),
-  handoff_pid: process.Pid,
-  actor_ready: process.Subject(process.Subject(Message)),
-  stop_handoff: process.Subject(Nil),
-) -> Result(Consumer, StartError) {
   let ValidatedPolicy(maximum_batch_jobs:, shutdown_grace_ms:, ..) = policy
   let supervisor =
     consumer_supervisor(
@@ -509,42 +467,18 @@ fn start_configured_consumer_with_handoff(
       hooks,
       coordinator_name,
       process.new_name("grind_queue_renewals"),
-      fn(subject) { process.send(actor_ready, subject) },
       False,
     )
   case static_supervisor.start(supervisor) {
-    Error(error) -> {
-      process.send(stop_handoff, Nil)
-      process.kill(handoff_pid)
-      Error(QueueSupervisorStartFailed(error))
-    }
+    Error(error) -> Error(QueueSupervisorStartFailed(error))
     Ok(started) ->
-      case process.receive(handoff_reply, within: 5000) {
-        Error(Nil) -> {
-          process.send(stop_handoff, Nil)
-          process.kill(handoff_pid)
-          case stop_consumer_supervisor(started.pid) {
-            Ok(Nil) -> Error(QueueActorHandoffFailed)
-            Error(Nil) -> Error(QueueSupervisorStopTimedOut)
-          }
-        }
-        Ok(queue_handoff.HandoffStarted(subject)) ->
-          Ok(Consumer(
-            subject,
-            started.pid,
-            maximum_batch_jobs,
-            shutdown_grace_ms,
-            process.self(),
-          ))
-        Ok(queue_handoff.HandoffSubjects(_, _)) -> {
-          process.send(stop_handoff, Nil)
-          process.kill(handoff_pid)
-          case stop_consumer_supervisor(started.pid) {
-            Ok(Nil) -> Error(QueueActorHandoffFailed)
-            Error(Nil) -> Error(QueueSupervisorStopTimedOut)
-          }
-        }
-      }
+      Ok(Consumer(
+        process.named_subject(coordinator_name),
+        started.pid,
+        maximum_batch_jobs,
+        shutdown_grace_ms,
+        process.self(),
+      ))
   }
 }
 
@@ -589,7 +523,6 @@ pub fn supervised(
               consumer_hooks.none(),
               coordinator,
               renewal_pool,
-              fn(_subject) { Nil },
               True,
             )
             |> static_supervisor.start
@@ -644,7 +577,6 @@ fn consumer_supervisor(
   hooks: Hooks,
   coordinator_name: process.Name(Message),
   renewal_pool_name: process.Name(pog.Message),
-  on_started: fn(process.Subject(Message)) -> Nil,
   drain_on_exit: Bool,
 ) -> static_supervisor.Builder {
   let ValidatedPolicy(polling:, lease_duration_ms:, ..) = policy
@@ -752,15 +684,7 @@ fn consumer_supervisor(
     |> actor.named(coordinator_name)
   let ValidatedPolicy(shutdown_grace_ms:, ..) = policy
   let child =
-    supervision.worker(fn() {
-      case actor.start(builder) {
-        Error(error) -> Error(error)
-        Ok(started) -> {
-          on_started(started.data)
-          Ok(started)
-        }
-      }
-    })
+    supervision.worker(fn() { actor.start(builder) })
     |> supervision.timeout(shutdown_grace_ms + 2000)
   let supervisor =
     static_supervisor.new(static_supervisor.OneForAll)
@@ -1037,8 +961,7 @@ fn handle_message(
       // is taken. Filling itself is unconditional (Oban-like): try to claim
       // into every free slot right away, backing off to the next `Poll`
       // timer only once a claim actually finds nothing (see
-      // `fill_automatic_slots`/`continue_if_idle`) — there is no separate
-      // per-poll claim budget to reset here any more.
+      // `fill_automatic_slots`/`continue_if_idle`).
       let state = ConsumerState(..state, poll_scheduled: False)
       case state.shutting_down {
         True -> actor.continue(state)
@@ -1512,8 +1435,8 @@ fn fill_automatic_slots(
 
 /// Asks this coordinator's own incarnation to run `fill_automatic_slots`
 /// again, via a `FillSlots` message rather than a direct call, so any
-/// message already ahead of it in the mailbox (another completion, a renewal
-/// status, a shutdown request) is handled first. `fill_pending` is the
+/// message already ahead of it in the mailbox (another completion, a
+/// shutdown request) is handled first. `fill_pending` is the
 /// single-outstanding-message guard: a completion that arrives while a
 /// `FillSlots` is already queued does not send a second one, exactly like
 /// `continue_if_idle`'s `poll_scheduled` guard for `Poll`.

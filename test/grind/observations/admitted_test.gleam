@@ -12,9 +12,7 @@ import grind/internal/unique
 import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{spawn_submit}
-import grind/support/env.{
-  database_url, mark_database_test_executed, queue_database_url,
-}
+import grind/support/env.{database_url, queue_database_url}
 import grind/support/observers.{detach}
 import grind/support/submission_helpers.{submit_with_id_immediately}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
@@ -118,7 +116,6 @@ fn run_admitted_plain_submit_test(database_url: String) -> Nil {
   let assert Ok(#(_, past_metadata)) = process.receive(signal, within: 5000)
   past_metadata.ref.job_id |> should.equal(job.id_value(past_handle))
   past_metadata.committed_state |> should.equal(public_job.Queued)
-  mark_database_test_executed("admitted-observation-plain-submit-passed")
 }
 
 pub fn postgres_admitted_observation_unique_inserted_and_reconciled_test() {
@@ -194,9 +191,6 @@ fn run_admitted_unique_inserted_reconciled_test(database_url: String) -> Nil {
   second_metadata.submission_id |> should.equal(Some(submission_text))
   second_metadata.confirmation |> should.equal(telemetry.Reconciled)
   second_metadata.available_at_unix_ms |> should.equal(None)
-  mark_database_test_executed(
-    "admitted-observation-unique-inserted-reconciled-passed",
-  )
 }
 
 pub fn postgres_admitted_observation_unique_existing_conflict_test() {
@@ -268,9 +262,6 @@ fn run_admitted_unique_existing_test(database_url: String) -> Nil {
   metadata.submission_id |> should.equal(Some("admitted-existing-2-" <> suffix))
   metadata.confirmation |> should.equal(telemetry.Replied)
   metadata.committed_state |> should.equal(public_job.Queued)
-  mark_database_test_executed(
-    "admitted-observation-unique-existing-conflict-passed",
-  )
 }
 
 pub fn postgres_admitted_observation_existing_over_executing_available_at_none_test() {
@@ -342,9 +333,6 @@ fn run_admitted_existing_over_executing_test(database_url: String) -> Nil {
   metadata.ref.job_id |> should.equal(job.id_value(handle))
   metadata.committed_state |> should.equal(public_job.Executing)
   metadata.available_at_unix_ms |> should.equal(None)
-  mark_database_test_executed(
-    "admitted-observation-existing-over-executing-available-at-none-passed",
-  )
 }
 
 pub fn postgres_admitted_observation_absent_on_submission_conflict_test() {
@@ -417,9 +405,6 @@ fn run_admitted_absent_on_conflict_test(database_url: String) -> Nil {
     )
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
-  mark_database_test_executed(
-    "admitted-observation-absent-on-submission-conflict-passed",
-  )
 }
 
 pub fn postgres_admitted_observation_absent_from_reconcile_unique_test() {
@@ -538,9 +523,6 @@ fn run_admitted_absent_from_reconcile_unique_test(database_url: String) -> Nil {
     )
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
-  mark_database_test_executed(
-    "admitted-observation-absent-from-reconcile-unique-passed",
-  )
 }
 
 pub fn postgres_admitted_observation_in_call_post_commit_unknown_reconciled_test() {
@@ -635,9 +617,6 @@ fn run_admitted_in_call_reconciled_test(database_url: String) -> Nil {
     )
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
-  mark_database_test_executed(
-    "admitted-observation-in-call-post-commit-unknown-reconciled-passed",
-  )
 }
 
 /// `submit_with_id`'s own `[grind, job, admitted]` observation: `Some`
@@ -700,6 +679,4 @@ fn run_admitted_observation_submit_with_id_test(database_url: String) -> Nil {
   second_metadata.submission_id |> should.equal(Some(submission_text))
   second_metadata.confirmation |> should.equal(telemetry.Reconciled)
   second_metadata.available_at_unix_ms |> should.equal(None)
-
-  mark_database_test_executed("admitted-observation-submit-with-id-passed")
 }

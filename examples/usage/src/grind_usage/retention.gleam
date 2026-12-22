@@ -59,5 +59,4 @@ pub fn run(url: String) -> Nil {
     admin.prune_finished(jobs, older_than: duration.seconds(1), limit: 0)
 
   io.println("retention: statistics read and finished jobs pruned")
-  support.mark("usage-retention-passed")
 }

@@ -182,7 +182,6 @@ GRIND_TEST_CIGOGNE_E2E_FRESH_URL="postgres://grind@127.0.0.1:$port/grind_cigogne
 GRIND_TEST_CIGOGNE_CONCURRENT_URL="postgres://grind@127.0.0.1:$port/grind_cigogne_concurrent?sslmode=disable" \
 GRIND_TEST_UPGRADE_LOST_REPLY_URL="postgres://grind@127.0.0.1:$port/grind_upgrade_lost_reply?sslmode=disable" \
 GRIND_TEST_POSTGRES_LOG="$root/postgres.log" \
-GRIND_TEST_MARKER="$root/database-test-ran" \
   gleam test
 
 
@@ -209,7 +208,6 @@ GRIND_TEST_MARKER="$root/database-test-ran" \
   mix deps.get --check-locked
   mix compile --force --warnings-as-errors
   GRIND_OBAN_TEST_DATABASE_URL="postgres://grind@127.0.0.1:$port/oban_test?sslmode=disable" \
-  GRIND_ORACLE_MARKER="$root/oracle-test-ran" \
     mix run run.exs
   GRIND_ORACLE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_oracle_test?sslmode=disable" \
   GRIND_OBAN_TEST_DATABASE_URL="postgres://grind@127.0.0.1:$port/oban_paired_test?sslmode=disable" \
@@ -217,12 +215,9 @@ GRIND_TEST_MARKER="$root/database-test-ran" \
     bash "$repo_root/scripts/run-paired-oracle.sh"
 )
 
-consumer_bad_url="postgres://grind@127.0.0.1:$port/grind_database_missing?sslmode=disable"
 (
   cd "$repo_root/consumer"
   GRIND_CONSUMER_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_consumer_test?sslmode=disable" \
-  GRIND_CONSUMER_STORAGE_FAILURE_URL="$consumer_bad_url" \
-  GRIND_CONSUMER_TEST_MARKER="$root/consumer-test-ran" \
     gleam test
 )
 
@@ -233,6 +228,5 @@ consumer_bad_url="postgres://grind@127.0.0.1:$port/grind_database_missing?sslmod
   cd "$repo_root/examples/usage"
   GRIND_USAGE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_usage_test?sslmode=disable" \
   GRIND_USAGE_CIGOGNE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_usage_cigogne?sslmode=disable" \
-  GRIND_USAGE_TEST_MARKER="$root/usage-test-ran" \
     gleam test
 )

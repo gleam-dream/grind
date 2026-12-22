@@ -15,7 +15,7 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_claim_waiting_on_advisory, await_lock_wait_counts,
@@ -119,8 +119,6 @@ fn run_unique_reschedule_basic_test(database_url: String) -> Nil {
   from_ms
   |> should.equal(Some(job.available_at_unix_milliseconds(original_target)))
   to_ms |> should.equal(Some(job.available_at_unix_milliseconds(new_target)))
-
-  mark_database_test_executed("unique-reschedule-moves-available-at-passed")
 }
 
 /// A `RescheduleScheduledTo` submission against a conflict in `queued`,
@@ -191,10 +189,6 @@ fn run_unique_reschedule_non_scheduled_test(database_url: String) -> Nil {
     submission.conflict_state(conflict) |> should.equal(expected_state)
     job_available_at_ms(connection, job_id) |> should.equal(before_ms)
   })
-
-  mark_database_test_executed(
-    "unique-reschedule-non-scheduled-unchanged-passed",
-  )
 }
 
 /// Rescheduling a `scheduled` row to a due (past) database time makes it
@@ -264,8 +258,6 @@ fn run_unique_reschedule_claimable_test(database_url: String) -> Nil {
 
   queue.process_one(consumer) |> should.equal(Ok(True))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-
-  mark_database_test_executed("unique-reschedule-due-time-claimable-passed")
 }
 
 /// The live race between a manual consumer's claim (which locks the
@@ -314,12 +306,7 @@ pub fn postgres_submit_unique_reschedule_race_incomplete_returns_existing_test()
   case database_url() {
     Error(Nil) -> Nil
     Ok(database_url) ->
-      run_unique_reschedule_claim_race_test(
-        database_url,
-        unique.Incomplete,
-        6,
-        "unique-reschedule-race-incomplete-existing-passed",
-      )
+      run_unique_reschedule_claim_race_test(database_url, unique.Incomplete, 6)
   }
 }
 
@@ -331,7 +318,6 @@ pub fn postgres_submit_unique_reschedule_race_scheduled_only_returns_inserted_te
         database_url,
         unique.ScheduledOnly,
         7,
-        "unique-reschedule-race-scheduled-only-inserted-passed",
       )
   }
 }
@@ -340,7 +326,6 @@ fn run_unique_reschedule_claim_race_test(
   database_url: String,
   states: unique.States,
   salt: Int,
-  marker: String,
 ) -> Nil {
   let run_id = unique_test_suffix()
   let suffix = run_id <> "-" <> int.to_string(salt)
@@ -494,6 +479,4 @@ fn run_unique_reschedule_claim_race_test(
     }
     _ -> should.fail()
   }
-
-  mark_database_test_executed(marker)
 }

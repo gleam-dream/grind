@@ -15,7 +15,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{attempt_snapshot}
 import grind/support/queue_signals.{
   FirstAttemptStarted, TakeoverAttemptStarted, WorkerInvoked,
@@ -218,7 +218,6 @@ fn run_takeover_fencing_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("current-7")))
-  mark_database_test_executed("expired-attempt-audited-replay-passed")
 }
 
 pub fn postgres_expired_attempt_requires_reconciliation_by_default_test() {
@@ -305,7 +304,6 @@ fn run_exact_expiry_test(database_url: String) -> Nil {
   // this tie instead of merely happening not to disagree elsewhere.
   quarantine_eligible |> should.equal(!acknowledgement_allowed)
   quarantine_eligible |> should.equal(True)
-  mark_database_test_executed("exact-expiry-rejected")
 }
 
 /// Proves the same fenced-lease predicate rejects acknowledgement once the
@@ -434,9 +432,6 @@ fn run_ack_after_database_expiry_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed(
-    "ack-after-database-expiry-stale-no-receipt-passed",
-  )
 }
 
 fn run_bounded_quarantine_test(database_url: String) -> Nil {
@@ -501,7 +496,6 @@ fn run_bounded_quarantine_test(database_url: String) -> Nil {
       "expired attempt requires outcome reconciliation",
     )),
   )
-  mark_database_test_executed("quarantine-bounded-passed")
 }
 
 fn run_expired_attempt_quarantine_test(database_url: String) -> Nil {
@@ -588,5 +582,4 @@ fn run_expired_attempt_quarantine_test(database_url: String) -> Nil {
   lease_expired |> should.equal(True)
   reason |> should.equal("expired attempt requires outcome reconciliation")
   uncertainty_time_recorded |> should.equal(True)
-  mark_database_test_executed("expired-attempt-quarantine-passed")
 }

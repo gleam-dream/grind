@@ -4,7 +4,7 @@ import gleam/json
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/submissions.{submit_keep_existing}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
 import grind/support/unique_rows.{
@@ -194,7 +194,7 @@ fn run_submit_unique_selected_key_scoping_test(database_url: String) -> Nil {
       full_input_policy,
     )
 
-  mark_database_test_executed("unique-selected-key-scoping-passed")
+  Nil
 }
 
 pub fn postgres_submit_unique_selected_key_equality_not_containment_test() {
@@ -255,7 +255,5 @@ fn run_submit_unique_selected_key_containment_test(
       policy,
     )
 
-  mark_database_test_executed(
-    "unique-selected-key-equality-not-containment-passed",
-  )
+  Nil
 }

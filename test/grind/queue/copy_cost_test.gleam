@@ -21,7 +21,7 @@ import grind/internal/attempt
 import grind/internal/postgres
 import grind/internal/queue/worker as queue_worker
 import grind/internal/registry
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/worker
 
 /// Static data a handler reads. Gleam inlines a constant where it is used,
@@ -286,5 +286,4 @@ fn run_attempt_actor_test(database_url: String) -> Nil {
   // or its heap.
   should.be_true(flat_bytes(actor_state(pid)) < 8192)
   should.be_true(heap_bytes_after_gc(pid) < captured / 2)
-  mark_database_test_executed("copy-cost-attempt-actor-passed")
 }

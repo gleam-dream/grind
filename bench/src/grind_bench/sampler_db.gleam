@@ -6,7 +6,7 @@
 ////
 //// Requires `pg_stat_statements` in `shared_preload_libraries` plus
 //// `CREATE EXTENSION pg_stat_statements` in the target database (see
-//// `scripts/bench-postgres.sh`). If the extension is unavailable, the
+//// `scripts/bench-smoke.sh`). If the extension is unavailable, the
 //// `pg_stat_statements` section of each line is simply omitted (`null`) --
 //// `pg_stat_activity`/`pg_locks` sampling still runs, since it needs no
 //// extension.
@@ -141,7 +141,7 @@ fn waiting_lock_count(connection: pog.Connection) -> Int {
 /// tables), by `queryid`, diffed against `previous_statements`. Absent
 /// `pg_stat_statements` (extension not installed), this returns an empty
 /// list and an unchanged (empty) map rather than failing the whole sample.
-/// Hardcodes `public.pg_stat_statements`: `scripts/bench-postgres.sh` runs
+/// Hardcodes `public.pg_stat_statements`: `scripts/bench-smoke.sh` runs
 /// `CREATE EXTENSION` with no explicit `SCHEMA`, which lands it in
 /// `public` (the connecting role's own default `search_path`) --
 /// unqualified `pg_stat_statements` silently returned zero rows the first

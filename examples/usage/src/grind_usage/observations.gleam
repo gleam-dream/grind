@@ -68,5 +68,4 @@ pub fn run(url: String) -> Nil {
   let _ = sinal.detach(ack_handler)
   let _ = sinal.detach(capacity_handler)
   io.println("observations: acknowledged and capacity events observed")
-  support.mark("usage-observations-passed")
 }

@@ -4,7 +4,7 @@
 //// undone (or, for the pure counter-based checks, on a clean zero count).
 ////
 //// Item 4's "mutation tests that exercise the real wiring" live at the
-//// bottom of this file: they call `grind_bench/load.attach_audit_observers`
+//// bottom of this file: they call `grind_bench/load/observers.attach_audit_observers`
 //// (the exact function a real scenario calls) and emit the real
 //// `sinal`/`grind/observation` events through it, rather than calling the
 //// counter-threshold check functions directly with a hand-picked count.
@@ -12,7 +12,7 @@
 //// DB-backed tests skip (rather than fail) when `GRIND_BENCH_TEST_DATABASE_URL`
 //// is unset, matching every DB-gated test elsewhere in this codebase
 //// (`grind/test/grind_test.gleam`, `consumer/test/grind_consumer_test.gleam`);
-//// `scripts/bench-postgres.sh` sets it and greps the marker file so a
+//// `scripts/bench-smoke.sh` sets it and greps the marker file so a
 //// silently-skipped run cannot be mistaken for a passing one.
 
 import exception
@@ -27,7 +27,8 @@ import grind/internal/worker
 import grind/telemetry
 import grind_bench
 import grind_bench/audit
-import grind_bench/load
+import grind_bench/load/observers
+import grind_bench/load/runtime
 import pog
 import sinal
 import sinal/correlation
@@ -487,7 +488,7 @@ fn run_i3(url: String) -> Nil {
 // caller-supplied count. Seeding the violation is passing a nonzero count;
 // undoing it is passing zero, exactly what a real healthy run's own zeroed
 // counters would report. The *real wiring* that produces these counts is
-// proven separately, below, through `grind_bench/load.attach_audit_observers`.
+// proven separately, below, through `grind_bench/load/observers.attach_audit_observers`.
 
 pub fn i3_quarantine_observed_red_then_green_test() {
   audit.check_no_quarantine_observed(1)
@@ -713,7 +714,7 @@ fn run_i5_state_mismatch(url: String) -> Nil {
 
 // -- Item 4: real observer wiring ---------------------------------------------
 //
-// Proves `grind_bench/load.attach_audit_observers` -- the exact function a
+// Proves `grind_bench/load/observers.attach_audit_observers` -- the exact function a
 // real scenario calls -- actually wires `grind_bench_counter_ffi`'s own
 // counters to the real `sinal`/`grind/observation` events, by emitting those
 // events for real through `sinal.emit` rather than calling the
@@ -726,9 +727,9 @@ fn run_i5_state_mismatch(url: String) -> Nil {
 /// would then bump the counter twice, not once. Both counters are proven
 /// through the one attachment instead.
 pub fn quarantine_and_forwarder_drop_counters_bumped_by_real_events_test() {
-  load.attach_audit_observers()
-  let quarantine_before = load.counter_value(load.quarantine_counter)
-  let dropped_before = load.counter_value(load.forwarder_drop_counter)
+  observers.attach_audit_observers()
+  let quarantine_before = runtime.counter_value(runtime.quarantine_counter)
+  let dropped_before = runtime.counter_value(runtime.forwarder_drop_counter)
 
   sinal.emit(
     telemetry.quarantined(),
@@ -746,7 +747,7 @@ pub fn quarantine_and_forwarder_drop_counters_bumped_by_real_events_test() {
       replayed: False,
     ),
   )
-  load.counter_value(load.quarantine_counter)
+  runtime.counter_value(runtime.quarantine_counter)
   |> should.equal(quarantine_before + 1)
 
   sinal.emit(
@@ -754,7 +755,7 @@ pub fn quarantine_and_forwarder_drop_counters_bumped_by_real_events_test() {
     forwarder.Dropped(rejected: 1, lost: 0, unavailable: 0),
     forwarder.DroppedMetadata(forwarder: "bench-audit-wiring"),
   )
-  load.counter_value(load.forwarder_drop_counter)
+  runtime.counter_value(runtime.forwarder_drop_counter)
   |> should.equal(dropped_before + 1)
 
   mark("bench-audit-quarantine-real-wiring-passed")

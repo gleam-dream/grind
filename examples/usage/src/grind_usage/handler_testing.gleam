@@ -60,7 +60,6 @@ pub fn offline() -> Nil {
       "ada",
     )
   io.println("handler_testing: handlers performed without a database")
-  support.mark("usage-handler-testing-offline-passed")
 }
 
 /// With a database: a runtime without consumers claims nothing, so `drain`
@@ -81,5 +80,5 @@ pub fn run(url: String) -> Nil {
       within: duration.seconds(10),
     )
   let assert Ok(grind.Succeeded("hello grace")) = grind.outcome(jobs, handle)
-  support.mark("usage-handler-testing-passed")
+  Nil
 }

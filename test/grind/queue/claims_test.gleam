@@ -17,7 +17,7 @@ import grind/support/concurrency.{
 }
 import grind/support/consumer.{manual_policy}
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/lease_queries.{attempt_count_for}
 import grind/support/lock_wait.{await_claim_waiting_on_advisory}
 import grind/support/observers.{detach}
@@ -112,7 +112,6 @@ fn run_dead_idle_worker_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(True))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   process.receive(invoked, within: 1000) |> should.equal(Ok(WorkerInvoked))
-  mark_database_test_executed("dead-idle-worker-claim-released")
 }
 
 pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
@@ -232,7 +231,6 @@ fn run_automatic_fill_yields_to_shutdown_between_claims_test(
   // The statement in flight claimed one row per free slot. Shutdown was
   // handled before any refill, so the rest of the backlog stays queued.
   should.equal(claimed, slots)
-  mark_database_test_executed("automatic-fill-yields-to-shutdown")
 }
 
 fn submit_fill_yield_backlog(
@@ -361,7 +359,6 @@ fn run_independent_consumer_claim_test(database_url: String) -> Nil {
   }
   postgres.state(database_a, handle) |> should.equal(Ok(job.Succeeded))
   process.receive(signals, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("independent-consumers-single-live-claim")
 }
 
 fn run_overlapping_claim_test(database_url: String) -> Nil {
@@ -469,7 +466,6 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
   process.receive(first_reply, within: 5000) |> should.equal(Ok(Ok(True)))
   process.receive(invoked, within: 1000) |> should.equal(Ok(45))
   postgres.state(database_a, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("overlapping-claims-skip-locked")
 }
 
 fn run_temporary_worker_death_test(database_url: String) -> Nil {
@@ -549,7 +545,6 @@ fn run_temporary_worker_death_test(database_url: String) -> Nil {
   empty.running |> should.equal(0)
   empty.ack_pending |> should.equal(0)
   empty.available |> should.equal(empty.maximum)
-  mark_database_test_executed("diagnostic-capacity-worker-death")
 
   let connection = postgres.connection(database)
   let assert Ok(_) =
@@ -561,7 +556,6 @@ fn run_temporary_worker_death_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("temporary-worker-death-quarantined-no-replay")
 }
 
 fn run_worker_start_failure_test(database_url: String) -> Nil {
@@ -626,5 +620,4 @@ fn run_worker_start_failure_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(True))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   process.receive(invoked, within: 0) |> should.equal(Ok(Nil))
-  mark_database_test_executed("unstarted-worker-claim-released-passed")
 }

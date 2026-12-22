@@ -28,12 +28,8 @@
           projectRootFile = "flake.nix";
           settings.global.excludes = [
             "**/*.pdf"
-            ".render/**"
-            "bench/results/**"
             # Preserve compact historical attribution tables.
             "oracle/ORACLE-LEDGER.md"
-            "oracle/results/**"
-            "resilience/results/**"
           ];
           programs.gleam.enable = true;
           programs.mix-format.enable = true;

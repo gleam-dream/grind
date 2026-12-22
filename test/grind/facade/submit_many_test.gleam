@@ -11,7 +11,7 @@ import grind
 import grind/admin
 import grind/facade/support.{int_codec, string_codec, unique, with_runtime}
 import grind/job
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/unique
 import grind/worker
 import pog
@@ -45,7 +45,6 @@ pub fn facade_submit_many_admits_every_job_in_order_test() {
       })
       count(jobs, queue) |> should.equal(50)
       grind.submit_many(jobs, []) |> should.equal(Ok([]))
-      mark_database_test_executed("facade-submit-many-in-order")
     }
   }
 }
@@ -82,7 +81,6 @@ pub fn facade_submit_many_writes_nothing_when_one_job_is_refused_test() {
         )),
       )
       count(jobs, queue) |> should.equal(0)
-      mark_database_test_executed("facade-submit-many-refused")
     }
   }
 }
@@ -141,7 +139,6 @@ pub fn facade_submit_many_job_ids_are_idempotency_keys_test() {
         Error(grind.BatchRefused(position: 1, reason: grind.IdConflict)),
       )
       count(jobs, queue) |> should.equal(3)
-      mark_database_test_executed("facade-submit-many-ids")
     }
   }
 }
@@ -182,7 +179,6 @@ pub fn facade_submit_many_applies_uniqueness_in_order_test() {
       conflict.job_id |> should.equal(job.id(first))
       grind.arguments(jobs, plain) |> should.equal(Ok(1))
       count(jobs, queue) |> should.equal(2)
-      mark_database_test_executed("facade-submit-many-unique")
     }
   }
 }
@@ -228,7 +224,6 @@ pub fn facade_submit_many_reports_a_known_rollback_definitely_test() {
 
       let assert Ok([_, _]) = grind.submit_many(jobs, [first, second])
       count(jobs, queue) |> should.equal(2)
-      mark_database_test_executed("facade-submit-many-known-rollback")
     }
   }
 }
@@ -276,7 +271,6 @@ pub fn facade_submit_many_names_the_refused_job_test() {
         Error(grind.BatchRefused(position: 1, reason: grind.IdConflict)),
       )
       count(jobs, queue) |> should.equal(1)
-      mark_database_test_executed("facade-submit-many-refused-position")
     }
   }
 }
@@ -331,7 +325,6 @@ pub fn facade_submit_many_names_a_contended_job_test() {
         })
       let assert Error(pog.TransactionRolledBack("release the lock")) = held
       count(jobs, queue) |> should.equal(0)
-      mark_database_test_executed("facade-submit-many-contended-position")
     }
   }
 }

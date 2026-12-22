@@ -13,7 +13,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted}
@@ -124,8 +124,6 @@ fn run_lease_renewal_test(database_url: String) -> Nil {
   let assert Some(headroom) = measurement.remaining_lease_ms
   { headroom > 0 && headroom <= 4008 } |> should.be_true()
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("diagnostic-renewal-database-headroom")
-  mark_database_test_executed("lease-renewal-before-ack-passed")
 }
 
 fn run_lease_renewal_loss_test(database_url: String) -> Nil {
@@ -220,7 +218,6 @@ fn run_lease_renewal_loss_test(database_url: String) -> Nil {
   // The slot is free again, and the next claim's scan holds the job.
   queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
-  mark_database_test_executed("lease-renewal-loss-fenced-passed")
 }
 
 fn run_renewal_storage_error_test(database_url: String) -> Nil {
@@ -336,8 +333,6 @@ fn run_renewal_storage_error_test(database_url: String) -> Nil {
   process.send(release, ReleaseAttempt)
   process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("renewal-storage-error-retried-passed")
-  mark_database_test_executed("diagnostic-renewal-failure-recovery")
 }
 
 fn run_closed_pool_renewal_test(database_url: String) -> Nil {
@@ -423,7 +418,6 @@ fn run_closed_pool_renewal_test(database_url: String) -> Nil {
   process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
   postgres.state(reopened_database, handle)
   |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("closed-pool-renewal-recovered-passed")
 }
 
 fn force_lease_expired(

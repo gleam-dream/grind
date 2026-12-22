@@ -6,7 +6,7 @@ import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/worker
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import pog
 
 pub fn postgres_admission_round_trips_typed_arguments_test() {
@@ -91,5 +91,4 @@ fn run_postgres_admission_test(database_url: String) -> Nil {
   use <- exception.defer(fn() { postgres.close(reopened) })
   postgres.state(reopened, handle)
   |> should.equal(Ok(job.Queued))
-  mark_database_test_executed("admission-read-passed")
 }

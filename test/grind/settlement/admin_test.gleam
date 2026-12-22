@@ -14,7 +14,7 @@ import grind/abandoned as abandonment
 import grind/admin
 import grind/facade/support.{int_codec, string_codec, unique, with_runtime}
 import grind/job
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/testing
 import grind/worker
 
@@ -64,7 +64,6 @@ pub fn postgres_settle_due_settles_on_a_node_without_consumers_test() {
       admin.mark_tries(mark) |> should.equal(1)
       admin.mark_due_at(mark) |> should.equal(None)
       admin.settle_due(jobs, queue:, limit: 10) |> should.equal(Ok(0))
-      mark_database_test_executed("settlement-settle-due")
     }
   }
 }
@@ -159,7 +158,6 @@ pub fn postgres_settlement_hands_a_slow_check_to_a_job_test() {
       let assert Ok(grind.Failed(grind.Business(reason), _, _)) =
         grind.outcome(jobs, run)
       reason |> should.equal("the provider has no record of the run")
-      mark_database_test_executed("settlement-checker-job")
     }
   }
 }
@@ -250,7 +248,6 @@ pub fn postgres_follow_up_job_commits_with_the_decision_test() {
       let assert Ok(2) =
         testing.drain(jobs, queue:, limit: 2, within: duration.seconds(10))
       process.receive(told, within: 1000) |> should.equal(Ok(job.id(replayed)))
-      mark_database_test_executed("settlement-follow-up-job")
     }
   }
 }
@@ -300,7 +297,6 @@ pub fn postgres_listing_shows_no_due_time_after_an_operator_resolves_test() {
       let assert Some(mark) = summary.settlement
       admin.mark_due_at(mark) |> should.equal(None)
       admin.settle_due(jobs, queue:, limit: 10) |> should.equal(Ok(0))
-      mark_database_test_executed("settlement-listing-after-operator")
     }
   }
 }

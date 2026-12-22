@@ -1,8 +1,8 @@
 //// Cancellation requested while a handler runs, read through the public
 //// API: a returned success and a refused result keep their outcome, and a
 //// retryable failure ends cancelled with no further attempt (ADR-0024).
-//// The storage invariants behind these results, such as the cleared intent
-//// and the acknowledgement receipt, are in `grind/queue/cancellation_test`.
+//// The acknowledgement receipt behind these results is in
+//// `grind/queue/cancellation_test`.
 
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -15,6 +15,7 @@ import grind/facade/support
 import grind/job
 import grind/support/env
 import grind/worker
+import pog
 
 pub fn facade_success_after_cancellation_keeps_its_output_test() -> Nil {
   case env.queue_database_url() {
@@ -43,7 +44,6 @@ pub fn facade_success_after_cancellation_keeps_its_output_test() -> Nil {
       grind.cancel(jobs, handle)
       |> should.equal(Ok(grind.AlreadyFinished(job.Succeeded)))
       only_attempt(jobs, succeeding.queue, job.Succeeded)
-      env.mark_database_test_executed("facade-cancel-success-kept-passed")
     }
   }
 }
@@ -81,7 +81,6 @@ pub fn facade_refused_output_after_cancellation_is_runtime_failed_test() -> Nil 
       grind.cancel(jobs, handle)
       |> should.equal(Ok(grind.AlreadyFinished(job.RuntimeFailed)))
       only_attempt(jobs, refusing.queue, job.RuntimeFailed)
-      env.mark_database_test_executed("facade-cancel-refused-kept-passed")
     }
   }
 }
@@ -115,9 +114,6 @@ pub fn facade_retryable_failure_after_cancellation_ends_cancelled_test() -> Nil 
       grind.cancel(jobs, handle) |> should.equal(Ok(grind.AlreadyCancelled))
       // The failure did not schedule a retry: the one attempt is the last.
       only_attempt(jobs, failing.queue, job.Cancelled)
-      env.mark_database_test_executed(
-        "facade-cancel-retryable-cancelled-passed",
-      )
     }
   }
 }
@@ -142,10 +138,19 @@ fn cancel_while_running(
   process.send(release, Nil)
 }
 
-/// The queue holds one job, finished in `state` after a single attempt.
+/// The queue holds one job, finished in `state` after a single attempt, and
+/// its cancellation request is cleared.
 fn only_attempt(jobs: grind.Grind, queue: String, state: job.State) -> Nil {
   let assert Ok([summary]) =
     admin.list(jobs, admin.query(limit: 10) |> admin.in_queue(queue))
   summary.state |> should.equal(state)
   summary.attempt |> should.equal(1)
+  let assert Ok(request) =
+    pog.query(
+      "SELECT cancel_requested_at IS NULL FROM grind_jobs WHERE queue = $1",
+    )
+    |> pog.parameter(pog.text(queue))
+    |> pog.returning(decode.at([0], decode.bool))
+    |> pog.execute(on: grind.connection(jobs))
+  request.rows |> should.equal([True])
 }

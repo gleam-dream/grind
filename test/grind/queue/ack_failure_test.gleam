@@ -16,7 +16,7 @@ import grind/support/ack_queries.{
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{
   retry_transient_query, wait_for_job_state_tolerating_errors,
 }
@@ -130,7 +130,6 @@ fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
   backend_pid_is_alive(connection, backend_pid) |> should.equal(False)
   queue.process_one(consumer) |> should.equal(Ok(False))
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("ack-commit-connection-loss-unknown-passed")
 }
 
 /// Same aborted-commit fault as `run_ack_commit_connection_loss_test` above,
@@ -301,10 +300,6 @@ fn run_automatic_ack_commit_connection_loss_recovers_test(
     )
   completed.context |> should.equal(unknown.context)
   completed.command_id |> should.equal(unknown.command_id)
-  mark_database_test_executed("diagnostic-ack-unknown-retry")
-  mark_database_test_executed(
-    "automatic-ack-commit-connection-loss-recovers-passed",
-  )
 }
 
 /// A *persistently* aborting commit — every acknowledgement attempt for
@@ -423,10 +418,6 @@ fn run_automatic_ack_retry_bounded_test(database_url: String) -> Nil {
   // longer in wall-clock terms than before.
   kill_ack_backends_until_uncertain(database, handle, connection, 800)
   |> should.equal(True)
-
-  mark_database_test_executed(
-    "automatic-ack-retry-bounded-eventually-uncertain-passed",
-  )
 }
 
 /// Repeatedly finds and kills this job's own acknowledgement backend (the
@@ -574,7 +565,6 @@ fn run_ack_committed_reply_lost_reconciles_test(database_url: String) -> Nil {
   committed_state |> should.equal(job.Succeeded)
   queue.process_one(consumer) |> should.equal(Ok(False))
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("ack-committed-reply-lost-reconciled-passed")
 }
 
 pub fn postgres_reconcile_acknowledgement_wrong_job_command_id_is_receipt_job_mismatch_test() {
@@ -639,8 +629,5 @@ fn run_reconcile_acknowledgement_wrong_job_test(database_url: String) -> Nil {
   postgres.reconcile_acknowledgement(database, handle_a, command_id_b)
   |> should.equal(
     Error(postgres.ReceiptJobMismatch(expected: job_id_a, actual: job_id_b)),
-  )
-  mark_database_test_executed(
-    "reconcile-acknowledgement-receipt-job-mismatch-passed",
   )
 }

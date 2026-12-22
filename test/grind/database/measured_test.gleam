@@ -5,7 +5,7 @@ import gleam/otp/static_supervisor
 import gleeunit/should
 import grind/internal/pool
 import grind/internal/store
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import pog
 
 type Counter
@@ -57,7 +57,7 @@ pub fn postgres_measured_checkout_separates_wait_from_query_test() {
   { measured.call_duration_us - wait_us >= 90_000 } |> should.be_true()
   store.execute_measured(pog.query("SELECT 1"), on: connection).value
   |> should.be_ok()
-  mark_database_test_executed("measured-checkout-contention")
+  Nil
 }
 
 pub fn postgres_measured_checkout_does_not_reset_deadline_after_wait_test() {
@@ -78,7 +78,6 @@ pub fn postgres_measured_checkout_does_not_reset_deadline_after_wait_test() {
   candidates |> should.equal(1)
   { wait_us >= held_us && wait_us > 250_000 } |> should.be_true()
   { measured.call_duration_us >= wait_us } |> should.be_true()
-  mark_database_test_executed("measured-checkout-original-deadline")
 }
 
 pub fn measured_missing_owner_never_invokes_callback_test() {
@@ -133,13 +132,12 @@ pub fn postgres_measured_nested_calls_and_rollback_preserve_results_test() {
     measured.checkout
   store.execute_measured(pog.query("SELECT 4"), on: connection).value
   |> should.be_ok()
-  mark_database_test_executed("measured-checkout-nested-and-rollback")
+  Nil
 }
 
 pub fn postgres_measured_callback_exception_preserves_stack_and_cleanup_test() {
   use connection <- with_pool(2000)
   exceptions_preserved(connection) |> should.be_true()
-  mark_database_test_executed("measured-checkout-exception-cleanup")
 }
 
 /// The existing real reconnect fixture leaves one closed holder ahead of its
@@ -174,7 +172,6 @@ pub fn postgres_measured_checkout_counts_stale_candidates_without_retrying_work_
   list.length(results) |> should.equal(6)
   list.all(results, fn(ok) { ok }) |> should.be_true()
   count(calls) |> should.equal(6)
-  mark_database_test_executed("measured-checkout-stale-candidates")
 }
 
 fn with_pool(deadline_ms: Int, run: fn(pog.Connection) -> Nil) -> Nil {

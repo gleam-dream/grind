@@ -12,9 +12,7 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{
-  database_url, mark_database_test_executed, repeatable_read_url,
-}
+import grind/support/env.{database_url, repeatable_read_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_overlap_shape, unique_domain_lock_query, unique_domain_lock_query_like,
@@ -122,8 +120,6 @@ fn run_unique_contended_lock_wait_test(database_url: String) -> Nil {
       policy,
     )
   count_jobs_in_queue(holder_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed("unique-contended-lock-wait-passed")
 }
 
 /// DEFECT 1 (found while designing the deadline): the same contention as
@@ -220,10 +216,6 @@ fn run_unique_contended_lock_wait_default_settings_test(
       policy,
     )
   count_jobs_in_queue(holder_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed(
-    "unique-contended-lock-wait-default-settings-passed",
-  )
 }
 
 /// The row-lock variant of contention: a scheduled row's own row lock (held
@@ -337,8 +329,6 @@ fn run_unique_reschedule_row_lock_test(database_url: String) -> Nil {
   submission.conflict_job_id(conflict) |> should.equal(job.id_value(handle))
   job_available_at_ms(connection, job.id_value(handle))
   |> should.equal(job.available_at_unix_milliseconds(later_target))
-
-  mark_database_test_executed("unique-reschedule-row-lock-contention-passed")
 }
 
 /// `set_config('lock_timeout', ..., true)` (step 1 of the admission
@@ -456,8 +446,6 @@ fn run_unique_lock_timeout_no_leak_test(database_url: String) -> Nil {
       policy,
     )
   show_lock_timeout() |> should.equal("0")
-
-  mark_database_test_executed("unique-lock-timeout-no-leak-passed")
 }
 
 // -- Isolation-level pinning (R1) --------------------------------------------
@@ -621,8 +609,4 @@ fn run_unique_repeatable_read_test(database_url: String) -> Nil {
   let assert [existing_conflict] = existing_conflicts
   submission.conflict_job_id(existing_conflict) |> should.equal(inserted_id)
   count_jobs_in_queue(barrier_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed(
-    "unique-admission-safe-under-repeatable-read-passed",
-  )
 }

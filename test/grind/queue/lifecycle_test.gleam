@@ -8,7 +8,7 @@ import grind/internal/consumer as queue
 import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 
 pub fn postgres_consumer_stop_cleans_only_its_own_normal_exit_test() {
   case queue_database_url() {
@@ -22,7 +22,6 @@ pub fn postgres_consumer_stop_cleans_only_its_own_normal_exit_test() {
           process.send(reply, Nil)
         })
       process.receive(reply, 10_000) |> should.equal(Ok(Nil))
-      mark_database_test_executed("consumer-stop-normal-exit-cleaned")
     }
   }
 }
