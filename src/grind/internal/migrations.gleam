@@ -1,5 +1,5 @@
 //// Grind's hand-maintained schema migrations. This module is the single
-//// source of truth `grind/postgres.migrate` executes against at runtime;
+//// source of truth `postgres.migrate` executes against at runtime;
 //// Grind never reads `priv/migrations/*.sql` itself. Those files exist so
 //// an application can install or inspect Grind's schema through cigogne
 //// (`cigogne.include_lib`/`gleam run -m cigogne`) instead of through Grind's
@@ -33,8 +33,7 @@ pub type RelationKind {
 /// that version and every one before it have applied, not just what that
 /// one version's own statements added. `key_columns` additionally requires
 /// those columns to exist on the relation (used for `grind_jobs`'s
-/// uniqueness key columns, added without a dedicated migration when the
-/// schema was still pre-release); empty for a relation that needs no
+/// uniqueness key columns); empty for a relation that needs no
 /// column-level check beyond its own existence.
 pub type ExpectedRelation {
   ExpectedRelation(name: String, kind: RelationKind, key_columns: List(String))
@@ -61,10 +60,8 @@ pub type Migration {
     /// `key_columns` ("must exist"). Empty for every version before a
     /// column was ever dropped from an already-released shape. Catches a
     /// stale database whose `grind_schema_migrations` marker claims this
-    /// version but whose physical shape predates an in-place edit made to
-    /// this version *before* it was ever released — see `v12_statements`'s
-    /// own doc comment ("Dropping `storage_owner`") for the one case this
-    /// exists for today, and AGENTS.md, "Adding a migration".
+    /// version but whose physical shape predates the released one, which today
+    /// means a v12 schema that still has `storage_owner`.
     forbidden_columns: List(#(String, String)),
     /// Indexes this version builds with `CREATE INDEX CONCURRENTLY`, which
     /// PostgreSQL refuses inside a transaction. `postgres.migrate_with`
@@ -209,12 +206,8 @@ fn v11_statements() -> List(String) {
 /// for every `PRIMARY KEY`/`UNIQUE` constraint, named after the constraint
 /// (explicit or auto-generated). Confirmed empirically against a real,
 /// freshly installed v11 schema (`SELECT relname, relkind FROM pg_class
-/// WHERE relname LIKE 'grind\_%'`), not derived from the DDL text alone —
-/// easy to under-count otherwise, exactly as the first version of this
-/// shape did (missing `grind_jobs_id_seq`, `grind_jobs_pkey`,
-/// `grind_schema_migrations_pkey`, `grind_job_resolutions_pkey`,
-/// `grind_job_acknowledgements_pkey`, `grind_job_acknowledgements_attempt_key`,
-/// and `grind_unique_submissions_pkey`).
+/// WHERE relname LIKE 'grind\_%'`), not derived from the DDL text alone,
+/// which under-counts them.
 fn v11_shape() -> List(ExpectedRelation) {
   [
     ExpectedRelation("grind_schema_migrations", Table, []),
@@ -275,10 +268,8 @@ fn v11_shape() -> List(ExpectedRelation) {
 /// `docs/adr/0003-separate-command-receipts-from-uniqueness.md` and `docs/design/design.typ`, "Installation isolation". `v11`
 /// (frozen, already released — its own statements cannot change) created
 /// `storage_owner` on `grind_jobs` and every receipt/resolution table, plus
-/// every composite key or index that included it; `v12`, still unreleased
-/// and edited in place for this change, both adds `finished_at` (above) and
-/// removes `storage_owner` everywhere, since both belong to the same
-/// not-yet-shipped version. Every PK/unique constraint/index that included
+/// every composite key or index that included it; `v12` both adds
+/// `finished_at` (above) and removes `storage_owner` everywhere. Every PK/unique constraint/index that included
 /// `storage_owner` is dropped and rebuilt without it:
 /// `grind_jobs_unique_candidate_idx` (a non-unique index — no collision risk
 /// from dropping its leading column), `grind_job_acknowledgements_pkey`
@@ -308,8 +299,7 @@ fn v11_shape() -> List(ExpectedRelation) {
 /// install, which only ever had one implicit `storage_owner` value per
 /// schema to begin with under the derived, non-override resolution) passes
 /// through with no observable effect beyond the schema change itself. See
-/// `docs/adr/0011-retain-rewritten-history-as-source-provenance.md` for the frozen-fixture proof of both the
-/// ordinary (no-collision) upgrade and the collision-fails-closed case.
+/// `test/grind/migrations/upgrade_test.gleam`.
 ///
 /// **The down direction is lossy.** `priv/migrations/*.sql`'s own `v12`
 /// `down` section re-adds `storage_owner` as `NOT NULL DEFAULT ''` on every
@@ -421,21 +411,11 @@ fn v12_foreign_keys() -> List(String) {
   ]
 }
 
-/// `grind_v12`'s own forbidden-column set: `storage_owner`, on every table
-/// it was ever dropped from by this same, not-yet-released version (see
-/// `v12_statements`'s own doc comment, "Dropping `storage_owner`"). Physical
-/// presence here despite a `grind_schema_migrations` marker already claiming
-/// version 12 means this database ran an *older* copy of `v12_statements`
-/// (from before that in-place edit) — a dev database created while this
-/// unreleased version was still being developed, never a genuinely
-/// conforming v12 install. `postgres.read_schema_generation` fails this
-/// closed (`IncompatibleSchema`) rather than trusting the marker alone,
-/// exactly like a missing `shape` relation or `foreign_keys` entry already
-/// does for the opposite case (something the marker claims but the physical
-/// schema lacks). See AGENTS.md, "Adding a migration", for what to do if
-/// this is ever hit: recreate the database and let `postgres.migrate` apply
-/// the current `v12_statements` from scratch — there is no in-place repair
-/// path for an unreleased version edited after being run.
+/// `storage_owner`, on every table v12 drops it from. Its presence under a
+/// marker claiming version 12 means a developer database made before v12 was
+/// released. `postgres.read_schema_generation` refuses it
+/// (`IncompatibleSchema`), and there is no in-place repair: recreate the
+/// database and let `postgres.migrate` install it.
 fn v12_forbidden_columns() -> List(#(String, String)) {
   [
     #("grind_jobs", "storage_owner"),

@@ -42,8 +42,6 @@ fn exec(
   harness_db.execute(pog.query(sql), connection) |> result.map(fn(_) { Nil })
 }
 
-// -- Lease-log trigger -------------------------------------------------------
-
 /// Installs the lease-log trigger on `grind_schema`'s own `grind_jobs`
 /// table via `grind_connection` (must have DDL rights on that schema --
 /// Grind's own pool connection in the bench harness always does, since it
@@ -155,8 +153,6 @@ pub fn quarantine_transition_count(
     }
   }
 }
-
-// -- Slow-ack trigger --------------------------------------------------------
 
 /// Installs the slow-ack trigger on `grind_schema`'s own
 /// `grind_job_acknowledgements` table: a `BEFORE INSERT` that

@@ -16,8 +16,7 @@ snapshot() ->
     RunQueue = erlang:statistics(run_queue),
     %% erlang:statistics(reductions) returns {TotalReductions,
     %% ReductionsSinceLastCall} -- a plain pair, not a {reductions, N}
-    %% tagged tuple (found via a real crash report the first time this ran:
-    %% "no match of right hand side value {N, N}"). This module wants the
+    %% tagged tuple. This module wants the
     %% running total, so it takes the first element.
     {Reductions, _ReductionsSinceLastCall} = erlang:statistics(reductions),
     ProcCount = erlang:system_info(process_count),
@@ -35,7 +34,7 @@ message_queue_len(Pid) ->
         undefined -> -1
     end.
 
-%% Item 11: a statistical coordinator profiler samples this at high
+%% A statistical coordinator profiler samples this at high
 %% frequency instead of running a full `eprof`/`fprof` session (both need
 %% the `tools` application, which is not guaranteed to be on the code path
 %% of every OTP install this runs under) -- `{module, function, arity}` as

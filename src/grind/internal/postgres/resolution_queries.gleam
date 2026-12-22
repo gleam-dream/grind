@@ -1,6 +1,6 @@
 //// Constructs audited resolution SQL and row decoders.
 //// Transaction ordering lives in `grind/internal/postgres/resolution`;
-//// public result classification stays in `grind/postgres`.
+//// public result classification stays in `grind/admin`.
 
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}

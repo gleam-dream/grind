@@ -8,7 +8,7 @@
 ////
 //// Every query in this module runs against a **fresh, run-scoped Grind
 //// schema** (`grind_bench.default_config`'s own `"bench_jobs_" <>
-//// fresh_run_id()`, see item 1) -- this is what makes `check_no_extra_jobs`
+//// fresh_run_id()`) -- this is what makes `check_no_extra_jobs`
 //// sound: with a shared, long-lived schema, an unrelated job from some
 //// other run would look identical to a genuinely lost ledger row, and this
 //// check could never be trusted.
@@ -41,20 +41,20 @@ pub type Violation {
   /// matching `grind_jobs` row at all (pruning is expected to be off for
   /// every scenario this checker runs against).
   MissingJobRows(bench_indices: List(Int))
-  /// Item 2, bullet 3: a `grind_jobs` row in this run's own schema that no
+  /// A `grind_jobs` row in this run's own schema that no
   /// `bench_submissions` row claims -- an extra or duplicate job the
   /// preload/submission path produced without a matching ledger record.
   /// Only sound against a fresh, run-scoped schema (see this module's own
   /// doc comment) -- every row in `grind_jobs` belongs to this run.
   ExtraJobRows(job_ids: List(Int))
-  /// Item 2, bullet 2: `count(bench_submissions)` does not equal the number
+  /// `count(bench_submissions)` does not equal the number
   /// of jobs the driver believes it preloaded/submitted.
   SubmissionCountMismatch(expected: Int, actual: Int)
   /// I1b: a ledger-recorded submission whose job has not reached
   /// `succeeded` with the expected `bench_index` as its output. Only
   /// meaningful once the driver believes the run has drained; calling this
   /// mid-run is expected to report violations that are not real defects.
-  /// Stronger than "any terminal state" (item 2, bullet 4) -- this bench
+  /// Stronger than "any terminal state" -- this bench
   /// worker never fails on purpose, so a healthy drained run must show every
   /// job succeeded with exactly the output it submitted, not merely
   /// "terminal".
@@ -107,7 +107,7 @@ pub fn passed(report: Report) -> Bool {
 }
 
 /// Every query failure this module can produce. `UnexpectedQueryShape` is
-/// itself an audit failure (item 3, bullet 4): a single-row/single-column
+/// itself an audit failure: a single-row/single-column
 /// aggregate query that comes back some other shape means this module's own
 /// assumption about the query no longer holds, which must stop the audit,
 /// not silently read as "zero problems".
@@ -134,7 +134,7 @@ fn rows_query(
   |> result.map(fn(returned) { returned.rows })
 }
 
-/// Item 3, bullet 4: a single-row, single-`int`-column aggregate query
+/// A single-row, single-`int`-column aggregate query
 /// (`SELECT count(*) ...`) whose result comes back some other shape is
 /// itself an `AuditError`, never a silently-coerced `-1`.
 fn count_query(sql: String, ledger: pog.Connection) -> Result(Int, AuditError) {
@@ -171,7 +171,7 @@ pub fn check_no_missing_jobs(
   }
 }
 
-/// Item 2, bullet 3: every `grind_jobs` row in this run's own schema has a
+/// Every `grind_jobs` row in this run's own schema has a
 /// matching `bench_submissions` row. Only sound against a fresh, run-scoped
 /// schema (see this module's own doc comment).
 pub fn check_no_extra_jobs(
@@ -189,7 +189,7 @@ pub fn check_no_extra_jobs(
   }
 }
 
-/// Item 2, bullet 2: `count(bench_submissions)` equals `expected` (the
+/// `count(bench_submissions)` equals `expected` (the
 /// number of jobs the driver believes it preloaded/submitted this run).
 pub fn check_submission_count(
   ledger: pog.Connection,
@@ -461,11 +461,10 @@ pub fn check_no_quarantine_observed(
 
 /// Runs every check this module implements against a drained, healthy run
 /// and folds the results into one `Report`. `expected_job_count` is the
-/// number of jobs the driver believes it preloaded/submitted this run
-/// (item 2, bullet 2). `ledger_error_count`, `forwarder_drop_count`, and
+/// number of jobs the driver believes it preloaded/submitted this run. `ledger_error_count`, `forwarder_drop_count`, and
 /// `quarantine_count` are counters the driver collects independently of SQL
 /// (see each check's own doc comment). `postgres_log_window`, if `Some`, is
-/// this run's own slice of the PostgreSQL server log (item 6/I6); `None`
+/// this run's own slice of the PostgreSQL server log (I6); `None`
 /// skips that check entirely (e.g. the log path is unknown).
 pub fn run(
   ledger: pog.Connection,

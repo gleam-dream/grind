@@ -82,8 +82,6 @@ import grind/worker.{type Worker}
 import pog
 import sinal/correlation
 
-// -- Configuration ------------------------------------------------------------
-
 /// A node's Grind configuration. Build it with `new` and the `with_*`
 /// setters; `start` and `supervised` check it.
 pub opaque type Config {
@@ -460,8 +458,6 @@ fn queue_positive(
   }
 }
 
-// -- Runtime ------------------------------------------------------------------
-
 /// A handle on a node's Grind runtime, found by name. It stays valid before
 /// the runtime starts and across its restarts.
 pub type Grind =
@@ -804,8 +800,6 @@ fn migrate_error(error: postgres.StorageError) -> MigrateError {
   }
 }
 
-// -- Submission ---------------------------------------------------------------
-
 /// What a submit admitted. A job without `job.unique` is always
 /// `Inserted`; `handle` returns the job either way, so a plain submit needs
 /// no `case`:
@@ -1121,8 +1115,6 @@ fn submit_error(
   }
 }
 
-// -- Reads --------------------------------------------------------------------
-
 /// A job's last committed result.
 pub type Outcome(output, error) {
   /// Not finished yet.
@@ -1354,8 +1346,6 @@ fn describe_decode_error(error: json.DecodeError) -> String {
   }
 }
 
-// -- Cancellation -------------------------------------------------------------
-
 /// What `cancel` did.
 pub type CancelResult {
   /// The job had not started; it is cancelled.
@@ -1421,8 +1411,6 @@ pub fn cancel(
     }
   })
 }
-
-// -- Classification -----------------------------------------------------------
 
 /// A stable classification of this module's errors, for callers that
 /// should not match a union that may gain variants.

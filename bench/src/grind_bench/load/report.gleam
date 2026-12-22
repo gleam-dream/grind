@@ -165,8 +165,6 @@ pub fn write_rows(path: String, header: String, rows: List(String)) -> Nil {
   list.each(rows, fn(row) { write_row(path, header, row) })
 }
 
-// -- Shared helpers for L2-L6 -----------------------------------------------
-
 pub fn bool_str(value: Bool) -> String {
   case value {
     True -> "true"

@@ -1,6 +1,6 @@
 //// Defines the typed handle of a persisted job, its states and its outcomes.
 ////
-//// `grind/postgres`'s submit functions return a `JobHandle`, which keeps the
+//// `grind/internal/postgres`'s submit functions return a `JobHandle`, which keeps the
 //// worker's codecs so that `postgres.state` and `postgres.outcome` return typed
 //// values. `State` lists the persisted lifecycle states, and `Outcome` is the
 //// last committed result: pending, succeeded, failed, discarded, cancelled, or
@@ -33,8 +33,7 @@ import grind/internal/worker.{type BusinessFailureCause, type Codec, type Worker
 /// as a separate query, specifically so that failure never reaches
 /// PostgreSQL's own server log either — see its own doc comment). In that
 /// case `same_installation` below falls back to
-/// comparing only the database OID and schema, exactly as before this
-/// field existed: two different physical clusters that collide on OID and
+/// comparing only the database OID and schema: two different physical clusters that collide on OID and
 /// schema can still be indistinguishable to this client-side check when
 /// the cluster identifier could not be read on either side. This gap is recorded
 /// in docs/adr/0008-state-driver-deadline-and-installation-limits.md. Stamped
@@ -77,8 +76,8 @@ pub fn installation_schema(installation: Installation) -> String {
 /// identifier, it must also match — this is what disambiguates two
 /// different clusters that happen to collide on database OID and schema
 /// (see `Installation`'s own doc comment); when either side could not read
-/// one, this falls back to comparing only the database OID and schema,
-/// exactly as it always has. A thin, named wrapper around this fallback
+/// one, this falls back to comparing only the database OID and schema.
+/// A thin, named wrapper around this fallback
 /// logic (never a plain `==`) so every call site reads as a deliberate
 /// installation check. Not transitive: an installation whose cluster
 /// identifier could not be read can compare equal (via the OID+schema
@@ -186,9 +185,8 @@ pub fn state_of_stored(text: String) -> Result(State, Nil) {
 /// text. Total (every `State` variant has a stored representation), unlike
 /// `state_of_stored`'s partial direction (stored text can be tampered with
 /// or, for a closed enum read back from an `Option`/receipt column, absent).
-/// Shared the same way, so `grind/observation` and `grind/postgres` encode a
-/// `State` through this one definition rather than each keeping its own
-/// copy.
+/// Shared the same way, so every caller encodes a
+/// `State` through this one definition.
 pub fn state_to_stored(state: State) -> String {
   case state {
     Queued -> "queued"
