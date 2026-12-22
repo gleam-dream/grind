@@ -945,7 +945,18 @@ fn mark_contract_mismatches(
     |> pog.parameter(pog.text(attempt_owner))
     |> pog.returning(decode.at([0], decode.int))
   case store.execute_safely(query, on: connection) {
-    Error(error) -> Error(postgres.QueueAckFailed(error))
+    Error(error) -> {
+      list.each(mismatches, fn(mismatch) {
+        emit_parking_failed(
+          forwarder,
+          queue,
+          attempt_owner,
+          mismatch,
+          diagnostics.failure_kind(error),
+        )
+      })
+      Error(postgres.QueueAckFailed(error))
+    }
     Ok(returned) -> {
       list.each(mismatches, fn(mismatch) {
         let Mismatch(claim:, kind:, expected:, actual:) = mismatch
@@ -1014,6 +1025,51 @@ fn emit_contract_mismatch(
       ),
     )
   Nil
+}
+
+/// Forwards `[grind, diagnostic, parking_failed]` for one row of a parking
+/// write that returned an error.
+fn emit_parking_failed(
+  fwd: Forwarder,
+  queue: String,
+  attempt_owner: String,
+  mismatch: Mismatch,
+  failure: telemetry.FailureKind,
+) -> Nil {
+  let Mismatch(claim:, kind:, expected:, actual:) = mismatch
+  case codec_kind_of_stored(kind) {
+    Error(Nil) -> Nil
+    Ok(kind) -> {
+      let _ =
+        forwarder.emit(
+          fwd,
+          telemetry.parking_failed(),
+          events.job_measurements(),
+          telemetry.ParkingFailedMetadata(
+            context: telemetry.AttemptContext(
+              ref: telemetry.JobRef(
+                job_id: claim.id,
+                queue:,
+                worker_id: claim.worker_id,
+                worker_version: claim.worker_version,
+                correlation: events.correlation(claim.id, claim.correlation),
+              ),
+              attempt: telemetry.AttemptRef(
+                attempt_id: claim.attempt_id,
+                epoch: claim.epoch,
+                attempt: claim.current_attempt,
+              ),
+              consumer: diagnostics.consumer_ref(attempt_owner),
+            ),
+            kind: convert.codec_kind(kind),
+            expected_version: expected,
+            actual_version: actual,
+            failure:,
+          ),
+        )
+      Nil
+    }
+  }
 }
 
 fn codec_kind_of_stored(kind: String) -> Result(worker.CodecKind, Nil) {

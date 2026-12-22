@@ -5,6 +5,7 @@ import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
+import grind/job
 import grind/telemetry
 import sinal
 import sinal/correlation
@@ -405,6 +406,37 @@ pub fn claim_failed_native_contract_test() {
     },
   )
   rejects_enum(event, measurements, base, "stage")
+  rejects_enum(event, measurements, base, "failure")
+}
+
+pub fn parking_failed_native_contract_test() {
+  let event = telemetry.parking_failed()
+  let measurements =
+    native_map([#("count", dynamic.int(1)), #("monotonic_ms", dynamic.int(99))])
+  let base =
+    native_map(
+      list.append(context_entries(), [
+        #("kind", dynamic.string("output")),
+        #("expected_version", dynamic.string("output-v2")),
+        #("actual_version", dynamic.string("output-v1")),
+        #("failure", dynamic.string("rejected")),
+      ]),
+    )
+  round_trip(
+    event,
+    "parking_failed",
+    telemetry.JobMeasurements(1, 99),
+    telemetry.ParkingFailedMetadata(
+      context(),
+      job.OutputCodec,
+      "output-v2",
+      "output-v1",
+      telemetry.Rejected,
+    ),
+    measurements,
+    base,
+  )
+  rejects_enum(event, measurements, base, "kind")
   rejects_enum(event, measurements, base, "failure")
 }
 

@@ -1357,6 +1357,8 @@ fn fill_automatic_slots(
                 attempt.Runnable(_) | attempt.Unrunnable(_) -> Error(Nil)
               }
             })
+          // A failed write is reported by its own event; its rows then stay
+          // executing until their leases expire.
           let _ =
             attempt.park(
               state.database,
