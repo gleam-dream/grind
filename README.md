@@ -236,7 +236,7 @@ worker.responding(
 fn(transaction, job) {
   pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
   |> pog.parameter(pog.int(ended.input(job)))
-  |> pog.parameter(pog.text(ended.description(job)))
+  |> pog.parameter(pog.text(ended.reason(job)))
   |> pog.execute(on: transaction)
   |> result.replace(Nil)
   |> result.map_error(string.inspect)

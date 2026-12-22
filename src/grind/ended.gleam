@@ -6,7 +6,7 @@
 //// worker.with_ending(importer, fn(transaction, job) {
 ////   case ended.state(job) {
 ////     ended.Cancelled -> withdraw(transaction, ended.input(job))
-////     _ -> set_aside(transaction, ended.input(job), ended.description(job))
+////     _ -> set_aside(transaction, ended.input(job), ended.reason(job))
 ////   }
 //// })
 //// ```

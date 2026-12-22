@@ -1266,12 +1266,16 @@ fn run_acknowledgement(
       store.transaction_measured(connection, acknowledge_in(_, None))
       |> observe
     Some(write) -> {
-      let end = end_with(database, claim, proposal, write)
+      let end = end_with(database, claim, execution, proposal, write)
       let acknowledged =
         application_write.run_linked(
           within: postgres.statement_deadline_ms(database) + 1000,
           transaction: fn(committing) {
             use transaction <- store.transaction_measured(connection)
+            use Nil <- result.try(
+              ending.pin_isolation(transaction)
+              |> result.map_error(postgres.QueueAckFailed),
+            )
             use commit <- result.map(acknowledge_in(transaction, Some(end)))
             // From here COMMIT may be sent: an acknowledgement ended after
             // this point has an unknown outcome, not a failed one.
@@ -1405,6 +1409,7 @@ fn ending_for(
 fn end_with(
   database: Database,
   claim: Claim,
+  execution: worker.Execution,
   proposal: attempt_acknowledgement.AckProposal,
   write: ending.Write,
 ) -> attempt_acknowledgement.End {
@@ -1426,6 +1431,12 @@ fn end_with(
           cause:,
           error_version: claim.error_version,
           encoded_error:,
+          reason: ending_reason(execution, proposal),
+          snooze_limit: case execution, cause {
+            worker.ExecutedSnoozeLimitReached(limit:, ..), Some(_) ->
+              Some(limit)
+            _, _ -> None
+          },
           description: option.unwrap(description, ""),
           correlation: events.correlation(claim.id, claim.correlation),
         ),
@@ -1443,6 +1454,18 @@ fn end_with(
       "cancelled" -> run(worker.EndedCancelled, None, None)
       _ -> Ok(Nil)
     }
+  }
+}
+
+/// The attempt's own text, without the words Grind stores around it.
+fn ending_reason(
+  execution: worker.Execution,
+  proposal: attempt_acknowledgement.AckProposal,
+) -> String {
+  case execution {
+    worker.ExecutedSnoozeLimitReached(reason:, ..)
+    | worker.ExecutedUnencodable(reason:, ..) -> reason
+    _ -> option.unwrap(proposal.failure_description, "")
   }
 }
 

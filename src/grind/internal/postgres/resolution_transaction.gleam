@@ -45,28 +45,23 @@ pub fn enter(
       False -> Error(WrongDatabase)
     },
   )
-  use Nil <- result.try(
-    scope(tx, installation, deadline_ms) |> result.map_error(QueryFailed),
+  let schema =
+    "\""
+    <> string.replace(job.installation_schema(installation), "\"", "\"\"")
+    <> "\""
+  use _ <- result.try(
+    store.call_safely(tx, sql.scope_resolution_transaction(
+      _,
+      schema,
+      deadline_ms,
+    ))
+    |> result.map_error(QueryFailed),
   )
   Ok(Settings(
     settings.search_path,
     settings.lock_timeout,
     settings.statement_timeout,
   ))
-}
-
-/// Sets Grind's schema and bounded timeouts for the rest of `tx`.
-pub fn scope(
-  tx: pog.Connection,
-  installation: job.Installation,
-  deadline_ms: Int,
-) -> Result(Nil, pog.QueryError) {
-  let schema =
-    "\""
-    <> string.replace(job.installation_schema(installation), "\"", "\"\"")
-    <> "\""
-  store.call_safely(tx, sql.scope_resolution_transaction(_, schema, deadline_ms))
-  |> result.replace(Nil)
 }
 
 pub fn restore(

@@ -4,10 +4,10 @@
 
 ## Decision
 
-- A worker may declare an ending with `worker.with_ending`: a function of an open transaction and the ending job that writes the application's rows, or returns an error to refuse. The ending job is an opaque `grind/ended` value read through accessors; `testing.ended` builds one for a test.
+- A worker may declare an ending with `worker.with_ending`: a function of an open transaction and the ending job that writes the application's rows, or returns an error to refuse. The ending job is an opaque `grind/ended` value read through accessors, among them the handler's own reason and the snooze limit beside the description the job stores; `testing.ended` builds one for a test.
 - Grind calls it when an attempt's acknowledgement ends the job without success: `discarded`, `cancelled`, `business_failed` and `runtime_failed`. It does not call it for a success, a retry, a snooze or an uncertain result, for an input the worker cannot decode, or where no attempt acknowledges the ending: a cancellation of a job that is not running, a settlement and an operator's resolution.
 - The function runs in the acknowledgement transaction, between the job's fenced update and the insert of the receipt. The update's returned state decides whether it runs and what it is told, so a pending cancellation that replaced the handler's result is seen as `cancelled`.
-- The transaction runs in a process linked to the attempt and bounded by the storage deadline plus one second, under the application's `search_path`. Grind then checks that the transaction is still the one it opened and scopes it to its own schema again. A declared settlement uses the same checks and the same kind of process.
+- The function runs under the conditions of a settlement: a managed checkout of the main pool, `READ COMMITTED`, the application's `search_path`, and a process linked to the attempt and bounded by the storage deadline plus one second. The transaction pins its isolation with its first statement, because a pooler can drop the startup parameter that pins the session. Grind then checks that the transaction is still the one it opened and scopes it to its own schema again. A declared settlement makes the same checks.
 - A refusal, a crash, a hang, a replaced transaction and a storage error after the function started roll everything back with an error of their own. The attempt repeats the same acknowledgement on its usual schedule and never runs the handler for it. Each failure is reported as `[grind, diagnostic, ending_failed]` with its kind and without the function's reason.
 - An acknowledgement that cannot call the function sends the statements it sent before and starts no process.
 - There is no migration and no schema change.
@@ -19,6 +19,7 @@
 - The receipt comes last, so it exists only if the function's writes committed. A retry after a lost commit reply finds the receipt first and does not call the function again.
 - An acknowledgement refused with a data exception is replaced once by a runtime failure, because the exception normally names the handler's output. A data exception of the function's own SQL says nothing about the output, so every error after the function starts has its own variant and never reaches that rule.
 - The attempt process answers its supervisor and holds the result, so a function that hangs must not hold it. A linked process ends with the attempt: a shutdown or a queue crash leaves both writes or neither.
+- The stored description mixes in Grind's words at the snooze limit and for a refused result, and a pending cancellation replaces it. An application that records why a job ended needs the handler's text, so it is passed separately, and the snooze limit with it.
 
 ## Trade-offs
 
@@ -33,9 +34,11 @@
 - **Let the handler return its writes with its response.** Rejected: it covers only the endings the handler decides, not the ones decided after it returned.
 - **A borrowed transaction the handler acknowledges in.** Rejected: a handler could then commit its ending and still return, time out or crash, and each of those would need a rule for which one counts.
 - **An event after the commit.** Rejected: an event can be lost, which is the double write again.
+- **A cause whose variants carry the reason and the limit.** Rejected: a variant that gains a field, or a new variant, breaks every caller that matches on it. Accessors on the opaque type can be added freely.
+- **Use `job.TerminalCause` and `job.State` themselves.** Not possible today: `grind/job` imports `grind/worker`, which has to name `grind/ended`. The module has its own closed types with the same variant names.
 
 ## Evidence
 
 - `test/grind/ending/ending_test.gleam` drives the acknowledgement: each ending commits with its write; a refusal, a crash, a hang and a replaced transaction change nothing and then commit; a lost commit reply applies the write once; a data exception keeps the job's result; a stale attempt never calls the function; and a worker without an ending sends the same five statements and starts no process.
-- `test/grind/ending/consumer_test.gleam` drives a queue: a refused ending does not run the handler again, a lasting refusal is replayed and then held `uncertain`, and a shutdown or a queue crash during the function leaves both writes or neither.
+- `test/grind/ending/consumer_test.gleam` drives a queue: a refused ending does not run the handler again, a lasting refusal is replayed and then held `uncertain`, a job submitted from an ending commits once with it, and a shutdown or a queue crash during the function leaves both writes or neither.
 - `test/grind/queue/copy_cost_test.gleam` bounds what the attempt keeps.

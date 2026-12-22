@@ -540,8 +540,8 @@ pub fn with_settlement(
 /// a job that is not running, a settlement and an operator's resolution.
 ///
 /// `write` runs under the application's `search_path` (on a runtime built
-/// from a database URL, Grind's own schema, so qualify your tables), with
-/// the job's row locked, within the storage deadline:
+/// from a database URL, Grind's own schema, so qualify your tables) and
+/// `READ COMMITTED`, with the job's row locked, within the storage deadline:
 ///
 /// - Write only on `transaction`. **`write` may run more than once** for one
 ///   ending; every run but the committed one is rolled back, and an effect
@@ -572,7 +572,7 @@ pub fn with_settlement(
 /// |> worker.with_ending(fn(transaction, job) {
 ///   pog.query("UPDATE imports SET set_aside = $2 WHERE id = $1")
 ///   |> pog.parameter(pog.int(ended.input(job)))
-///   |> pog.parameter(pog.text(ended.description(job)))
+///   |> pog.parameter(pog.text(ended.reason(job)))
 ///   |> pog.execute(on: transaction)
 ///   |> result.replace(Nil)
 ///   |> result.map_error(string.inspect)

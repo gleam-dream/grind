@@ -10,6 +10,8 @@ import gleam/string
 import grind/internal/application_write
 import grind/internal/job
 import grind/internal/postgres/resolution_transaction
+import grind/internal/sql
+import grind/internal/store
 import grind/internal/worker.{type Worker}
 import pog
 import sinal/correlation.{type Correlation}
@@ -25,6 +27,8 @@ pub type Request {
     cause: Option(worker.BusinessFailureCause),
     error_version: Option(String),
     encoded_error: Option(String),
+    reason: String,
+    snooze_limit: Option(Int),
     description: String,
     correlation: Correlation,
   )
@@ -86,8 +90,8 @@ fn write_erased(
       state: request.state,
       cause: request.cause,
       error: decode_error(error_codec, request),
-      reason: request.description,
-      snooze_limit: None,
+      reason: request.reason,
+      snooze_limit: request.snooze_limit,
       description: request.description,
       correlation: request.correlation,
     )
@@ -107,6 +111,16 @@ fn decode_error(
       worker.decode_codec(codec, version, encoded) |> option.from_result
     _, _, _ -> None
   }
+}
+
+/// Pins the transaction to `READ COMMITTED`, which `write` may rely on and
+/// `grind.submit_in` requires, even where a pooler dropped the startup
+/// parameter that pins the session. Must be its first statement.
+pub fn pin_isolation(
+  transaction: pog.Connection,
+) -> Result(Nil, pog.QueryError) {
+  store.call_safely(transaction, sql.pin_read_committed)
+  |> result.replace(Nil)
 }
 
 /// Runs `write` in the open `transaction` under the application's
@@ -138,10 +152,9 @@ pub fn run(
       }
     }),
   )
-  // Not `resolution_transaction.enter`, which refuses isolation levels an
-  // acknowledgement runs under.
-  resolution_transaction.scope(transaction, installation, deadline_ms)
-  |> result.map_error(storage_failed)
+  resolution_transaction.enter(transaction, installation, deadline_ms)
+  |> result.replace(Nil)
+  |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) })
 }
 
 fn storage_failed(error: pog.QueryError) -> Failure {
