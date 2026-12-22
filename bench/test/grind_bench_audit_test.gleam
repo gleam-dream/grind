@@ -17,16 +17,20 @@
 
 import exception
 import gleam/dynamic/decode
+import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/submission
+import grind/internal/unique
 import grind/internal/worker
 import grind/telemetry
 import grind_bench
 import grind_bench/audit
+import grind_bench/load/admission
 import grind_bench/load/observers
 import grind_bench/load/runtime
 import pog
@@ -580,6 +584,96 @@ pub fn i6_expected_lock_wait_excuses_nothing_else_test() {
 fn rejects_only(line: String, expected_lock_waits: List(String)) -> Nil {
   audit.check_postgres_log([line], expected_lock_waits:)
   |> should.equal(Error(audit.PostgresLogAnomaliesObserved([line])))
+}
+
+/// The lock names L4 hot expects are the ones PostgreSQL reports: two real
+/// submissions collide on one key, and the wait of the second is compared
+/// with the name computed for that key. A table lock holds the first one
+/// inside its transaction meanwhile.
+pub fn l4_expected_lock_waits_match_postgres_test() {
+  case database_url() {
+    Error(Nil) -> Nil
+    Ok(url) -> run_l4_expected_lock_waits(url)
+  }
+}
+
+fn run_l4_expected_lock_waits(url: String) -> Nil {
+  let TestHarness(database:, ledger:) = setup(url)
+  use <- exception.defer(fn() { teardown(database, ledger) })
+  let worker_def = echo_worker("bench-lock-waits")
+  let assert Ok(key_codec) =
+    worker.codec("lock-key-v1", worker.infallible(json.int), decode.int)
+  let assert Ok(key) = unique.selected("lock-key", fn(n) { n }, key_codec)
+  let policy =
+    unique.policy(
+      key,
+      unique.WithinQueue,
+      unique.while_retained(),
+      unique.IncompleteOrSucceeded,
+    )
+  let expected = admission.uniqueness_lock_waits(database, worker_def, key, [3])
+
+  let locked = process.new_subject()
+  process.spawn(fn() {
+    let release = process.new_subject()
+    let assert Ok(_) =
+      pog.transaction(ledger, fn(connection) {
+        let assert Ok(_) =
+          pog.query(
+            "LOCK TABLE " <> schema_of(database) <> ".grind_jobs IN SHARE MODE",
+          )
+          |> pog.execute(connection)
+        process.send(locked, release)
+        process.receive(release, within: 10_000)
+      })
+    Nil
+  })
+  let assert Ok(release) = process.receive(locked, within: 5000)
+
+  let admitted = process.new_subject()
+  list.each(["first", "second"], fn(id) {
+    process.spawn(fn() {
+      let assert Ok(submission_id) = submission.submission_id("lock-" <> id)
+      process.send(
+        admitted,
+        postgres.submit_unique(
+          database,
+          "bench-audit-guard",
+          submission_id,
+          worker_def,
+          3,
+          submission.Immediately,
+          policy,
+          unique.KeepExisting,
+        ),
+      )
+    })
+  })
+  let waiting = wait_for_advisory_lock_wait(ledger, 100)
+  process.send(release, Nil)
+  let assert Ok(Ok(_)) = process.receive(admitted, within: 5000)
+  let assert Ok(Ok(_)) = process.receive(admitted, within: 5000)
+  expected |> should.equal([waiting])
+}
+
+fn wait_for_advisory_lock_wait(
+  connection: pog.Connection,
+  attempts: Int,
+) -> String {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT format('%s on advisory lock [%s,%s,%s,%s]', mode, database, classid, objid, objsubid) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+    )
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(connection)
+  case returned.rows, attempts {
+    [lock], _ -> lock
+    _, 0 -> panic as "no submission waited for the uniqueness lock"
+    _, _ -> {
+      process.sleep(10)
+      wait_for_advisory_lock_wait(connection, attempts - 1)
+    }
+  }
 }
 
 // -- I4: ExecutingAfterDrain --------------------------------------------------
