@@ -107,8 +107,3 @@ The following original source attribution rows are preserved verbatim. Milestone
 | `0e9e9d3` | fix(bench): remove contaminated l2.csv row from a manually-killed run                                                          | M12       | `af63ee6`        | feat(bench): L2-L6 scenarios and evidence; track T2 renewal starvation                                 | no       |
 | `eb41667` | docs(bench): record L2-L6 evidence and T1/T2 verdicts at 548c31e                                                               | M12       | `af63ee6`        | feat(bench): L2-L6 scenarios and evidence; track T2 renewal starvation                                 | no       |
 | `c0fad12` | docs: track renewal starvation (T2), bench harness defects, and post-readiness benchmark review                                | M12       | `af63ee6`        | feat(bench): L2-L6 scenarios and evidence; track T2 renewal starvation                                 | yes      |
-
-## References from source comments
-
-- Comments that name a historical report's numbered step, defect, risk or measured red/green result link to that report at the captured repository revision. A mechanical replacement with a new ADR filename would invent section-level evidence that the ADR does not contain.
-- Current architecture and behavior have their owner in the native design. These immutable comment references preserve the provenance of an existing explanation; no report remains as a competing working-tree document.

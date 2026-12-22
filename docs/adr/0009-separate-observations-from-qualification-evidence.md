@@ -8,7 +8,7 @@
 
 - **Alternatives.** Synchronous subscribers could stall storage or lease progression. Counting attempted proposals as committed outcomes would corrupt audit conclusions. Removing failed runs or comparing provisional harness output as a controlled speedup would fabricate evidence.
 
-- **Evidence and history.** 75e50ae0ae95322e0986043b05858d53840cb625 added diagnostics. a1627b5d526cf795517cbc058cdfaf1ae954e5ba removed generated run artifacts at owner request on 2026-10-01 after summaries; deleted raw bytes cannot be re-audited from summaries. The approved 2026-09-28 soak target is two hours after warm-up, not twenty-four. Accepted historical summary: 7202.060719 seconds, 14 standalone cases and 266 mixed rounds. These numbers belong to that older dirty/content-pinned build, not the current package. bench/README.md, resilience/README.md and oracle/ORACLE-LEDGER.md retain evidence and commands.
+- **Evidence and history.** 75e50ae0ae95322e0986043b05858d53840cb625 added diagnostics. a1627b5d526cf795517cbc058cdfaf1ae954e5ba removed generated run artifacts at owner request on 2026-10-01 after summaries; deleted raw bytes cannot be re-audited from summaries. The approved 2026-09-28 soak target is two hours after warm-up, not twenty-four. Accepted historical summary: 7202.060719 seconds, 14 standalone cases and 266 mixed rounds. These numbers belong to that older dirty/content-pinned build, not the current package.
 
 - **Source revisions.** [75e50ae0](https://github.com/gleam-dream/grind/commit/75e50ae0ae95322e0986043b05858d53840cb625), [a1627b5d](https://github.com/gleam-dream/grind/commit/a1627b5d526cf795517cbc058cdfaf1ae954e5ba).
 

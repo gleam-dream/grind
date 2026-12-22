@@ -1,9 +1,5 @@
 # Public Grind consumer
 
-[![CI](https://github.com/gleam-dream/grind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gleam-dream/grind/actions/workflows/ci.yml)
-[![grind on Hex](https://img.shields.io/hexpm/v/grind?label=Hex%3A%20grind)](https://hex.pm/packages/grind)
-[![Gleam](https://img.shields.io/badge/Gleam-FFAFF3?logo=gleam&logoColor=000000)](https://gleam.run/)
-
 This separate Gleam package tests Grind through a local path dependency and public imports only. Its tests cover typed workers and outcomes (`execution_test`), retry and operator recovery (`recovery_test`), transactional resolution (`resolution_transaction_test`) and queue statistics (`statistics_test`).
 
 The synthetic payment effect is an ETS table keyed by the caller's idempotency key (`test/consumer_effect.erl`). `fault_proxy.gleam` and `grind_fault_proxy.erl` link the repository's test-only TCP proxy for the lost-commit-reply cases.
