@@ -538,6 +538,50 @@ pub fn i6_postgres_log_scan_red_then_green_test() {
   mark("bench-audit-i6-log-scan-red-then-green-passed")
 }
 
+/// The uniqueness lock one hot L4 key waits for, as PostgreSQL names it.
+const expected_wait =
+  "ExclusiveLock on advisory lock [16386,1864249545,1542979258,1]"
+
+const expected_wait_line =
+  "2026-12-20 10:09:43.236 UTC [18869] LOG:  process 18869 still waiting for ExclusiveLock on advisory lock [16386,1864249545,1542979258,1] after 100.041 ms"
+
+/// L4 hot makes submitters wait for one uniqueness lock, so that wait is not
+/// an anomaly there. The line is from a qualification run.
+pub fn i6_expected_lock_wait_passes_test() {
+  audit.check_postgres_log([expected_wait_line], expected_lock_waits: [
+    expected_wait,
+  ])
+  |> should.equal(Ok(Nil))
+}
+
+/// Without that expectation, as in every other scenario, the same line fails.
+pub fn i6_unexpected_lock_wait_fails_test() {
+  rejects_only(expected_wait_line, [])
+}
+
+/// Expecting one lock excuses nothing else in the log.
+pub fn i6_expected_lock_wait_excuses_nothing_else_test() {
+  [
+    // Another advisory lock, such as the migration lock or another key's.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on advisory lock [16386,2426255099,3079233107,1] after 100.026 ms",
+    // The same lock numbers with a longer last field.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on advisory lock [16386,1864249545,1542979258,12] after 100.026 ms",
+    // The same lock in another mode.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ShareLock on advisory lock [16386,1864249545,1542979258,1] after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ShareLock on transaction 456 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on tuple (0,1) of relation 16500 of database 16386 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for AccessExclusiveLock on relation 16500 of database 16386 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] ERROR:  deadlock detected",
+    "2026-12-20 10:09:43.238 UTC [18900] ERROR:  canceling statement due to lock timeout",
+  ]
+  |> list.each(rejects_only(_, [expected_wait]))
+}
+
+fn rejects_only(line: String, expected_lock_waits: List(String)) -> Nil {
+  audit.check_postgres_log([line], expected_lock_waits:)
+  |> should.equal(Error(audit.PostgresLogAnomaliesObserved([line])))
+}
+
 // -- I4: ExecutingAfterDrain --------------------------------------------------
 
 pub fn i4_executing_after_drain_red_then_green_test() {
