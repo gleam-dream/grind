@@ -35,8 +35,8 @@ fast() {
     # The examples' offline topics; the database topics run in the full gate.
     (cd examples/usage && gleam test)
   )
-  python3 -B -m unittest discover -s resilience -p 'test_*.py' -v
-  python3 -B -m unittest discover -s oracle -p 'test_*.py' -v
+  python3 -m unittest discover -s resilience -p 'test_*.py' -v
+  python3 -m unittest discover -s oracle -p 'test_*.py' -v
 }
 full() {
   fast
@@ -49,9 +49,8 @@ case "$profile" in
   fast) fast ;;
   full) full ;;
   matrix)
-    bootstrap_oracle
     export GRIND_BENCH_RESULTS_DIR="$artifacts/matrix"
-    export GRIND_BENCH_REPEATS=3 GRIND_BENCH_T2_STRESS=1 GRIND_BENCH_DRAIN_TIMEOUT_MS=600000
+    export GRIND_BENCH_T2_STRESS=1 GRIND_BENCH_DRAIN_TIMEOUT_MS=600000
     export GRIND_BENCH_RELEASE_EVIDENCE=1
     unset GRIND_BENCH_ALLOW_T2_FAILURE
     bash scripts/bench-matrix.sh all

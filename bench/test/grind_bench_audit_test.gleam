@@ -12,7 +12,7 @@
 //// DB-backed tests skip (rather than fail) when `GRIND_BENCH_TEST_DATABASE_URL`
 //// is unset, matching every DB-gated test elsewhere in this codebase
 //// (`grind/test/grind_test.gleam`, `consumer/test/grind_consumer_test.gleam`);
-//// `scripts/bench-postgres.sh` sets it and greps the marker file so a
+//// `scripts/bench-smoke.sh` sets it and greps the marker file so a
 //// silently-skipped run cannot be mistaken for a passing one.
 
 import exception

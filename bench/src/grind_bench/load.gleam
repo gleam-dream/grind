@@ -4,7 +4,7 @@
 ////   smoke [job_count]
 ////     Preload `job_count` jobs (default 1000), drain them, run the full
 ////     I1-I7 audit, and exit non-zero if it fails. This is
-////     `scripts/bench-postgres.sh`'s own gate step.
+////     `scripts/bench-smoke.sh`'s own gate step.
 ////
 ////   l1 <job_count> <consumers> <concurrency> <queues> <cost_ms> [repeat]
 ////     One point of the drain-throughput matrix: `consumers` independent
