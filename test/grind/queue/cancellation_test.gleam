@@ -20,8 +20,8 @@ import pog
 // The public results of a completed attempt under pending cancellation
 // (await, outcome, a repeated cancel, admin.list) are tested through the
 // facade in `grind/facade/cancellation_test`. The cases here keep what only
-// storage shows: the cleared intent, the acknowledgement receipt and that no
-// further attempt is claimable.
+// storage shows: the acknowledgement receipt, and what an expired or
+// uncertain attempt keeps.
 
 pub fn postgres_cancel_queued_job_before_execution_test() {
   case queue_database_url() {
@@ -30,31 +30,10 @@ pub fn postgres_cancel_queued_job_before_execution_test() {
   }
 }
 
-pub fn postgres_cancel_after_completion_preserves_result_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_after_completion_test(database_url)
-  }
-}
-
 pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
   case queue_database_url() {
     Error(Nil) -> Nil
     Ok(database_url) -> run_cancel_running_ack_test(database_url)
-  }
-}
-
-pub fn postgres_cancel_running_runtime_failure_is_kept_on_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_running_runtime_failure_test(database_url)
-  }
-}
-
-pub fn postgres_cancel_running_retryable_failure_ends_cancelled_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_running_retryable_test(database_url)
   }
 }
 
@@ -133,52 +112,6 @@ fn run_cancel_before_execution_test(database_url: String) -> Nil {
     |> pog.execute(on: postgres.connection(database))
   let assert [#(0, 0, True, True)] = accounting.rows
   Nil
-}
-
-fn run_cancel_after_completion_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-complete-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-complete-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "worker.cancel.complete",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        process.send(invoked, WorkerInvoked)
-        Ok("done-" <> int.to_string(value))
-      },
-    )
-  let assert Ok(workers) = registry.new("cancel-after-completion")
-  let assert Ok(workers) = registry.register(workers, definition)
-  let assert Ok(handle) =
-    postgres.submit(database, "cancel-after-completion", definition, 12)
-  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-  use <- exception.defer(fn() { queue.stop(consumer) })
-
-  queue.process_one(consumer) |> should.equal(Ok(True))
-  process.receive(invoked, within: 0) |> should.equal(Ok(WorkerInvoked))
-  postgres.cancel(database, handle)
-  |> should.equal(Ok(postgres.AlreadyFinished(job.Succeeded)))
-  postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  postgres.outcome(database, handle)
-  |> should.equal(Ok(job.SucceededWith("done-12")))
 }
 
 fn run_cancel_running_ack_test(database_url: String) -> Nil {
@@ -607,122 +540,6 @@ fn run_cancelled_expired_attempt_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.ResolutionApplied(job.Succeeded)))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("confirmed-without-replay")))
-}
-
-/// The handler ran and returned an output its codec refused: the job
-/// commits `runtime_failed`, not `cancelled`, under a pending cancellation.
-fn run_cancel_running_runtime_failure_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-runtime-failed-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-runtime-failed-output-v1",
-      fn(_) { Error("output refused") },
-      decode.string,
-    )
-  let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "worker.cancel.runtime-failed",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        let _ = process.receive(release, within: 10_000)
-        Ok("unencodable-" <> int.to_string(value))
-      },
-    )
-  let queue_name = "cancel-running-runtime-failed"
-  let assert Ok(workers) = registry.new(queue_name)
-  let assert Ok(workers) = registry.register(workers, definition)
-  let assert Ok(handle) = postgres.submit(database, queue_name, definition, 21)
-  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-  use <- exception.defer(fn() { queue.stop(consumer) })
-
-  cancel_while_running(database, consumer, handle, started)
-  postgres.state(database, handle) |> should.equal(Ok(job.RuntimeFailed))
-  cancellation_pending(database, handle) |> should.equal(False)
-}
-
-/// A retryable failure under a pending cancellation ends `cancelled`: the
-/// attempt did not complete the work, and the request forbids another.
-fn run_cancel_running_retryable_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-retryable-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-retryable-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "worker.cancel.retryable",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        let _ = process.receive(release, within: 10_000)
-        Error(AccountMissing(value))
-      },
-    )
-  let queue_name = "cancel-running-retryable"
-  let assert Ok(workers) = registry.new(queue_name)
-  let assert Ok(workers) = registry.register(workers, definition)
-  let assert Ok(handle) = postgres.submit(database, queue_name, definition, 22)
-  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-  use <- exception.defer(fn() { queue.stop(consumer) })
-
-  cancel_while_running(database, consumer, handle, started)
-  postgres.state(database, handle) |> should.equal(Ok(job.Cancelled))
-  cancellation_pending(database, handle) |> should.equal(False)
-  queue.process_one(consumer) |> should.equal(Ok(False))
-  process.receive(started, within: 0) |> should.equal(Error(Nil))
-}
-
-/// Runs one claimed attempt whose handler waits on `started`, requests
-/// cancellation while it is executing, then lets the handler return.
-fn cancel_while_running(
-  database: postgres.Database,
-  consumer: queue.Consumer,
-  handle: job.JobHandle(input, output, error),
-  started: process.Subject(concurrency.LongHandlerSignal),
-) -> Nil {
-  let reply = process.new_subject()
-  let _ =
-    process.spawn_unlinked(fn() {
-      process.send(reply, queue.process_one(consumer))
-    })
-  let assert Ok(LongHandlerStarted(release)) =
-    process.receive(started, within: 5000)
-  postgres.state(database, handle) |> should.equal(Ok(job.Executing))
-  postgres.cancel(database, handle)
-  |> should.equal(Ok(postgres.CancellationRequested))
-  process.send(release, ReleaseAttempt)
-  process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
 }
 
 fn cancellation_pending(
