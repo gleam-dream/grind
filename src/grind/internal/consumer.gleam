@@ -355,6 +355,9 @@ type ConsumerState {
     /// A supervised coordinator's supervisor is shutting it down: it stops
     /// once drained or when its grace expires.
     stopping: Bool,
+    /// Active attempts already had a whole grace, so a supervisor's shutdown
+    /// that follows does not wait for them again.
+    grace_spent: Bool,
     /// The supervisor a supervised coordinator drains for, when it traps
     /// exits.
     parent: Option(process.Pid),
@@ -624,6 +627,7 @@ fn consumer_supervisor(
                 shutdown_generation: 0,
                 shutdown_replies: [],
                 stopping: False,
+                grace_spent: False,
                 parent:,
               )
               |> emit_capacity,
@@ -925,7 +929,9 @@ fn handle_message(
           list.each(state.shutdown_replies, fn(waiter) {
             process.send(waiter, ShutdownForced(list.length(state.active)))
           })
-          actor.continue(ConsumerState(..state, shutdown_replies: []))
+          actor.continue(
+            ConsumerState(..state, shutdown_replies: [], grace_spent: True),
+          )
         }
       }
     ReadShutdownState(reply) -> {
@@ -987,7 +993,8 @@ fn handle_message(
 }
 
 /// The supervisor is stopping this coordinator: stop claiming, let active
-/// attempts finish within the grace, then stop.
+/// attempts finish within the grace, then stop. A drain that already spent
+/// the grace is not followed by a second one.
 fn stop_when_drained(
   state: ConsumerState,
 ) -> actor.Next(ConsumerState, Message) {
@@ -996,7 +1003,7 @@ fn stop_when_drained(
     False ->
       emit_capacity(ConsumerState(..state, shutting_down: True, stopping: True))
   }
-  case list.is_empty(state.active) {
+  case list.is_empty(state.active) || state.grace_spent {
     True -> exit_shutdown()
     False -> {
       let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy

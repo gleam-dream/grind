@@ -700,7 +700,9 @@ pub fn connection(grind: Grind) -> pog.Connection {
 
 /// How a `stop` ended.
 pub type StopOutcome {
-  /// Every queue finished its running jobs within its grace.
+  /// Every queue reported that it had no running job left within its grace.
+  /// A job lost earlier, when its queue's process crashed, is not counted;
+  /// its claim is recovered when its lease expires.
   StoppedCleanly
   /// These attempts were still running when their grace expired. Their
   /// claims are recovered when their leases expire.
@@ -712,7 +714,10 @@ pub type StopError {
   NotStarted
   /// The runtime belongs to an application supervisor; stop it there.
   OwnedBySupervisor
-  /// The runtime's processes did not confirm their shutdown in time.
+  /// The shutdown was not confirmed in time: a queue did not report whether
+  /// its jobs had finished, or the runtime's processes did not all stop.
+  /// Jobs may have been running; their claims are recovered when their
+  /// leases expire.
   StopTimedOut
 }
 
@@ -731,20 +736,29 @@ pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
           process.send(reply, consumer.drain(coordinator, grace_ms))
         })
       })
-      let active =
-        list.fold(coordinators, 0, fn(total, entry) {
-          let #(_, grace_ms) = entry
-          case process.receive(reply, within: grace_ms + 2000) {
-            Ok(consumer.DrainedWithActiveWork(active)) -> total + active
-            _ -> total
+      // The queues answer in any order, so each wait allows for the longest
+      // grace.
+      let longest_grace_ms =
+        list.fold(coordinators, 0, fn(longest, entry) {
+          int.max(longest, entry.1)
+        })
+      let drained =
+        list.map(coordinators, fn(_) {
+          case process.receive(reply, within: longest_grace_ms + 2000) {
+            Ok(consumer.Drained) -> Ok(0)
+            Ok(consumer.DrainedWithActiveWork(active)) -> Ok(active)
+            Ok(consumer.NotRunning)
+            | Ok(consumer.DrainUnconfirmed)
+            | Error(Nil) -> Error(Nil)
           }
         })
-      case stop_supervisor(root) {
-        Error(Nil) -> Error(StopTimedOut)
-        Ok(_) ->
-          case active {
+        |> result.all
+      case stop_supervisor(root), drained {
+        Error(Nil), _ | _, Error(Nil) -> Error(StopTimedOut)
+        Ok(_), Ok(active) ->
+          case int.sum(active) {
             0 -> Ok(StoppedCleanly)
-            _ -> Ok(StoppedWithActiveWork(active))
+            active -> Ok(StoppedWithActiveWork(active))
           }
       }
     }
