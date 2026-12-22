@@ -17,16 +17,20 @@
 
 import exception
 import gleam/dynamic/decode
+import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/submission
+import grind/internal/unique
 import grind/internal/worker
 import grind/telemetry
 import grind_bench
 import grind_bench/audit
+import grind_bench/load/admission
 import grind_bench/load/observers
 import grind_bench/load/runtime
 import pog
@@ -518,7 +522,8 @@ pub fn i6_postgres_log_scan_red_then_green_test() {
     "2026-01-01 00:00:00 UTC LOG:  statement: SELECT 1",
     "2026-01-01 00:00:00 UTC LOG:  duration: 0.123 ms",
   ]
-  audit.check_postgres_log(clean_window) |> should.equal(Ok(Nil))
+  audit.check_postgres_log(clean_window, expected_lock_waits: [])
+  |> should.equal(Ok(Nil))
 
   // Seed: a deadlock line and a lock-wait line, both PostgreSQL's own
   // wording (`log_lock_waits=on`/the deadlock detector).
@@ -527,13 +532,148 @@ pub fn i6_postgres_log_scan_red_then_green_test() {
     "2026-01-01 00:00:02 UTC LOG:  process 123 still waiting for ShareLock on transaction 456",
   ]
   let assert Error(audit.PostgresLogAnomaliesObserved(lines)) =
-    audit.check_postgres_log(dirty_window)
+    audit.check_postgres_log(dirty_window, expected_lock_waits: [])
   list.length(lines) |> should.equal(2)
 
   // Undo: the same window, minus the two anomalous lines.
-  audit.check_postgres_log(clean_window) |> should.equal(Ok(Nil))
+  audit.check_postgres_log(clean_window, expected_lock_waits: [])
+  |> should.equal(Ok(Nil))
 
   mark("bench-audit-i6-log-scan-red-then-green-passed")
+}
+
+/// The uniqueness lock one hot L4 key waits for, as PostgreSQL names it.
+const expected_wait =
+  "ExclusiveLock on advisory lock [16386,1864249545,1542979258,1]"
+
+const expected_wait_line =
+  "2026-12-20 10:09:43.236 UTC [18869] LOG:  process 18869 still waiting for ExclusiveLock on advisory lock [16386,1864249545,1542979258,1] after 100.041 ms"
+
+/// L4 hot makes submitters wait for one uniqueness lock, so that wait is not
+/// an anomaly there. The line is from a qualification run.
+pub fn i6_expected_lock_wait_passes_test() {
+  audit.check_postgres_log([expected_wait_line], expected_lock_waits: [
+    expected_wait,
+  ])
+  |> should.equal(Ok(Nil))
+}
+
+/// Without that expectation, as in every other scenario, the same line fails.
+pub fn i6_unexpected_lock_wait_fails_test() {
+  rejects_only(expected_wait_line, [])
+}
+
+/// Expecting one lock excuses nothing else in the log.
+pub fn i6_expected_lock_wait_excuses_nothing_else_test() {
+  [
+    // Another advisory lock, such as the migration lock or another key's.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on advisory lock [16386,2426255099,3079233107,1] after 100.026 ms",
+    // The same lock numbers with a longer last field.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on advisory lock [16386,1864249545,1542979258,12] after 100.026 ms",
+    // The same lock in another mode.
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ShareLock on advisory lock [16386,1864249545,1542979258,1] after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ShareLock on transaction 456 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for ExclusiveLock on tuple (0,1) of relation 16500 of database 16386 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] LOG:  process 18900 still waiting for AccessExclusiveLock on relation 16500 of database 16386 after 100.026 ms",
+    "2026-12-20 10:09:43.238 UTC [18900] ERROR:  deadlock detected",
+    "2026-12-20 10:09:43.238 UTC [18900] ERROR:  canceling statement due to lock timeout",
+  ]
+  |> list.each(rejects_only(_, [expected_wait]))
+}
+
+fn rejects_only(line: String, expected_lock_waits: List(String)) -> Nil {
+  audit.check_postgres_log([line], expected_lock_waits:)
+  |> should.equal(Error(audit.PostgresLogAnomaliesObserved([line])))
+}
+
+/// The lock names L4 hot expects are the ones PostgreSQL reports: two real
+/// submissions collide on one key, and the wait of the second is compared
+/// with the name computed for that key. A table lock holds the first one
+/// inside its transaction meanwhile.
+pub fn l4_expected_lock_waits_match_postgres_test() {
+  case database_url() {
+    Error(Nil) -> Nil
+    Ok(url) -> run_l4_expected_lock_waits(url)
+  }
+}
+
+fn run_l4_expected_lock_waits(url: String) -> Nil {
+  let TestHarness(database:, ledger:) = setup(url)
+  use <- exception.defer(fn() { teardown(database, ledger) })
+  let worker_def = echo_worker("bench-lock-waits")
+  let assert Ok(key_codec) =
+    worker.codec("lock-key-v1", worker.infallible(json.int), decode.int)
+  let assert Ok(key) = unique.selected("lock-key", fn(n) { n }, key_codec)
+  let policy =
+    unique.policy(
+      key,
+      unique.WithinQueue,
+      unique.while_retained(),
+      unique.IncompleteOrSucceeded,
+    )
+  let expected = admission.uniqueness_lock_waits(database, worker_def, key, [3])
+
+  let locked = process.new_subject()
+  process.spawn(fn() {
+    let release = process.new_subject()
+    let assert Ok(_) =
+      pog.transaction(ledger, fn(connection) {
+        let assert Ok(_) =
+          pog.query(
+            "LOCK TABLE " <> schema_of(database) <> ".grind_jobs IN SHARE MODE",
+          )
+          |> pog.execute(connection)
+        process.send(locked, release)
+        process.receive(release, within: 10_000)
+      })
+    Nil
+  })
+  let assert Ok(release) = process.receive(locked, within: 5000)
+
+  let admitted = process.new_subject()
+  list.each(["first", "second"], fn(id) {
+    process.spawn(fn() {
+      let assert Ok(submission_id) = submission.submission_id("lock-" <> id)
+      process.send(
+        admitted,
+        postgres.submit_unique(
+          database,
+          "bench-audit-guard",
+          submission_id,
+          worker_def,
+          3,
+          submission.Immediately,
+          policy,
+          unique.KeepExisting,
+        ),
+      )
+    })
+  })
+  let waiting = wait_for_advisory_lock_wait(ledger, 100)
+  process.send(release, Nil)
+  let assert Ok(Ok(_)) = process.receive(admitted, within: 5000)
+  let assert Ok(Ok(_)) = process.receive(admitted, within: 5000)
+  expected |> should.equal([waiting])
+}
+
+fn wait_for_advisory_lock_wait(
+  connection: pog.Connection,
+  attempts: Int,
+) -> String {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT format('%s on advisory lock [%s,%s,%s,%s]', mode, database, classid, objid, objsubid) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+    )
+    |> pog.returning(decode.at([0], decode.string))
+    |> pog.execute(connection)
+  case returned.rows, attempts {
+    [lock], _ -> lock
+    _, 0 -> panic as "no submission waited for the uniqueness lock"
+    _, _ -> {
+      process.sleep(10)
+      wait_for_advisory_lock_wait(connection, attempts - 1)
+    }
+  }
 }
 
 // -- I4: ExecutingAfterDrain --------------------------------------------------
