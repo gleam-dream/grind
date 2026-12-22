@@ -1,6 +1,7 @@
 //// A handler that traps exits receives the signal that ends an ordinary
 //// handler as a message. It must still end when its queue's coordinator
-//// crashes: nothing owns it any more, and its job is recovered by its lease.
+//// crashes or its shutdown grace expires: nothing renews its lease any more,
+//// and lease recovery hands its job to another attempt.
 
 import gleam/erlang/process
 import gleam/option.{type Option, None, Some}
@@ -13,14 +14,21 @@ import grind/internal/runtime
 import grind/job
 import grind/queue
 import grind/support/env.{queue_database_url}
+import grind/telemetry
 import grind/worker
+import sinal
 
 /// `stop` asks the replacement coordinator, which runs no jobs, so its clean
 /// answer is true only when the crash also ended the handler.
 pub fn facade_coordinator_crash_ends_a_handler_that_traps_exits_test() {
   use url <- with_database
   let #(jobs, coordinator, handlers) =
-    start_with_trapping_handler(url, lease_ms: 30_000)
+    start_with_trapping_handler(
+      url,
+      lease_ms: 30_000,
+      grace_ms: 100,
+      runs_ms: 60_000,
+    )
   let assert Ok(handler) = process.receive(handlers, within: 10_000)
 
   crash(coordinator)
@@ -38,7 +46,12 @@ pub fn facade_coordinator_crash_ends_a_handler_that_traps_exits_test() {
 pub fn facade_replay_after_a_coordinator_crash_does_not_overlap_test() {
   use url <- with_database
   let #(jobs, coordinator, handlers) =
-    start_with_trapping_handler(url, lease_ms: 6000)
+    start_with_trapping_handler(
+      url,
+      lease_ms: 6000,
+      grace_ms: 100,
+      runs_ms: 60_000,
+    )
   let assert Ok(first) = process.receive(handlers, within: 10_000)
 
   crash(coordinator)
@@ -51,6 +64,52 @@ pub fn facade_replay_after_a_coordinator_crash_does_not_overlap_test() {
   first_alive_beside_second |> should.be_false
 }
 
+/// The job is still reported as active work; only its handler ends.
+pub fn facade_expired_grace_ends_a_handler_that_traps_exits_test() {
+  use url <- with_database
+  let #(jobs, _, handlers) =
+    start_with_trapping_handler(
+      url,
+      lease_ms: 30_000,
+      grace_ms: 100,
+      runs_ms: 60_000,
+    )
+  let assert Ok(handler) = process.receive(handlers, within: 10_000)
+
+  let stopped = grind.stop(jobs)
+  let ended = ends_within(handler, 2000)
+  process.kill(handler)
+
+  stopped |> should.equal(Ok(grind.StoppedWithActiveWork(1)))
+  ended |> should.be_true
+}
+
+/// A handler that returns within the grace is not cut short: its result is
+/// acknowledged before `stop` returns.
+pub fn facade_grace_lets_a_handler_that_traps_exits_finish_test() {
+  use url <- with_database
+  let #(jobs, _, handlers) =
+    start_with_trapping_handler(
+      url,
+      lease_ms: 30_000,
+      grace_ms: 10_000,
+      runs_ms: 500,
+    )
+  let assert Ok(_) = process.receive(handlers, within: 10_000)
+  let acknowledged = process.new_subject()
+  let observation =
+    sinal.observe(telemetry.acknowledged(), fn(_, metadata) {
+      process.send(acknowledged, metadata.committed_state)
+    })
+
+  let stopped = grind.stop(jobs)
+  let acknowledgement = process.receive(acknowledged, within: 1000)
+  let _ = sinal.detach(observation)
+
+  stopped |> should.equal(Ok(grind.StoppedCleanly))
+  acknowledgement |> should.equal(Ok(job.Succeeded))
+}
+
 fn with_database(run: fn(String) -> Nil) -> Nil {
   case queue_database_url() {
     Error(Nil) -> Nil
@@ -59,10 +118,12 @@ fn with_database(run: fn(String) -> Nil) -> Nil {
 }
 
 /// Starts a runtime with one submitted job whose handler traps exits and
-/// outlives the test. Every attempt sends its handler's pid.
+/// runs for `runs_ms`. Every attempt sends its handler's pid.
 fn start_with_trapping_handler(
   url: String,
   lease_ms lease_ms: Int,
+  grace_ms grace_ms: Int,
+  runs_ms runs_ms: Int,
 ) -> #(
   grind.Grind,
   process.Name(consumer.Message),
@@ -78,7 +139,7 @@ fn start_with_trapping_handler(
       perform: fn(n) {
         process.trap_exits(True)
         process.send(handlers, process.self())
-        process.sleep(60_000)
+        process.sleep(runs_ms)
         Ok(n)
       },
     )
@@ -88,7 +149,7 @@ fn start_with_trapping_handler(
     queue.new(queue_name)
     |> queue.with_lease(duration.milliseconds(lease_ms))
     |> queue.with_poll_interval(duration.milliseconds(100))
-    |> queue.with_shutdown_grace(duration.milliseconds(100))
+    |> queue.with_shutdown_grace(duration.milliseconds(grace_ms))
   let config =
     grind.new(pool_config(url))
     |> fast
