@@ -3,7 +3,7 @@
 import exception
 import gleeunit/should
 import grind/facade/support.{pool_config}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 
 // snips-start: quick-start
 import gleam/dynamic/decode
@@ -70,7 +70,6 @@ pub fn readme_quick_start_test() {
       use <- exception.defer(fn() { stop_supervisor(started.pid) })
       send(name, Email("a@b.c", "hi"))
       |> should.equal(Ok(grind.Succeeded("msg:a@b.c")))
-      mark_database_test_executed("facade-readme-quick-start-passed")
     }
   }
 }

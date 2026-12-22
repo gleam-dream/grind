@@ -13,9 +13,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/diagnostics
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/support/job_state.{job_finished_at_ms, wait_for_job_state}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{CapacityWorkerStarted}
@@ -137,8 +135,6 @@ fn run_consumer_capacity_test(database_url: String) -> Nil {
   process.send(third_release, ReleaseAttempt)
   process.receive(third_reply, within: 5000) |> should.equal(Ok(Ok(True)))
   postgres.state(database, third_handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("consumer-capacity-two-enforced")
-  mark_database_test_executed("diagnostic-local-capacity-transitions")
 }
 
 fn run_automatic_consumer_capacity_test(database_url: String) -> Nil {
@@ -213,7 +209,6 @@ fn run_automatic_consumer_capacity_test(database_url: String) -> Nil {
   |> should.equal(True)
   wait_for_job_state(database, third_handle, job.Succeeded, 250)
   |> should.equal(True)
-  mark_database_test_executed("automatic-consumer-capacity-two-enforced")
 }
 
 /// `maximum_concurrency: 2` with one long-running job must not leave the
@@ -306,9 +301,6 @@ fn run_automatic_consumer_polls_while_capacity_free_test(
   |> should.equal(True)
   wait_for_job_state(database, second_handle, job.Succeeded, 250)
   |> should.equal(True)
-  mark_database_test_executed(
-    "automatic-consumer-polls-while-capacity-free-passed",
-  )
 }
 
 pub fn postgres_automatic_consumer_drains_backlog_without_per_interval_ceiling_test() {
@@ -403,7 +395,6 @@ fn run_automatic_consumer_drains_backlog_without_per_interval_ceiling_test(
   // of what the old per-poll ceiling would have needed for this backlog
   // (job_count intervals), measured entirely from the database's own clock.
   should.be_true(last_finished_ms - t0 < job_count / 2 * poll_interval_ms)
-  mark_database_test_executed("automatic-consumer-drains-backlog-passed")
 }
 
 fn submit_backlog(
@@ -569,7 +560,6 @@ fn run_automatic_consumer_waits_full_interval_when_idle_test(
   // busy loop) and not several intervals later either.
   should.be_true(elapsed >= poll_interval_ms / 2)
   should.be_true(elapsed < 2 * poll_interval_ms)
-  mark_database_test_executed("automatic-consumer-waits-full-interval-passed")
 }
 
 pub fn postgres_automatic_fill_does_not_hot_loop_on_claim_error_test() {
@@ -691,7 +681,6 @@ fn run_automatic_fill_does_not_hot_loop_on_claim_error_test(
   // never a hot loop retrying within the same interval.
   should.be_true(attempts <= poll_count + 1)
   should.be_true(attempts >= 1)
-  mark_database_test_executed("automatic-fill-no-hot-loop-on-claim-error")
 }
 
 type BatchClaimObservation {
@@ -809,7 +798,6 @@ fn run_batch_claim_test(database_url: String) -> Nil {
     wait_for_job_state(database, handle, job.Succeeded, 250)
     |> should.equal(True)
   })
-  mark_database_test_executed("automatic-consumer-batch-claim")
 }
 
 fn claim_statements_before_full(

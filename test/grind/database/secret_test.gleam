@@ -6,7 +6,7 @@ import exception
 import gleam/string
 import gleeunit/should
 import grind/internal/postgres
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 
 const password = "grind-secret-password"
 
@@ -43,5 +43,4 @@ fn run_database_test(database_url: String) -> Nil {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   string.contains(string.inspect(database), password) |> should.be_false
-  mark_database_test_executed("inspect-database-hides-password-passed")
 }

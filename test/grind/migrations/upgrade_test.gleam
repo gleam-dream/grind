@@ -18,9 +18,7 @@ import grind/internal/unique
 import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, schema_upgrade_fresh_url, schema_upgrade_url,
-}
+import grind/support/env.{schema_upgrade_fresh_url, schema_upgrade_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/migration_fixtures.{
   apply_sql_statements, grind_catalog_digest, latest_migration,
@@ -497,8 +495,6 @@ fn run_upgrade_harness_test(upgrade_url: String, fresh_url: String) -> Nil {
   receipt.attempt_epoch |> should.equal(1)
   receipt.committed_state |> should.equal(job.Succeeded)
   receipt.business_failure_cause |> should.equal(None)
-
-  mark_database_test_executed("migrate-upgrade-harness-passed")
 }
 
 @external(erlang, "grind_test_env", "upgrade_lost_reply_url")
@@ -795,6 +791,4 @@ fn run_upgrade_reconcile_unique_lost_reply_test(direct_url: String) -> Nil {
   postgres.reconcile_unique(direct_database, absent_pending)
   |> should.equal(Error(submission.CommitUnknown(absent_pending)))
   count_jobs_in_queue(direct_connection, absent_queue) |> should.equal(0)
-
-  mark_database_test_executed("upgrade-reconcile-unique-lost-reply-passed")
 }

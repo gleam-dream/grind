@@ -12,7 +12,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{wait_for_succeeded}
 import grind/support/lease_queries.{lease_expiration}
 import grind/support/observers.{detach}
@@ -127,8 +127,6 @@ fn first_ack_rollback(url: String) -> Nil {
   empty.ack_pending |> should.equal(0)
   empty.available |> should.equal(empty.maximum)
   drained.queue.consumer |> should.equal(completed.context.consumer)
-  mark_database_test_executed("diagnostic-ack-rollback-retry-capacity")
-  mark_database_test_executed("first-ack-rollback-retried-without-rerun")
 }
 
 fn execute(connection: pog.Connection, sql: String) -> Nil {
@@ -240,7 +238,6 @@ fn slow_acks(url: String) -> Nil {
     { wait_for_succeeded(database, handle, 120) } |> should.be_true()
   })
   process.receive(started, 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("slow-acks-independent-healthy-renewal")
 }
 
 pub fn postgres_saturated_main_pool_cannot_starve_renewal_test() {
@@ -312,7 +309,6 @@ fn saturated_pool(url: String) -> Nil {
   { wait_for_succeeded(observer, handle, 240) } |> should.be_true()
   postgres.outcome(observer, handle) |> should.equal(Ok(job.SucceededWith(7)))
   process.receive(started, 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("saturated-pool-independent-renewal")
 }
 
 fn wait_for_saturated_pool(connection: pog.Connection, remaining: Int) -> Bool {

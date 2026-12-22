@@ -16,4 +16,4 @@ The usage examples, one compiled module per topic, are in [examples/usage](../ex
 nix develop --command bash scripts/test-postgres.sh
 ```
 
-The script sets `GRIND_CONSUMER_DATABASE_URL` and checks that every test wrote its contract marker. Without the variable, database tests return early.
+The script sets `GRIND_CONSUMER_DATABASE_URL`. Without the variable, database tests return early.

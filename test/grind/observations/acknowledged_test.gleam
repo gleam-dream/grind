@@ -18,7 +18,7 @@ import grind/support/ack_queries.{
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/lease_queries.{await_renewal_status}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
@@ -136,7 +136,6 @@ fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
   metadata.confirmation |> should.equal(telemetry.Replied)
   metadata.command_id |> should.equal(expected_command_id)
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("acknowledged-observation-commit-ordering-passed")
 }
 
 pub fn postgres_acknowledged_observation_isolation_test() {
@@ -258,7 +257,6 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
   postgres.state(database, handle_b) |> should.equal(Ok(job.Succeeded))
 
   process.send(gate, Nil)
-  mark_database_test_executed("acknowledged-observation-isolation-passed")
 }
 
 pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
@@ -385,10 +383,6 @@ fn run_acknowledged_observation_absent_on_commit_unknown_test(
     postgres.submit(database, "observation-commit-unknown", sentinel_worker, 22)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-absent-on-commit-unknown-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
@@ -495,10 +489,6 @@ fn run_acknowledged_observation_absent_on_stale_ack_test(
     postgres.submit(database, "observation-stale-ack", sentinel_worker, 10)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-absent-on-stale-ack-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
@@ -638,7 +628,6 @@ fn run_acknowledged_observation_reconciled_after_lost_reply_test(
   { checkout_timing.candidates >= 1 } |> should.be_true()
   { checkout_timing.call_duration_us >= checkout_timing.wait_us }
   |> should.be_true()
-  mark_database_test_executed("diagnostic-ack-reconciled-after-lost-reply")
 
   // Exactly one observation for this command — no duplicate `Replied` also
   // arrived from the same lost-reply commit. Checked deterministically: a
@@ -648,10 +637,6 @@ fn run_acknowledged_observation_reconciled_after_lost_reply_test(
     postgres.submit(database, "observation-reply-lost", sentinel_worker, 34)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-reconciled-after-lost-reply-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_committed_state_overrides_proposal_test() {
@@ -744,8 +729,4 @@ fn run_acknowledged_observation_committed_state_overrides_proposal_test(
     postgres.submit(database, "observation-cancel-running", sentinel_worker, 10)
   queue.process_one(consumer) |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
-
-  mark_database_test_executed(
-    "acknowledged-observation-committed-state-overrides-proposal-passed",
-  )
 }

@@ -13,9 +13,7 @@ import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  database_url, mark_database_test_executed, queue_database_url,
-}
+import grind/support/env.{database_url, queue_database_url}
 import grind/support/observers.{detach}
 import grind/support/syncrep.{terminate_backend}
 import grind/support/unique_fixture.{unique_test_suffix}
@@ -128,7 +126,6 @@ fn run_cancellation_observation_emission_test(database_url: String) -> Nil {
   process.send(release, ReleaseAttempt)
   let assert Ok(_) = process.receive(reply, within: 5000)
   postgres.state(database, executing_handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("cancellation-observation-emission-passed")
 }
 
 pub fn postgres_cancellation_observation_absent_on_already_cancelled_test() {
@@ -207,7 +204,6 @@ fn run_cancellation_observation_absent_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.CancelledBeforeRun))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(other_handle))
-  mark_database_test_executed("cancellation-observation-absent-passed")
 }
 
 pub fn postgres_cancellation_observation_absent_on_commit_unknown_test() {
@@ -321,7 +317,4 @@ fn run_cancellation_observation_commit_unknown_test(
   |> should.equal(Ok(postgres.CancelledBeforeRun))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
-  mark_database_test_executed(
-    "cancellation-observation-absent-on-commit-unknown-passed",
-  )
 }

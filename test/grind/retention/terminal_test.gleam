@@ -16,7 +16,7 @@ import grind/support/concurrency.{
   type LongHandlerSignal, LongHandlerStarted, ReleaseAttempt,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
 }
@@ -113,8 +113,6 @@ fn run_finished_at_check_constraint_test(database_url: String) -> Nil {
   let assert pog.ConstraintViolated(constraint: succeeded_constraint, ..) =
     succeeded_error
   succeeded_constraint |> should.equal("grind_jobs_finished_at_check")
-
-  mark_database_test_executed("finished-at-check-constraint-rejects-mismatch")
 }
 
 fn finished_at_is_set(connection: pog.Connection, id: Int) -> Bool {
@@ -564,6 +562,4 @@ fn run_finished_at_paths_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.ResolutionApplied(job.Queued)))
   finished_at_is_set(connection, job.id_value(uncertain_handle))
   |> should.equal(False)
-
-  mark_database_test_executed("finished-at-written-at-every-terminal-path")
 }

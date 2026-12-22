@@ -50,7 +50,7 @@ pub fn a_duplicate_finds_the_existing_job_test() {
           jobs,
           job.new(echo_job, 1) |> job.unique(policy) |> job.with_id(retry),
         )
-      env.mark("consumer-unique-admission-existing-conflict-retry-passed")
+      Nil
     }
   }
 }
@@ -86,7 +86,6 @@ pub fn a_duplicate_reschedules_across_queues_test() {
         )
       conflict.job_id |> should.equal(job.id(first))
       conflict.queue |> should.equal(first_queue)
-      env.mark("consumer-unique-reschedule-across-queues-passed")
     }
   }
 }
@@ -107,7 +106,6 @@ pub fn public_consumer_submit_with_id_retry_test() {
       |> should.equal(Error(grind.IdConflict))
       grind.await(jobs, first, within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded(3)))
-      env.mark("consumer-submit-with-id-retry-passed")
     }
   }
 }
@@ -135,7 +133,6 @@ pub fn a_job_commits_with_the_application_transaction_test() {
         })
       grind.await(jobs, handle, within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded(9)))
-      env.mark("consumer-submit-in-passed")
     }
   }
 }

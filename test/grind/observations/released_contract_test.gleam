@@ -13,7 +13,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/observers.{detach}
 import grind/telemetry
 import pog
@@ -94,7 +94,6 @@ fn run_released_observation_emission_test(database_url: String) -> Nil {
   metadata.attempt.attempt |> should.equal(1)
   metadata.restored_state |> should.equal(public_job.Queued)
   postgres.state(database, handle) |> should.equal(Ok(job.Queued))
-  mark_database_test_executed("released-observation-emission-passed")
 }
 
 pub fn postgres_released_observation_absent_when_not_unstarted_test() {
@@ -188,7 +187,6 @@ fn run_released_observation_absent_test(database_url: String) -> Nil {
   |> should.equal(Ok(True))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(sentinel_id)
-  mark_database_test_executed("released-observation-absent-passed")
 }
 
 pub fn postgres_contract_mismatch_observation_emission_test() {
@@ -278,7 +276,6 @@ fn run_contract_mismatch_observation_emission_test(
   metadata.kind |> should.equal(public_job.OutputCodec)
   metadata.expected_version |> should.equal("contract-mismatch-output-v2")
   metadata.actual_version |> should.equal("contract-mismatch-output-v1")
-  mark_database_test_executed("contract-mismatch-observation-emission-passed")
 }
 
 pub fn postgres_contract_mismatch_observation_absent_on_matching_codec_test() {
@@ -360,5 +357,4 @@ fn run_contract_mismatch_observation_absent_test(database_url: String) -> Nil {
   )
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(mismatched_handle))
-  mark_database_test_executed("contract-mismatch-observation-absent-passed")
 }

@@ -8,9 +8,7 @@ import gleam/list
 import gleeunit/should
 import grind/internal/migrations
 import grind/internal/postgres
-import grind/support/env.{
-  database_url, mark_database_test_executed, unique_test_run_id,
-}
+import grind/support/env.{database_url, unique_test_run_id}
 import grind/support/migration_fixtures.{schema_marker_max_version}
 import pog
 
@@ -28,7 +26,6 @@ pub fn postgres_migrate_builds_the_settle_due_index_test() {
       // Applying again changes nothing.
       postgres.migrate(database) |> should.equal(Ok(Nil))
       index_validity(connection) |> should.equal([True])
-      mark_database_test_executed("concurrent-index-built")
     }
   }
 }
@@ -61,7 +58,6 @@ pub fn postgres_migrate_rebuilds_an_invalid_concurrent_index_test() {
       postgres.migrate(database) |> should.equal(Ok(Nil))
       index_validity(connection) |> should.equal([True])
       schema_marker_max_version(connection) |> should.equal(15)
-      mark_database_test_executed("concurrent-index-rebuilt")
     }
   }
 }

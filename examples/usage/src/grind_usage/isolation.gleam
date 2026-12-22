@@ -98,5 +98,4 @@ pub fn run(url: String) -> Nil {
   two_schemas(url)
   shared_pool(url)
   io.println("isolation: two schemas isolated, one pool shared")
-  support.mark("usage-isolation-passed")
 }

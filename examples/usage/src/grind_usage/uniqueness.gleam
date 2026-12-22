@@ -30,7 +30,6 @@ pub fn run(url: String) -> Nil {
   existing(url)
   rescheduled(url)
   io.println("uniqueness: duplicates found and rescheduled")
-  support.mark("usage-uniqueness-passed")
 }
 
 /// The same input inside the period finds the job already there, even when a

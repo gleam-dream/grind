@@ -11,7 +11,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/queue_signals.{RetryPolicyInvoked, WorkerInvoked}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
@@ -105,7 +105,6 @@ fn run_business_failure_test(database_url: String) -> Nil {
   )
   postgres.state(database, handle)
   |> should.equal(Ok(job.BusinessFailed))
-  mark_database_test_executed("typed-business-failure-passed")
 }
 
 fn run_worker_discard_outcome_test(database_url: String) -> Nil {
@@ -165,7 +164,6 @@ fn run_worker_discard_outcome_test(database_url: String) -> Nil {
     receipt.rows
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.DiscardedWithReason("not needed")))
-  mark_database_test_executed("worker-discard-distinct-outcome-passed")
 }
 
 fn run_worker_cancel_outcome_test(database_url: String) -> Nil {
@@ -230,7 +228,6 @@ fn run_worker_cancel_outcome_test(database_url: String) -> Nil {
   ] = receipt.rows
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.CancelledWithReason("worker declined the job")))
-  mark_database_test_executed("worker-cancel-distinct-outcome-passed")
 }
 
 fn run_worker_uncertainty_test(database_url: String) -> Nil {
@@ -363,7 +360,6 @@ fn run_worker_uncertainty_test(database_url: String) -> Nil {
   receipt_cause |> should.equal(None)
   queue.process_one(consumer) |> should.equal(Ok(False))
   process.receive(effect_probe, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("worker-uncertainty-reconciliable-no-retry")
 }
 
 fn run_output_codec_mismatch_test(database_url: String) -> Nil {
@@ -412,7 +408,6 @@ fn run_output_codec_mismatch_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.ContractMismatch))
   process.receive(probe, within: 0)
   |> should.equal(Error(Nil))
-  mark_database_test_executed("codec-contract-rejected")
 }
 
 fn run_postgres_queue_success_test(database_url: String) -> Nil {
@@ -445,5 +440,4 @@ fn run_postgres_queue_success_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("42")))
-  mark_database_test_executed("committed-success-passed")
 }

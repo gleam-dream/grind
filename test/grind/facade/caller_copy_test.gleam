@@ -16,7 +16,7 @@ import grind
 import grind/admin
 import grind/facade/support.{pool_config, string_codec, unique}
 import grind/job
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/testing
 import grind/worker
 
@@ -134,5 +134,4 @@ fn run(url: String) -> Nil {
   let #(outcome, stop_bytes) = received_bytes(fn() { grind.stop(jobs) })
   let assert Ok(_) = outcome
   should.be_true(stop_bytes < call_budget_bytes)
-  mark_database_test_executed("facade-caller-copy-passed")
 }
