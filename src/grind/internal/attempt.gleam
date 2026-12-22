@@ -1433,12 +1433,6 @@ fn end_with(
               _ -> None
             },
             reason: ending_reason(execution, proposal),
-            snooze_limit: case cause, execution {
-              worker.EndedSnoozeLimitReached,
-                worker.ExecutedSnoozeLimitReached(limit:, ..)
-              -> Some(limit)
-              _, _ -> None
-            },
             description: option.unwrap(description, ""),
             correlation: events.correlation(claim.id, claim.correlation),
           ),

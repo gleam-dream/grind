@@ -41,7 +41,6 @@ pub fn postgres_a_discard_commits_with_the_write_test() {
     ended.Discarded,
     None,
     "nothing to import",
-    None,
     "nothing to import",
   ))
 }
@@ -53,7 +52,6 @@ pub fn postgres_the_last_attempt_commits_with_the_write_test() {
     ended.BudgetExhausted,
     Some("rejected by the provider"),
     "worker returned an application error",
-    None,
     "worker returned an application error",
   ))
 }
@@ -70,7 +68,6 @@ pub fn postgres_a_declined_retry_commits_with_the_write_test() {
     ended.RetryDeclined,
     Some("rejected by the provider"),
     "worker returned an application error",
-    None,
     "worker returned an application error",
   ))
 }
@@ -82,7 +79,6 @@ pub fn postgres_the_snooze_limit_commits_with_the_write_test() {
     ended.SnoozeLimitReached,
     None,
     "not ready",
-    Some(0),
     "snooze limit of 0 reached: not ready",
   ))
 }
@@ -94,7 +90,6 @@ pub fn postgres_a_cancelling_handler_commits_with_the_write_test() {
     ended.Cancelled,
     None,
     "withdrawn",
-    None,
     "withdrawn",
   ))
 }
@@ -115,7 +110,6 @@ pub fn postgres_a_pending_cancellation_commits_with_the_write_test() {
     ended.Cancelled,
     None,
     reason,
-    None,
     "cancelled by caller",
   ))
 }
@@ -127,7 +121,6 @@ pub fn postgres_an_output_the_codec_refuses_commits_with_the_write_test() {
     ended.ResultRefused,
     None,
     "not a value this worker stores",
-    None,
     "output codec rejected the handler's output: not a value this worker stores",
   ))
 }
@@ -142,7 +135,6 @@ pub fn postgres_a_cancellation_at_the_snooze_limit_keeps_the_reason_test() {
     ended.Cancelled,
     None,
     "not ready",
-    None,
     "cancelled by caller",
   ))
 }
@@ -730,7 +722,6 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
       cause: ended.SnoozeLimitReached,
       error: Some("rejected"),
       reason: "not ready",
-      snooze_limit: Some(4),
       description: "snooze limit of 4 reached: not ready",
     )
   ended.job_id(ending) |> should.equal(7)
@@ -739,7 +730,6 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
   ended.cause(ending) |> should.equal(ended.SnoozeLimitReached)
   ended.error(ending) |> should.equal(Some("rejected"))
   ended.reason(ending) |> should.equal("not ready")
-  ended.snooze_limit(ending) |> should.equal(Some(4))
   ended.description(ending)
   |> should.equal("snooze limit of 4 reached: not ready")
   ended.correlation(ending)
@@ -754,7 +744,6 @@ type Ending {
     cause: ended.Cause,
     error: Option(String),
     reason: String,
-    snooze_limit: Option(Int),
     description: String,
   )
 }
@@ -802,7 +791,6 @@ fn ends(
         cause: ended.cause(ending),
         error: ended.error(ending),
         reason: ended.reason(ending),
-        snooze_limit: ended.snooze_limit(ending),
         description: ended.description(ending),
       ),
     )

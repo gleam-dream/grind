@@ -81,7 +81,6 @@ pub fn run(url: String) -> Nil {
       cause: ended.BudgetExhausted,
       error: None,
       reason: "the provider refused the file",
-      snooze_limit: None,
       description: "the provider refused the file",
     )
   let assert Ok(Nil) = pog.transaction(db, set_aside(imports)(_, job))

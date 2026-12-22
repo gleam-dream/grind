@@ -27,7 +27,6 @@ pub type Request {
     error_version: Option(String),
     encoded_error: Option(String),
     reason: String,
-    snooze_limit: Option(Int),
     description: String,
     correlation: Correlation,
   )
@@ -89,7 +88,6 @@ fn write_erased(
       cause: request.cause,
       error: decode_error(error_codec, request),
       reason: request.reason,
-      snooze_limit: request.snooze_limit,
       description: request.description,
       correlation: request.correlation,
     )

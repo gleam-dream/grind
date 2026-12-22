@@ -100,13 +100,6 @@ pub fn reason(ended: Ended(input, error)) -> String {
   inner.reason
 }
 
-/// How many snoozes the worker allows a job. `Some` exactly when `cause` is
-/// `SnoozeLimitReached`; the handler then asked for one more.
-pub fn snooze_limit(ended: Ended(input, error)) -> Option(Int) {
-  let Ended(inner) = ended
-  inner.snooze_limit
-}
-
 /// The description the job stores. It equals `reason` for a discard and for
 /// the handler's own cancellation. At the snooze limit and for a refused
 /// result Grind puts its own words before the reason, and a pending

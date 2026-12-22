@@ -379,9 +379,8 @@ pub fn with_correlation(
 
 /// An ending for testing a function given to `worker.with_ending` directly:
 /// call the function with it and a transaction. Its correlation is the one
-/// Grind derives from the job id. Grind sets a `snooze_limit` exactly for
-/// `SnoozeLimitReached`, and an `error` only for a failure of a worker with
-/// an error codec.
+/// Grind derives from the job id. Grind sets an `error` only for a failure
+/// of a worker with an error codec.
 pub fn ended(
   job_id job_id: Int,
   input input: input,
@@ -389,7 +388,6 @@ pub fn ended(
   cause cause: ended.Cause,
   error error: Option(error),
   reason reason: String,
-  snooze_limit snooze_limit: Option(Int),
   description description: String,
 ) -> Ended(input, error) {
   ended.from_definition(definition.Ended(
@@ -406,7 +404,6 @@ pub fn ended(
     },
     error:,
     reason:,
-    snooze_limit:,
     description:,
     correlation: correlation.from_key("grind-job-" <> int.to_string(job_id)),
   ))

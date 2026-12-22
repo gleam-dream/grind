@@ -4,7 +4,7 @@
 
 ## Decision
 
-- A worker may declare an ending with `worker.with_ending`: a function of an open transaction and the ending job that writes the application's rows, or returns an error to refuse. The ending job is an opaque `grind/ended` value read through accessors, among them the handler's own reason and the snooze limit beside the description the job stores; `testing.ended` builds one for a test.
+- A worker may declare an ending with `worker.with_ending`: a function of an open transaction and the ending job that writes the application's rows, or returns an error to refuse. The ending job is an opaque `grind/ended` value read through accessors, among them the handler's own reason beside the description the job stores; `testing.ended` builds one for a test.
 - Grind calls it when an attempt's acknowledgement ends the job without success: `discarded`, `cancelled`, `business_failed` and `runtime_failed`. It does not call it for a success, a retry, a snooze or an uncertain result, for an input the worker cannot decode, or where no attempt acknowledges the ending: a cancellation of a job that is not running, a settlement and an operator's resolution.
 - The function runs in the acknowledgement transaction, between the job's fenced update and the insert of the receipt. The update's returned state decides whether it runs and what it is told, so a pending cancellation that replaced the handler's result is seen as `Cancelled`.
 - The function runs under the conditions of a settlement: a managed checkout of the main pool, `READ COMMITTED`, the application's `search_path`, and a process linked to the attempt and bounded by the storage deadline plus one second. The transaction pins its isolation with its first statement, because a pooler can drop the startup parameter that pins the session. Grind then checks that the transaction is still the one it opened and scopes it to its own schema again. A declared settlement makes the same checks.
@@ -19,7 +19,7 @@
 - The receipt comes last, so it exists only if the function's writes committed. A retry after a lost commit reply finds the receipt first and does not call the function again.
 - An acknowledgement refused with a data exception is replaced once by a runtime failure, because the exception normally names the handler's output. A data exception of the function's own SQL says nothing about the output, so every error after the function starts has its own variant and never reaches that rule.
 - The attempt process answers its supervisor and holds the result, so a function that hangs must not hold it. A linked process ends with the attempt: a shutdown or a queue crash leaves both writes or neither.
-- The stored description mixes in Grind's words at the snooze limit and for a refused result, and a pending cancellation replaces it. An application that records why a job ended needs the handler's text, so it is passed separately, and the snooze limit with it.
+- The stored description mixes in Grind's words at the snooze limit and for a refused result, and a pending cancellation replaces it. An application that records why a job ended needs the handler's text, so it is passed separately.
 
 ## Trade-offs
 
@@ -35,7 +35,7 @@
 - **A borrowed transaction the handler acknowledges in.** Rejected: a handler could then commit its ending and still return, time out or crash, and each of those would need a rule for which one counts.
 - **An event after the commit.** Rejected: an event can be lost, which is the double write again.
 - **The stored state beside an optional cause.** Rejected: the cause exists for one state only, a rule every caller would have to remember. One closed cause names each way a job can end, as `grind/abandoned` does.
-- **A cause whose variants carry the reason and the limit.** Rejected: a variant that gains a field, or a new variant, breaks every caller that matches on it. Accessors on the opaque type can be added freely.
+- **A cause whose variants carry the reason.** Rejected: a variant that gains a field, or a new variant, breaks every caller that matches on it. Accessors on the opaque type can be added freely.
 
 ## Evidence
 

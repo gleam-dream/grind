@@ -246,7 +246,6 @@ pub type Ended(input, error) {
     cause: EndedCause,
     error: Option(error),
     reason: String,
-    snooze_limit: Option(Int),
     description: String,
     correlation: Correlation,
   )
