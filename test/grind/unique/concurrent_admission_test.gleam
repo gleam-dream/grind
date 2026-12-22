@@ -10,7 +10,7 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_overlap_shape, unique_domain_lock_query_like, unique_insert_query_like,
@@ -173,8 +173,6 @@ fn run_unique_concurrent_overlap_test(database_url: String) -> Nil {
     submission.conflict_job_id(conflict) |> should.equal(inserted_id)
   })
   count_jobs_in_queue(barrier_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed("unique-concurrent-forced-overlap-passed")
 }
 
 /// The uniqueness domain lock key deliberately excludes queue
@@ -321,8 +319,6 @@ fn run_unique_concurrent_mixed_scope_test(database_url: String) -> Nil {
   submission.conflict_queue(conflict_b) |> should.equal(queue_a)
   count_jobs_in_queue(barrier_connection, queue_a) |> should.equal(1)
   count_jobs_in_queue(barrier_connection, queue_b) |> should.equal(0)
-
-  mark_database_test_executed("unique-concurrent-mixed-scope-passed")
 }
 
 /// Receipt-ordering evidence: submitter A commits its
@@ -452,8 +448,4 @@ fn run_unique_receipt_ordering_test(database_url: String) -> Nil {
   let assert Ok(submission.Inserted(handle_b)) = outcome_b
   job.id_value(handle_b) |> should.equal(job.id_value(handle_a))
   count_jobs_in_queue(barrier_connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed(
-    "unique-receipt-ordering-b-returns-a-decision-passed",
-  )
 }

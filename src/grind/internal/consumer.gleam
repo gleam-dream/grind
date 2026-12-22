@@ -3,8 +3,8 @@
 ////
 //// Build a `QueuePolicy` from `default_policy()` with the `with_` setters and
 //// check it with `validate_policy`, or use `default_policy_validated()`. Then
-//// `start` a `Consumer` for a `grind/postgres` `Database` and a
-//// `grind/registry` `Registry`. With automatic polling, the consumer claims due
+//// `start` a `Consumer` for a `grind/internal/postgres` `Database` and a
+//// `grind/internal/registry` `Registry`. With automatic polling, the consumer claims due
 //// jobs into every free slot up to `maximum_concurrency`. With manual polling,
 //// the caller drives it with `process_one`. Each
 //// attempt holds a database-time lease that a separate pool renews. `stop`
@@ -947,8 +947,7 @@ fn handle_message(
       // is taken. Filling itself is unconditional (Oban-like): try to claim
       // into every free slot right away, backing off to the next `Poll`
       // timer only once a claim actually finds nothing (see
-      // `fill_automatic_slots`/`continue_if_idle`) — there is no separate
-      // per-poll claim budget to reset here any more.
+      // `fill_automatic_slots`/`continue_if_idle`).
       let state = ConsumerState(..state, poll_scheduled: False)
       case state.shutting_down {
         True -> actor.continue(state)

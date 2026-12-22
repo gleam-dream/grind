@@ -11,8 +11,8 @@ import grind/internal/postgres
 import grind/internal/store
 import grind/internal/worker
 import grind/support/env.{
-  database_url, mark_database_test_executed, owner_a_url, postgres_log_path,
-  queue_database_url, unique_test_run_id,
+  database_url, owner_a_url, postgres_log_path, queue_database_url,
+  unique_test_run_id,
 }
 import grind/support/schema_roles.{
   create_isolated_schema_role, drop_isolated_schema_role, role_scoped_url,
@@ -57,7 +57,6 @@ fn run_installations_differ_across_databases_test(
 
   postgres.installation(database_a)
   |> should.not_equal(postgres.installation(database_b))
-  mark_database_test_executed("installations-differ-across-databases")
 }
 
 /// Red-first proof of the coordinator review's handle-binding fix (item 2):
@@ -160,8 +159,6 @@ fn run_handle_cross_installation_test(base_url: String) -> Nil {
   // The matching same-schema call is unaffected — proving the rejection
   // above is genuinely about installation identity, not a broken handle.
   postgres.state(database_a, handle_a) |> should.equal(Ok(job.Queued))
-
-  mark_database_test_executed("handle-cross-installation-rejected")
 }
 
 /// Red-first proof of the coordinator review's `read_cluster_identifier`
@@ -258,8 +255,6 @@ fn run_non_superuser_cluster_identifier_test(
     25,
   )
   |> should.equal(True)
-
-  mark_database_test_executed("start-non-superuser-no-permission-error-logged")
 }
 
 /// Polls (bounded, ~500ms total) the disposable cluster's own server log,
@@ -320,7 +315,6 @@ fn run_call_safely_closed_pool_test(database_url: String) -> Nil {
     )
   postgres.arguments(database, handle)
   |> should.equal(Error(postgres.JobReadQueryFailed(pog.ConnectionUnavailable)))
-  mark_database_test_executed("call-safely-wrapper-closed-pool-passed")
 }
 
 pub fn postgres_close_stale_handle_does_not_erase_live_pool_deadline_test() {
@@ -377,7 +371,6 @@ fn run_close_stale_handle_preserves_deadline_test(database_url: String) -> Nil {
     Ok(_) ->
       panic as "expected the connection to be force-closed around the configured 3200ms statement deadline, not the FFI's own 5000ms fallback"
   }
-  mark_database_test_executed("close-stale-handle-preserves-deadline-passed")
 }
 
 /// Pure, in-memory coverage of `job.same_installation` — no `Database` and

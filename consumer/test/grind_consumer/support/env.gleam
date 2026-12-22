@@ -10,9 +10,6 @@ pub fn database_url() -> Result(String, Nil)
 @external(erlang, "consumer_test_env", "storage_failure_url")
 pub fn storage_failure_url() -> Result(String, Nil)
 
-@external(erlang, "consumer_test_env", "mark")
-pub fn mark(name: String) -> Nil
-
 @external(erlang, "consumer_effect", "reset")
 pub fn reset_effects() -> Nil
 

@@ -6,11 +6,11 @@ import gleeunit/should
 import grind/internal/migrations
 import grind/internal/postgres
 import grind/support/env.{
-  mark_database_test_executed, migration_collision_resolutions_url,
-  migration_collision_submissions_url, schema_atomic_url, schema_bad_url,
-  schema_fresh_url, schema_future_foreign_url, schema_markers_url,
-  schema_missing_acknowledgements_url, schema_missing_attempt_sequence_url,
-  schema_missing_fk_url, schema_missing_jobs_url, schema_missing_migrations_url,
+  migration_collision_resolutions_url, migration_collision_submissions_url,
+  schema_atomic_url, schema_bad_url, schema_fresh_url, schema_future_foreign_url,
+  schema_markers_url, schema_missing_acknowledgements_url,
+  schema_missing_attempt_sequence_url, schema_missing_fk_url,
+  schema_missing_jobs_url, schema_missing_migrations_url,
   schema_missing_resolutions_url, schema_missing_unique_submissions_url,
   schema_mixed_case_url, schema_partial_url, schema_shape_url,
 }
@@ -142,7 +142,6 @@ fn run_schema_v10_install_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   after.rows |> should.equal([sequence_before])
-  mark_database_test_executed("schema-v11-fresh-install-idempotent-passed")
 }
 
 pub fn postgres_migration_rejects_legacy_and_future_markers_test() {
@@ -258,7 +257,6 @@ fn run_schema_marker_rejection_test(database_url: String) -> Nil {
     pog.query("INSERT INTO grind_schema_migrations (version) VALUES (8)")
     |> pog.execute(on: connection)
   postgres.migrate(database) |> should.equal(Error(postgres.IncompatibleSchema))
-  mark_database_test_executed("legacy-future-schema-markers-rejected")
 }
 
 pub fn postgres_migration_refuses_missing_owned_artifacts_test() {
@@ -306,7 +304,6 @@ pub fn postgres_migration_refuses_missing_owned_artifacts_test() {
         "grind_unique_submissions",
         False,
       )
-      mark_database_test_executed("missing-schema-artifacts-not-repaired")
     }
     _, _, _, _, _, _ -> Nil
   }
@@ -384,7 +381,6 @@ fn run_missing_foreign_key_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   dropped.rows |> should.equal([True])
-  mark_database_test_executed("missing-foreign-key-not-repaired")
 }
 
 pub fn postgres_migration_fresh_install_is_atomic_test() {
@@ -427,7 +423,6 @@ fn run_schema_atomic_install_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   rolled_back.rows |> should.equal([0])
-  mark_database_test_executed("failed-fresh-install-rolled-back")
 }
 
 /// A marker claiming a schema version newer than this build's own
@@ -465,7 +460,6 @@ fn run_future_version_with_foreign_objects_test(database_url: String) -> Nil {
     |> pog.execute(on: connection)
   postgres.migrate(database)
   |> should.equal(Error(postgres.UnsupportedSchemaVersion(16)))
-  mark_database_test_executed("future-version-precedes-shape-check-passed")
 }
 
 /// A bare `current_schema() || '.grind_schema_migrations'` fed to
@@ -503,7 +497,6 @@ fn run_mixed_case_schema_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   installed_in_mixed_case_schema.rows |> should.equal([True])
-  mark_database_test_executed("migrate-mixed-case-schema-no-op-passed")
 }
 
 /// The real, released `v11` step, looked up from `migrations.migrations()`
@@ -667,7 +660,6 @@ fn run_partial_failure_migration_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   resumed_markers.rows |> should.equal([[11, 12, 13, 14, 15, 16, 17]])
-  mark_database_test_executed("migrate-partial-failure-resumes-passed")
 }
 
 /// A version's own marker being present is never trusted alone: dropping a
@@ -697,7 +689,6 @@ fn run_missing_relation_shape_test(database_url: String) -> Nil {
     |> pog.execute(on: connection)
   postgres.migrate_with(database, steps)
   |> should.equal(Error(postgres.IncompatibleSchema))
-  mark_database_test_executed("migrate-missing-relation-shape-detected")
 }
 
 /// Automated (not merely manual/psql) proof of `v12_statements`'s own
@@ -753,7 +744,6 @@ fn run_migration_submission_collision_test(database_url: String) -> Nil {
       }
   }
   schema_marker_max_version(connection) |> should.equal(11)
-  mark_database_test_executed("migration-submission-collision-detected")
 }
 
 /// The `grind_job_resolutions` sibling of
@@ -813,7 +803,6 @@ fn run_migration_resolution_collision_test(database_url: String) -> Nil {
       }
   }
   schema_marker_max_version(connection) |> should.equal(11)
-  mark_database_test_executed("migration-resolution-collision-detected")
 }
 
 fn should_contain(haystack: String, needle: String) -> Nil {
@@ -900,7 +889,6 @@ fn run_incompatible_schema_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   unrepaired.rows |> should.equal([#(True, True, True, True)])
-  mark_database_test_executed("incompatible-schema-rejected")
 }
 
 /// Pure, in-memory coverage of `postgres.validate`'s schema-name rejection

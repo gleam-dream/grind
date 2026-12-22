@@ -17,7 +17,7 @@ import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
 }
 import grind/support/diagnostics
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{wait_for_succeeded}
 import grind/support/observers.{detach}
 import grind/telemetry
@@ -129,7 +129,6 @@ fn locked_renewal(url: String) -> Nil {
   process.receive(completed, 5000) |> should.equal(Ok(Ok(True)))
   postgres.outcome(database, handle) |> should.equal(Ok(job.SucceededWith(9)))
   process.receive(invoked, 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("diagnostic-renewal-skipped-lock")
 }
 
 pub fn postgres_diagnostic_claim_failures_identify_storage_stage_test() {
@@ -288,7 +287,6 @@ fn claim_failures(url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   process.receive(invoked, 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("diagnostic-claim-stage-failures")
 }
 
 pub fn postgres_diagnostic_completion_budget_reports_once_before_quarantine_test() {
@@ -434,7 +432,6 @@ fn completion_budget(url: String) -> Nil {
   // Shutdown is now a causal end to this consumer's work, not a fixed wait
   // used to infer that the quarantined handler was never automatically replayed.
   process.receive(invoked, 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("diagnostic-completion-budget-once")
 }
 
 fn execute(connection: pog.Connection, sql: String) -> Nil {

@@ -634,7 +634,7 @@ fn set_local(
 /// failed lookup (the store is unavailable right now, mid-check) reports
 /// `CommitUnknown` again, the same as finding no receipt yet — mirroring
 /// `reconcile_unknown_ack`'s `Ok(None) | Error(_) -> QueueAckUnknown`
-/// pattern in `grind/postgres`. This is load-bearing, not decorative: the
+/// pattern in `grind/internal/attempt/acknowledgement`. This is load-bearing, not decorative: the
 /// lookup's own transient connectivity failure must never be surfaced as if
 /// it answered "did the original admission commit or not" — it did not
 /// answer that, and a caller must retry (either `reconcile_unique` again,

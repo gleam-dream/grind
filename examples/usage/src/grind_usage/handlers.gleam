@@ -96,5 +96,4 @@ pub fn run(url: String) -> Nil {
     grind.await(jobs, cancelled, within:)
 
   io.println("handlers: snoozed, discarded and cancelled")
-  support.mark("usage-handlers-passed")
 }

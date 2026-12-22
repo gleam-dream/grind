@@ -11,9 +11,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{type LeaseCommand, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, monotonic_ms, queue_database_url,
-}
+import grind/support/env.{monotonic_ms, queue_database_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/queue_signals.{
   CapacityWorkerStarted, ConsumerOwnerFailed, ConsumerOwnerStarted,
@@ -184,7 +182,7 @@ fn run_consumer_stop_timeout_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Executing))
   let _ = process.demonitor_process(root_monitor)
   let _ = process.demonitor_process(worker_monitor)
-  mark_database_test_executed("consumer-stop-timeout-owner-survived")
+  Nil
 }
 
 fn run_consumer_stop_drain_test(database_url: String) -> Nil {
@@ -256,7 +254,6 @@ fn run_consumer_stop_drain_test(database_url: String) -> Nil {
   |> should.equal(Ok(Error(queue.QueueShuttingDown)))
   process.receive(process_reply, within: 5000) |> should.equal(Ok(Ok(True)))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("consumer-stop-drained-active-worker")
 }
 
 fn run_consumer_forced_stop_test(database_url: String) -> Nil {
@@ -318,7 +315,6 @@ fn run_consumer_forced_stop_test(database_url: String) -> Nil {
   process.receive(process_reply, within: 1000)
   |> should.equal(Ok(Error(queue.QueueActorExited)))
   process.receive(invocations, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("consumer-stop-forced-active-work-retained")
 }
 
 /// Polls (bounded, never a fixed sleep used as the assertion) for backends
@@ -486,7 +482,6 @@ fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
   queue.process_one(new_consumer) |> should.equal(Ok(False))
   postgres.state(reopened, handle) |> should.equal(Ok(job.Uncertain))
   process.receive(invocations, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("forced-stop-pool-cleanup-recovered")
 }
 
 fn run_automatic_drain_test(database_url: String) -> Nil {
@@ -575,7 +570,6 @@ fn run_automatic_drain_test(database_url: String) -> Nil {
   postgres.state(database, first_handle) |> should.equal(Ok(job.Succeeded))
   postgres.state(database, second_handle) |> should.equal(Ok(job.Queued))
   process.receive(started, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("automatic-drain-paused-poll-and-renewed")
 }
 
 fn resume_suspended_test_process(pid: process.Pid) -> Nil {
@@ -654,7 +648,7 @@ fn run_foreign_stop_test(database_url: String) -> Nil {
   process.selector_receive(selector, within: 5000)
   |> should.equal(Ok(Nil))
   let _ = process.demonitor_process(owner_monitor)
-  mark_database_test_executed("foreign-consumer-stop-owner-preserved")
+  Nil
 }
 
 fn run_stop_without_drain_test(database_url: String) -> Nil {
@@ -699,7 +693,6 @@ fn run_stop_without_drain_test(database_url: String) -> Nil {
   // send with nobody registered panics) and must not be reported as an
   // ordinary clean drain, since nothing was actually drained.
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedWithoutDrain))
-  mark_database_test_executed("stop-after-coordinator-gone-without-drain")
 }
 
 fn run_stale_shutdown_grace_timer_test(database_url: String) -> Nil {
@@ -810,7 +803,4 @@ fn run_stale_shutdown_grace_timer_test(database_url: String) -> Nil {
   // instead of waiting out another full grace period for the still-blocked
   // second worker.
   process.kill(second_coordinator)
-  mark_database_test_executed(
-    "stale-shutdown-grace-timer-scoped-to-incarnation",
-  )
 }

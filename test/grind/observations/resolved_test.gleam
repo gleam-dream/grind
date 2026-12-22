@@ -12,9 +12,7 @@ import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  database_url, mark_database_test_executed, queue_database_url,
-}
+import grind/support/env.{database_url, queue_database_url}
 import grind/support/job_state.{retry_transient_query}
 import grind/support/observers.{detach}
 import grind/support/syncrep.{terminate_backend}
@@ -122,7 +120,6 @@ fn run_resolved_observation_replied_reconciled_test(
   let assert Ok(#(_, second_metadata)) = process.receive(signal, within: 5000)
   second_metadata.ref.job_id |> should.equal(job.id_value(handle))
   second_metadata.confirmation |> should.equal(telemetry.Reconciled)
-  mark_database_test_executed("resolved-observation-replied-reconciled-passed")
 }
 
 pub fn postgres_resolved_observation_absent_on_reconciliation_not_required_test() {
@@ -213,7 +210,6 @@ fn run_resolved_observation_absent_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.ResolutionApplied(job.Queued)))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(uncertain_handle))
-  mark_database_test_executed("resolved-observation-absent-passed")
 }
 
 pub fn postgres_resolved_observation_absent_on_commit_unknown_test() {
@@ -392,7 +388,4 @@ fn run_resolved_observation_commit_unknown_test(database_url: String) -> Nil {
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
   sentinel_metadata.confirmation |> should.equal(telemetry.Replied)
-  mark_database_test_executed(
-    "resolved-observation-absent-on-commit-unknown-passed",
-  )
 }

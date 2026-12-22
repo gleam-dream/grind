@@ -5,8 +5,8 @@
 //// check them with `validate`, and `start` a `Database`. Run `migrate` before
 //// first use of a schema. Submit jobs with `submit`, `submit_at`,
 //// `submit_with_id` or `submit_unique`, and read them with `state` and
-//// `outcome`. Pass the `Database` to `grind/queue` to run jobs and to
-//// `grind/pruner` to delete finished ones. The database URL and the pool
+//// `outcome`. Pass the `Database` to `grind/internal/consumer` to run jobs and to
+//// `grind/internal/pruner` to delete finished ones. The database URL and the pool
 //// configuration are held behind closures, so `string.inspect` of
 //// `Settings`, `ValidatedSettings` or `Database` prints no password.
 
@@ -363,9 +363,8 @@ const migration_lock_timeout_margin_ms = 1000
 /// handling (`40001 serialization_failure`) in place of the idempotent
 /// result that retry is supposed to get (the acknowledgement path) — and
 /// neither depends on a caller never configuring their role or database
-/// with a non-default isolation level. See `docs/adr/0003-separate-command-receipts-from-uniqueness.md`,
-/// and `docs/adr/0011-retain-rewritten-history-as-source-provenance.md`
-/// for the rationale and historical mutation evidence.
+/// with a non-default isolation level. See `docs/adr/0003-separate-command-receipts-from-uniqueness.md`
+/// for the rationale.
 /// `grind/internal/unique_admission`'s own `pin_read_committed` (`SET
 /// TRANSACTION ISOLATION LEVEL READ COMMITTED` as that transaction's own
 /// first statement) is kept as defense in depth on top of this — a
@@ -520,7 +519,7 @@ pub fn unique_lock_wait_ms(database: Database) -> Int {
   database.unique_lock_wait_ms
 }
 
-/// This `Database`'s own installation token — see `grind/job`'s
+/// This `Database`'s own installation token — see `grind/internal/job`'s
 /// `Installation` type doc comment. Exposed only so the test suite can hold
 /// the exact same uniqueness advisory lock a real `submit_unique` call
 /// would (`unique_domain_lock_query` in `test/grind/support/lock_wait.gleam`,
@@ -544,7 +543,7 @@ pub type StartError {
   PoolStartFailed(actor.StartError)
   /// The pool started, but the one-time query reading this database's own
   /// OID (`current_database()`, used to build this `Database`'s in-memory
-  /// `Installation` token — see `grind/job`'s doc comment for that type)
+  /// `Installation` token — see `grind/internal/job`'s doc comment for that type)
   /// failed or its reply was lost. The pool, forwarder, and deadline owner
   /// are stopped before this error returns. Retry the same validated
   /// settings once the store is reachable; there is no handle to close.
@@ -574,7 +573,7 @@ pub type StartError {
 /// this `Database` performs is simply whatever `grind_jobs` and its sibling
 /// tables in that one schema hold. Also starts this `Database`'s own
 /// `sinal/forwarder.Forwarder`
-/// — see `grind/observation` and `grind/diagnostic` for its events — nested under its
+/// — see `grind/telemetry` for its events — nested under its
 /// own dedicated supervisor, added to the root as a `Temporary` child.
 /// `validate` already allocated the forwarder's name and shared counters,
 /// which are reused across starts so retained handles address the same
@@ -596,12 +595,11 @@ pub type StartError {
 /// restarts it and never counts that termination against its own restart
 /// budget, so the pool is never affected. In that degraded state, further
 /// observations are simply unavailable: `forwarder.emit` reports
-/// `ForwarderUnavailable`, which `grind/postgres` already ignores (an
+/// `ForwarderUnavailable`, which this module ignores (an
 /// observation is a diagnostic side channel, never a policy decision) —
 /// jobs keep being admitted, claimed, and acknowledged normally. See
 /// `postgres_forwarder_crash_loop_does_not_stop_the_pool_test`
-/// (`test/grind/observations/delivery_test.gleam`) and
-/// `docs/adr/0011-retain-rewritten-history-as-source-provenance.md`.
+/// (`test/grind/observations/delivery_test.gleam`).
 pub fn start(settings: ValidatedSettings) -> Result(Database, StartError) {
   let supervisor =
     static_supervisor.new(static_supervisor.OneForOne)
@@ -723,7 +721,7 @@ fn read_database_oid_within(
 fn monotonic_ms() -> Int
 
 /// This physical database's own OID (`pg_database.oid`), used only to build
-/// this `Database`'s in-memory `Installation` token — see `grind/job`'s doc
+/// this `Database`'s in-memory `Installation` token — see `grind/internal/job`'s doc
 /// comment for what it is for. Cheap (a single scalar read against a tiny,
 /// always-cached system catalog) and run exactly once, right after the pool
 /// starts.
@@ -775,9 +773,7 @@ fn read_database_oid(
 /// `CASE` branch is actually reached at runtime — a role denied `EXECUTE`
 /// still gets the real `ERROR:  permission denied for function
 /// pg_control_system`, and PostgreSQL still logs it server-side, even
-/// though the branch calling it would never have been taken (confirmed
-/// empirically against a role with the privilege explicitly revoked; see
-/// `docs/adr/0011-retain-rewritten-history-as-source-provenance.md`). Never sending the restricted call's own
+/// though the branch calling it would never have been taken. Never sending the restricted call's own
 /// query text at all, once the separate privilege check reports `False`,
 /// is what actually avoids both the client-visible error (already
 /// swallowed into `None` either way) and the server-side log line — the
@@ -1498,7 +1494,7 @@ pub type JobReadError {
   /// physical database, or the same database under a different configured
   /// schema — see `with_schema`) than the one it was just used against.
   /// Checked before any storage call is made, purely from the two in-memory
-  /// installation tokens — see `grind/job`'s `Installation` type doc comment
+  /// installation tokens — see `grind/internal/job`'s `Installation` type doc comment
   /// for what this client-side check does and, more importantly, does not
   /// guarantee (the real isolation boundary is the PostgreSQL schema itself,
   /// see `docs/design/design.typ`, "Installation isolation"). Reachable from every `JobReadError`-
@@ -2013,18 +2009,6 @@ pub type PruneError {
 ///
 /// One call is one bounded batch, never an unbounded sweep: `report.jobs`
 /// can be fewer than `limit` (nothing else was old enough) but never more.
-/// A caller wanting to drain everything currently prunable loops while
-/// `report.jobs == limit`:
-///
-/// ```gleam
-/// fn prune_until_caught_up(database, older_than_ms, limit) {
-///   case postgres.prune_finished(database, older_than_ms:, limit:) {
-///     Ok(postgres.PruneReport(jobs:)) if jobs == limit ->
-///       prune_until_caught_up(database, older_than_ms, limit)
-///     result -> result
-///   }
-/// }
-/// ```
 ///
 /// Candidates are selected oldest-`finished_at`-first
 /// (`grind_jobs_finished_idx`) under `FOR UPDATE SKIP LOCKED`, so a
@@ -2039,19 +2023,12 @@ pub type PruneError {
 /// has committed, carrying the same count as the returned `PruneReport` —
 /// never one observation per deleted job. This function itself never emits
 /// on its own `Error` path — a direct caller already gets `PruneError`
-/// synchronously; `grind/pruner`, which has no caller to return it to,
+/// synchronously; the supervised pruner, which has no caller to return it to,
 /// emits `[grind, prune, failed]` instead when the call it drives fails.
 ///
-/// **Once a job is pruned, everything about it is gone, not merely
-/// hidden**: `state`/`outcome`/`bind_handle`/`arguments` all report not
-/// found, `reconcile_acknowledgement` reports `ReceiptNotFound`, a
-/// `submit_with_id` replay of the same `SubmissionId` inserts a genuinely
-/// new row (the idempotency window is exactly the retention window), a
-/// pending `reconcile_unique` call for a since-pruned submission id can
-/// never resolve, and an automatic acknowledgement retry that reaches the
-/// server after its job was pruned reports `QueueAckStale(AckRecordMissing)`
-/// — the same shape an ordinary lost/reassigned row already produces, not a
-/// new failure mode. See `docs/design/design.typ`, "Reads, administration and retention", for the full list.
+/// Nothing about a pruned job can be read or reconciled afterwards. See
+/// `docs/design/design.typ`, "Reads, administration and retention", for the
+/// consequences.
 pub fn prune_finished(
   database: Database,
   older_than_ms older_than_ms: Int,
@@ -2063,7 +2040,7 @@ pub fn prune_finished(
 }
 
 /// The `older_than_ms` half of `prune_finished`'s own validation, factored
-/// out so `grind/pruner.validate_policy` can enforce the identical bounds
+/// out so `pruner.validate_policy` can enforce the identical bounds
 /// on its own `max_age_ms` field without a second, independently
 /// maintained copy of them.
 pub fn validate_retention_ms(older_than_ms: Int) -> Result(Nil, PruneError) {
@@ -2079,7 +2056,7 @@ pub fn validate_retention_ms(older_than_ms: Int) -> Result(Nil, PruneError) {
 
 /// The `limit` half of `prune_finished`'s own validation — see
 /// `validate_retention_ms`'s own doc comment for why this is `@internal`
-/// and shared with `grind/pruner`.
+/// and shared with `grind/internal/pruner`.
 pub fn validate_prune_limit(limit: Int) -> Result(Nil, PruneError) {
   case limit <= 0 {
     True -> Error(NonPositivePruneLimit)
@@ -2211,15 +2188,6 @@ pub fn reconcile_acknowledgement(
   |> result.map_error(job_read_error)
 }
 
-// -- Uniqueness admission ----------------------------------------------------
-//
-// The admission transaction itself lives in `grind/internal/unique_admission`
-// (which has no dependency on this module, so `grind/postgres` depends on it
-// instead). That module returns `grind/unique`'s public
-// `Admission`/`Conflict`/`SubmitError`/`PendingSubmission` types
-// directly, so `submit_unique`/`reconcile_unique` below are thin entry
-// points, not a second translating layer. See `docs/adr/0003-separate-command-receipts-from-uniqueness.md`
-// for the admission decision and rationale.
 /// Admits one job under a uniqueness policy. Rejects an empty queue or an
 /// invalid input/key before storage. Lock contention, conflicting submission
 /// keys and unknown commits are typed failures. Retain an unknown command
@@ -2316,8 +2284,6 @@ pub fn reconcile_unique(
     True -> unique_admission.reconcile(connection, pending)
   }
 }
-
-// -- Operator listing ---------------------------------------------------------
 
 /// The largest `list_jobs` page.
 pub const list_limit_maximum = 10_000

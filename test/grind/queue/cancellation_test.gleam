@@ -12,7 +12,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/queue_signals.{WorkerInvoked}
 import grind/support/worker_failure.{AccountMissing}
 import pog
@@ -132,7 +132,7 @@ fn run_cancel_before_execution_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: postgres.connection(database))
   let assert [#(0, 0, True, True)] = accounting.rows
-  mark_database_test_executed("cancel-before-run-committed")
+  Nil
 }
 
 fn run_cancel_after_completion_test(database_url: String) -> Nil {
@@ -179,7 +179,6 @@ fn run_cancel_after_completion_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("done-12")))
-  mark_database_test_executed("cancel-after-completion-preserved")
 }
 
 fn run_cancel_running_ack_test(database_url: String) -> Nil {
@@ -301,7 +300,6 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
       committed_at_unix_ms: committed_at,
     )),
   )
-  mark_database_test_executed("cancel-running-success-wins")
 }
 
 fn run_cancel_running_uncertain_test(database_url: String) -> Nil {
@@ -444,8 +442,6 @@ fn run_cancel_running_uncertain_test(database_url: String) -> Nil {
     )
   worker_cancel_state |> should.equal(job.Cancelled)
   worker_cancel_cause |> should.equal(None)
-  mark_database_test_executed("cancel-running-worker-cancel-compact-receipt")
-  mark_database_test_executed("cancel-running-uncertain-compact-receipt")
 }
 
 fn run_cancelled_expired_attempt_test(database_url: String) -> Nil {
@@ -611,7 +607,6 @@ fn run_cancelled_expired_attempt_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.ResolutionApplied(job.Succeeded)))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("confirmed-without-replay")))
-  mark_database_test_executed("cancel-pending-expiry-quarantined")
 }
 
 /// The handler ran and returned an output its codec refused: the job
@@ -658,7 +653,6 @@ fn run_cancel_running_runtime_failure_test(database_url: String) -> Nil {
   cancel_while_running(database, consumer, handle, started)
   postgres.state(database, handle) |> should.equal(Ok(job.RuntimeFailed))
   cancellation_pending(database, handle) |> should.equal(False)
-  mark_database_test_executed("cancel-running-runtime-failure-kept")
 }
 
 /// A retryable failure under a pending cancellation ends `cancelled`: the
@@ -707,7 +701,6 @@ fn run_cancel_running_retryable_test(database_url: String) -> Nil {
   cancellation_pending(database, handle) |> should.equal(False)
   queue.process_one(consumer) |> should.equal(Ok(False))
   process.receive(started, within: 0) |> should.equal(Error(Nil))
-  mark_database_test_executed("cancel-running-retryable-ends-cancelled")
 }
 
 /// Runs one claimed attempt whose handler waits on `started`, requests

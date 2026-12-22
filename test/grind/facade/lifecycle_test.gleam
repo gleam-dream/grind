@@ -10,7 +10,7 @@ import grind
 import grind/facade/support.{int_codec, pool_config, unique}
 import grind/job
 import grind/queue
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/worker
 import pog
 
@@ -60,7 +60,6 @@ pub fn facade_supervised_handle_survives_a_restart_test() {
 
       // A supervised runtime is stopped by its supervisor.
       grind.stop(jobs) |> should.equal(Error(grind.OwnedBySupervisor))
-      mark_database_test_executed("facade-supervised-restart-passed")
     }
   }
 }
@@ -100,7 +99,6 @@ pub fn facade_supervisor_restarts_a_killed_runtime_test() {
         grind.submit(jobs, job.new(echo_worker, 2))
       grind.await(jobs, second, within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded(2)))
-      mark_database_test_executed("facade-supervisor-root-restart-passed")
     }
   }
 }
@@ -193,7 +191,7 @@ pub fn facade_stop_from_another_process_drains_test() {
         )
       grind.state(jobs, handle) |> should.equal(Ok(job.Succeeded))
       let assert Ok(grind.StoppedCleanly) = grind.stop(jobs)
-      mark_database_test_executed("facade-stop-any-process-passed")
+      Nil
     }
   }
 }
@@ -240,7 +238,7 @@ pub fn facade_supervisor_shutdown_drains_running_jobs_test() {
       let assert Ok(rebound) = grind.bind(check, slow, job.id(handle))
       grind.outcome(check, rebound) |> should.equal(Ok(grind.Succeeded(3)))
       let assert Ok(_) = grind.stop(check)
-      mark_database_test_executed("facade-supervisor-shutdown-drains-passed")
+      Nil
     }
   }
 }
@@ -315,7 +313,7 @@ pub fn facade_second_start_under_one_name_fails_without_secrets_test() {
       description
       |> should.equal("a runtime is already running under this name")
       let assert Ok(_) = grind.stop(jobs)
-      mark_database_test_executed("facade-second-start-fails-passed")
+      Nil
     }
   }
 }

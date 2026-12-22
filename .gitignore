@@ -7,3 +7,5 @@ oracle/deps/
 .render/
 **/.render/
 .ci-results/
+results/
+__pycache__/

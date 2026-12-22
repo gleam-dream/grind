@@ -10,9 +10,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/support/job_state.{wait_for_job_state}
 import pog
 
@@ -115,7 +113,6 @@ fn run_batch_parking_test(database_url: String) -> Nil {
 
   wait_for_job_state(database, runnable, job.Succeeded, 600)
   |> should.equal(True)
-  mark_database_test_executed("batch-claim-starts-runnable-before-parking")
 }
 
 /// Parking does not depend on the claim's lease: a mismatched row whose
@@ -202,5 +199,4 @@ fn run_lapsed_park_test(database_url: String) -> Nil {
     ),
   )
   postgres.state(database, handle) |> should.equal(Ok(job.ContractMismatch))
-  mark_database_test_executed("mismatch-with-lapsed-lease-parked")
 }

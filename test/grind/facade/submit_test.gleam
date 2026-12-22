@@ -11,7 +11,7 @@ import grind/admin
 import grind/facade/support.{int_codec, string_codec, unique, with_runtime}
 import grind/job
 import grind/queue
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/unique
 import grind/worker
 import pog
@@ -39,7 +39,6 @@ pub fn facade_quickstart_submit_and_await_test() {
       let assert Ok(rebound) = grind.bind(jobs, greet, job.id(handle))
       grind.outcome(jobs, rebound)
       |> should.equal(Ok(grind.Succeeded("Hello, Ada")))
-      mark_database_test_executed("facade-quickstart-passed")
     }
   }
 }
@@ -61,7 +60,6 @@ pub fn facade_await_returns_pending_when_time_runs_out_test() {
         grind.submit(jobs, job.new(later, 1) |> job.after(duration.hours(1)))
       grind.await(jobs, handle, within: duration.milliseconds(200))
       |> should.equal(Ok(grind.Pending(job.Scheduled)))
-      mark_database_test_executed("facade-await-pending-passed")
     }
   }
 }
@@ -91,7 +89,6 @@ pub fn facade_job_id_is_an_idempotency_key_test() {
       |> should.equal(Error(grind.IdConflict))
       grind.submit(jobs, job.new(echo_worker, 8) |> job.with_id(""))
       |> should.equal(Error(grind.EmptyJobId))
-      mark_database_test_executed("facade-job-id-idempotent-passed")
     }
   }
 }
@@ -120,7 +117,6 @@ pub fn facade_payload_limit_rejects_before_writing_test() {
         grind.submit(jobs, job.new(echo_worker, "short"))
       grind.await(jobs, handle, within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded("short")))
-      mark_database_test_executed("facade-payload-limit-passed")
     }
   }
 }
@@ -208,7 +204,6 @@ pub fn facade_nul_payload_is_refused_before_storage_test() {
           "output codec rejected the handler's output: " <> refused,
         )),
       )
-      mark_database_test_executed("facade-nul-payload-refused-passed")
     }
   }
 }
@@ -253,7 +248,6 @@ pub fn facade_handler_context_carries_job_identity_test() {
             |> admin.after(job.id(handle) - 1),
         )
       summary.correlation |> should.equal(Some(order))
-      mark_database_test_executed("facade-context-passed")
     }
   }
 }
@@ -297,7 +291,6 @@ pub fn facade_generated_correlation_and_queue_override_test() {
         )
       grind.await(jobs, elsewhere, within: duration.milliseconds(300))
       |> should.equal(Ok(grind.Pending(job.Queued)))
-      mark_database_test_executed("facade-correlation-generated-passed")
     }
   }
 }
@@ -327,7 +320,6 @@ pub fn facade_retry_policy_and_error_codec_test() {
           "worker returned an application error",
         )),
       )
-      mark_database_test_executed("facade-retry-policy-passed")
     }
   }
 }
@@ -358,7 +350,6 @@ pub fn facade_unique_policy_returns_existing_test() {
       grind.handle(admission) |> should.equal(first)
       grind.state(jobs, conflict.handle) |> should.equal(Ok(job.Queued))
       grind.handle(grind.Inserted(first)) |> should.equal(first)
-      mark_database_test_executed("facade-unique-existing-passed")
     }
   }
 }

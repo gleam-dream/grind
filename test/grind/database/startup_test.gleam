@@ -10,7 +10,7 @@ import gleeunit/should
 import grind/internal/pool
 import grind/internal/postgres
 import grind/internal/store
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import pog
 
 @external(erlang, "grind_startup_probe", "resources")
@@ -64,7 +64,6 @@ fn run_failed_installation_lookup_test(url: String) -> Nil {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   postgres.migrate(database) |> should.be_ok()
-  mark_database_test_executed("startup-lookup-failure-releases-resources")
 }
 
 pub fn postgres_duplicate_start_preserves_live_pool_and_deadline_test() {
@@ -88,7 +87,7 @@ pub fn postgres_duplicate_start_preserves_live_pool_and_deadline_test() {
         |> pog.execute(on: connection)
       })
       |> should.be_error()
-      mark_database_test_executed("duplicate-start-preserves-live-pool")
+      Nil
     }
   }
 }
@@ -134,7 +133,6 @@ pub fn postgres_later_child_start_failure_releases_pool_and_deadline_test() {
       pool.start_unlinked(fn() { static_supervisor.start(root) })
       |> should.be_error()
       resources() |> should.equal(before)
-      mark_database_test_executed("later-start-failure-releases-resources")
     }
   }
 }
@@ -162,7 +160,6 @@ pub fn postgres_close_cleans_own_type_cache_and_preserves_live_sibling_test() {
       let assert Ok(_) = postgres.close(reopened)
       resources() |> should.equal(before)
       postgres.migrate(first) |> should.be_ok()
-      mark_database_test_executed("closed-pool-type-cache-owned-cleanup")
     }
   }
 }
@@ -193,7 +190,6 @@ pub fn postgres_reserved_pool_stop_cleans_queried_caches_test() {
       pool.abort_start(started.pid)
       resources() |> should.equal(before)
       postgres.migrate(database) |> should.be_ok()
-      mark_database_test_executed("reserved-pool-cache-owned-cleanup")
     }
   }
 }
@@ -222,20 +218,19 @@ pub fn postgres_close_waits_for_internal_type_writer_test() {
         postgres.close(database)
       })
       |> should.equal(True)
-      mark_database_test_executed("close-waits-internal-type-writer")
     }
   }
 }
 
 pub fn postgres_close_waits_for_managed_query_cache_writer_test() {
-  run_query_writer_drain(False, "close-waits-managed-query-cache-writer")
+  run_query_writer_drain(False)
 }
 
 pub fn postgres_close_releases_dead_managed_caller_test() {
-  run_query_writer_drain(True, "close-releases-dead-managed-caller")
+  run_query_writer_drain(True)
 }
 
-fn run_query_writer_drain(kill_caller: Bool, marker: String) {
+fn run_query_writer_drain(kill_caller: Bool) {
   case database_url() {
     Error(Nil) -> Nil
     Ok(url) -> {
@@ -248,7 +243,6 @@ fn run_query_writer_drain(kill_caller: Bool, marker: String) {
         kill_caller,
       )
       |> should.equal(True)
-      mark_database_test_executed(marker)
     }
   }
 }

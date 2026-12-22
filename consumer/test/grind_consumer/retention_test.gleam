@@ -40,7 +40,6 @@ pub fn public_consumer_prune_finished_deletes_old_jobs_test() {
       grind.state(jobs, handle) |> should.equal(Error(grind.JobNotFound))
       admin.prune_finished(jobs, older_than: duration.seconds(1), limit: 0)
       |> should.equal(Error(admin.InvalidLimit(limit: 0, maximum: 10_000)))
-      env.mark("consumer-prune-finished-passed")
     }
   }
 }

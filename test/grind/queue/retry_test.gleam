@@ -12,7 +12,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/queue_signals.{RetryPolicyInvoked}
 import grind/support/queue_timing.{database_time_milliseconds}
 import grind/support/worker_failure.{
@@ -115,7 +115,6 @@ fn run_default_retry_backoff_test(database_url: String) -> Nil {
   // The default backoff adds up to 10% jitter.
   should.be_true(available_at_us <= after_ack_us + 16_500_000)
   queue.process_one(consumer) |> should.equal(Ok(False))
-  mark_database_test_executed("default-retry-backoff-database-time-passed")
 }
 
 fn run_retry_delay_maximum_test(database_url: String) -> Nil {
@@ -185,7 +184,6 @@ fn run_retry_delay_maximum_test(database_url: String) -> Nil {
   let delay_us = maximum_delay_ms * 1000
   should.be_true(available_at_us >= before_ack_us + delay_us)
   should.be_true(available_at_us <= after_ack_us + delay_us)
-  mark_database_test_executed("retry-delay-maximum-postgres-ack-passed")
 }
 
 fn database_time_microseconds(connection: pog.Connection) -> Int {
@@ -332,7 +330,6 @@ fn run_retry_declined_without_error_codec_test(database_url: String) -> Nil {
   |> should.equal([
     #(Some("retry_declined"), True, Some("retry-declined-error-v1")),
   ])
-  mark_database_test_executed("worker-retry-declined-without-error-codec")
 }
 
 fn run_business_retry_test(database_url: String) -> Nil {
@@ -512,5 +509,4 @@ fn run_business_retry_test(database_url: String) -> Nil {
     |> pog.execute(on: postgres.connection(database))
   let assert [#(2, 2, 3)] = counters.rows
   should.be_true(before_due > 0)
-  mark_database_test_executed("worker-retry-first-attempt-scheduled")
 }

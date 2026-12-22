@@ -14,7 +14,7 @@
 //// selects which columns/branches apply), nullable-parameter queries whose
 //// bound value shape varies by call, and candidate selection (its `WHERE`/
 //// `ORDER BY`/locking clause depends on scope, period, and conflict
-//// action) — stays hand-written inline in `grind/postgres` and
+//// action) — stays hand-written inline in `grind/internal/postgres` and
 //// `grind/internal/unique_admission`, where squirrel cannot generate it
 //// from a single static string. See `AGENTS.md` for the same rule.
 

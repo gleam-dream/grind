@@ -11,7 +11,7 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
@@ -87,8 +87,6 @@ fn run_receipt_idempotent_replay_test(database_url: String) -> Nil {
     )
   job.id_value(replayed_handle) |> should.equal(job.id_value(handle))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
-
-  mark_database_test_executed("unique-receipt-idempotent-replay-passed")
 }
 
 /// The same `SubmissionId` with a different input conflicts.
@@ -136,8 +134,6 @@ fn run_receipt_different_input_conflict_test(database_url: String) -> Nil {
     policy,
   )
   |> should.equal(Error(submission.SubmissionConflict))
-
-  mark_database_test_executed("unique-receipt-different-input-conflict-passed")
 }
 
 /// `reconcile_unique` carrying a `PendingSubmission` whose fingerprint does
@@ -201,10 +197,6 @@ fn run_reconcile_unique_mismatched_pending_test(database_url: String) -> Nil {
 
   postgres.reconcile_unique(database, mismatched_pending)
   |> should.equal(Error(submission.SubmissionConflict))
-
-  mark_database_test_executed(
-    "reconcile-unique-mismatched-pending-conflict-passed",
-  )
 }
 
 /// A replayed `Existing` decision returns the observed state
@@ -271,10 +263,6 @@ fn run_receipt_replay_observed_state_test(database_url: String) -> Nil {
   submission.conflict_job_id(conflict_replayed)
   |> should.equal(job.id_value(handle))
   submission.conflict_state(conflict_replayed) |> should.equal(job.Queued)
-
-  mark_database_test_executed(
-    "unique-receipt-replay-returns-observed-state-passed",
-  )
 }
 
 /// Replaying the same
@@ -352,8 +340,4 @@ fn run_receipt_output_codec_change_conflict_test(database_url: String) -> Nil {
     policy,
   )
   |> should.equal(Error(submission.SubmissionConflict))
-
-  mark_database_test_executed(
-    "unique-receipt-output-codec-change-conflict-passed",
-  )
 }

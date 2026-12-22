@@ -10,7 +10,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{mark_database_test_executed, queue_database_url}
+import grind/support/env.{queue_database_url}
 import grind/support/job_state.{wait_for_job_state}
 import grind/support/queue_signals.{LaterWorkerInvoked, WorkerInvoked}
 import pog
@@ -98,7 +98,6 @@ fn run_scheduled_due_time_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(True))
   process.receive(probe, within: 0) |> should.equal(Ok(WorkerInvoked))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("scheduled-due-time-passed")
 }
 
 /// Proves the automatic consumer actually waits for the database's own
@@ -206,7 +205,6 @@ fn run_automatic_wakeup_test(database_url: String) -> Nil {
   process.receive(observed, within: 5000) |> should.equal(Ok(True))
   wait_for_job_state(database, handle, job.Succeeded, 250)
   |> should.equal(True)
-  mark_database_test_executed("automatic-wakeup-database-deadline-passed")
 }
 
 fn run_manual_polling_test(database_url: String) -> Nil {
@@ -244,7 +242,6 @@ fn run_manual_polling_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(True))
   queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, third) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("queue-batch-policy-passed")
 }
 
 fn run_automatic_queue_fairness_test(database_url: String) -> Nil {
@@ -295,5 +292,4 @@ fn run_automatic_queue_fairness_test(database_url: String) -> Nil {
   |> should.equal(True)
   wait_for_job_state(database, later_handle, job.Succeeded, 250)
   |> should.equal(True)
-  mark_database_test_executed("automatic-contract-skip-passed")
 }

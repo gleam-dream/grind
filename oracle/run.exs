@@ -241,5 +241,3 @@ after
 end
 
 if Process.alive?(pruner_pid), do: Supervisor.stop(pruner_pid)
-
-File.write!(System.fetch_env!("GRIND_ORACLE_MARKER"), "oban-oracle-passed\n", [:append])

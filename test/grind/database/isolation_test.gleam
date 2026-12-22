@@ -9,8 +9,7 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/env.{
-  database_url, mark_database_test_executed, owner_a_url, unique_test_run_id,
-  user_schema_fallback_url,
+  database_url, owner_a_url, unique_test_run_id, user_schema_fallback_url,
 }
 import grind/support/schema_roles.{
   create_isolated_schema_role, drop_isolated_schema_role, role_scoped_url,
@@ -168,8 +167,6 @@ fn run_two_schemas_isolated_test(base_url: String) -> Nil {
   |> should.equal(Ok(postgres.PruneReport(jobs: 0)))
   postgres.prune_finished(database_a, older_than_ms: 1, limit: 100)
   |> should.equal(Ok(postgres.PruneReport(jobs: 1)))
-
-  mark_database_test_executed("two-schemas-share-database-isolated")
 }
 
 fn count_grind_jobs(connection: pog.Connection) -> Int {
@@ -246,7 +243,6 @@ fn run_two_urls_same_schema_test(database_url: String) -> Nil {
   // different connection, reached through a genuinely different connection
   // string, but the same physical schema.
   postgres.state(database_b, handle) |> should.equal(Ok(job.Queued))
-  mark_database_test_executed("two-urls-same-schema-share")
 }
 
 /// Red-first proof of the `$user` `search_path`-fallback hazard item 1 of
@@ -368,10 +364,6 @@ fn run_user_schema_fallback_test(base_url: String) -> Nil {
       unique.KeepExisting,
     )
   submission.conflict_job_id(conflict) |> should.equal(job.id_value(handle))
-
-  mark_database_test_executed(
-    "user-schema-fallback-shares-one-installation-passed",
-  )
 }
 
 fn create_superuser_role_with_own_empty_schema(

@@ -43,9 +43,6 @@ import pog
 @external(erlang, "grind_test_env", "fault_proxy_url")
 fn fault_proxy_url() -> Result(String, Nil)
 
-@external(erlang, "grind_test_env", "mark_database_test_executed")
-fn mark_database_test_executed(contract: String) -> Nil
-
 @external(erlang, "grind_test_env", "monotonic_ms")
 fn monotonic_ms() -> Int
 
@@ -274,7 +271,6 @@ pub fn fault_proxy_pass_through_test() {
       queue.process_one(consumer) |> should.equal(Ok(True))
       postgres.outcome(database, handle)
       |> should.equal(Ok(job.SucceededWith("pass-through-5")))
-      mark_database_test_executed("fault-proxy-pass-through-passed")
     }
   }
 }
@@ -396,7 +392,6 @@ fn run_t1(base_url: String) -> Nil {
   }
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("t1-7")))
-  mark_database_test_executed("fault-proxy-t1-observed")
 }
 
 /// T2: `drop_request` on a manual acknowledgement's own `COMMIT`. PostgreSQL
@@ -529,7 +524,6 @@ fn run_t2(base_url: String) -> Nil {
   |> should.equal(Ok(True))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("t2-9")))
-  mark_database_test_executed("fault-proxy-t2-observed")
 }
 
 /// T4: the coordinator's own lease-renewal `UPDATE`, `drop_reply`'d. Not
@@ -626,7 +620,6 @@ fn run_t4(base_url: String) -> Nil {
       panic as "T4: renew never returned; see stdout for the unbounded finding"
     }
   }
-  mark_database_test_executed("fault-proxy-t4-observed")
 }
 
 /// T5: `drop_reply` on a manual acknowledgement's own implicit `BEGIN`
@@ -751,7 +744,6 @@ fn run_t5(base_url: String) -> Nil {
   |> should.equal(Ok(True))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("t5-11")))
-  mark_database_test_executed("fault-proxy-t5-observed")
 }
 
 /// T3: automatic consumer, `maximum_concurrency: 2`. A's own acknowledgement
@@ -927,8 +919,6 @@ fn run_t3(base_url: String) -> Nil {
     <> int.to_string(a_elapsed)
     <> " ms total",
   )
-
-  mark_database_test_executed("fault-proxy-t3-observed")
 }
 
 /// DEFECT 2 probe: no proxy involved — pure `pool_size: 1` queue contention.
@@ -1030,7 +1020,6 @@ fn run_defect2(base_url: String) -> Nil {
     })
     |> process.select_map(reply, Defect2Replied)
   observe_defect2(selector, start_ms, 8)
-  mark_database_test_executed("fault-proxy-defect2-observed")
 }
 
 fn observe_defect2(

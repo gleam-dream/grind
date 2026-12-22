@@ -17,9 +17,7 @@ import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/worker
 import pog
 
@@ -34,7 +32,6 @@ pub fn postgres_lease_expiry_hold_writes_the_mark_test() {
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   due_mark(database, handle) |> should.equal(Some(attempt_id))
-  mark_database_test_executed("settlement-mark-lease-expiry")
 }
 
 pub fn postgres_exhausted_replays_write_the_mark_of_the_last_attempt_test() {
@@ -52,7 +49,6 @@ pub fn postgres_exhausted_replays_write_the_mark_of_the_last_attempt_test() {
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   due_mark(database, handle) |> should.equal(Some(second))
-  mark_database_test_executed("settlement-mark-exhausted-replays")
 }
 
 pub fn postgres_handler_uncertain_writes_no_mark_test() {
@@ -74,7 +70,6 @@ pub fn postgres_handler_uncertain_writes_no_mark_test() {
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   due_mark(database, handle) |> should.equal(None)
-  mark_database_test_executed("settlement-mark-handler-uncertain")
 }
 
 pub fn postgres_timeout_under_hold_uncertain_writes_the_mark_test() {
@@ -101,7 +96,6 @@ pub fn postgres_timeout_under_hold_uncertain_writes_the_mark_test() {
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   due_mark(database, handle)
   |> should.equal(Some(current_attempt(database, handle)))
-  mark_database_test_executed("settlement-mark-timeout")
 }
 
 // -- Support -----------------------------------------------------------------

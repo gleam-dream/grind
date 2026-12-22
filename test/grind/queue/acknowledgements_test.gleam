@@ -17,9 +17,7 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, repeatable_read_url,
-}
+import grind/support/env.{queue_database_url, repeatable_read_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{FirstAttemptStarted, WorkerInvoked}
 import grind/support/syncrep.{
@@ -258,12 +256,8 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
         })
         |> pog.execute(on: postgres.connection(reopened))
       intent.rows |> should.equal([True])
-      mark_database_test_executed("uncertain-cancel-ack-lost-reply-reconciled")
     }
-    False ->
-      mark_database_test_executed(
-        "ack-committed-reply-lost-store-unavailable-unknown-passed",
-      )
+    False -> Nil
   }
 }
 
@@ -453,7 +447,6 @@ fn run_ack_receipt_test(database_url: String) -> Nil {
   receipt_time |> should.equal(committed_at)
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("result-8")))
-  mark_database_test_executed("durable-ack-receipt-passed")
 }
 
 pub fn postgres_processing_error_leaves_other_jobs_alone_test() {
@@ -538,7 +531,6 @@ fn run_processing_error_test(database_url: String) -> Nil {
   postgres.state(database, incompatible)
   |> should.equal(Ok(job.ContractMismatch))
   postgres.state(database, last) |> should.equal(Ok(job.Queued))
-  mark_database_test_executed("batch-partial-commit-count-passed")
 }
 
 /// A retried (duplicate) acknowledgement forced to genuinely overlap the
@@ -693,6 +685,4 @@ fn run_ack_duplicate_repeatable_read_test(database_url: String) -> Nil {
   outcome_a |> should.equal(Ok(True))
   outcome_b |> should.equal(Ok(True))
   count_acknowledgements_for_job(connection_a, job_id) |> should.equal(1)
-
-  mark_database_test_executed("ack-duplicate-ok-under-pinned-isolation-passed")
 }

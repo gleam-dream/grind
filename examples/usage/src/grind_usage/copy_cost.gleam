@@ -9,7 +9,6 @@ import gleam/json
 import gleam/list
 import grind/testing
 import grind/worker
-import grind_usage/support
 
 pub type Order {
   Order(country: String, cents: Int)
@@ -69,5 +68,4 @@ pub fn offline() -> Nil {
   let assert Ok(worker.Succeeded(12_300)) =
     testing.perform(pricing(), Order(country: "PT", cents: 10_000))
   io.println("copy_cost: the pricing worker stays under 4 kB")
-  support.mark("usage-copy-cost-passed")
 }

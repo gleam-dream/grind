@@ -78,7 +78,6 @@ fn with_jobs(
         |> grind.without_pruner
       })
       run(jobs)
-      env.mark("consumer-" <> schema <> "-passed")
     }
   }
 }
