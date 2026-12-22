@@ -66,7 +66,7 @@ pub opaque type ValidatedPrunerPolicy {
 /// (`postgres.validate_retention_ms`/`postgres.validate_prune_limit`, the
 /// same `@internal` functions `prune_finished` calls, so the two can never
 /// silently drift apart), plus a positive `interval_ms` of its own — pure,
-/// and required before `start`/`supervised`.
+/// and required before `start`/`supervised_from`.
 pub fn validate_policy(
   policy: PrunerPolicy,
 ) -> Result(ValidatedPrunerPolicy, PrunerPolicyError) {
@@ -93,13 +93,6 @@ pub fn validate_policy(
   }
 }
 
-/// `default_policy() |> validate_policy`, already unwrapped: the shipped
-/// defaults are always valid.
-pub fn default_policy_validated() -> ValidatedPrunerPolicy {
-  let assert Ok(policy) = validate_policy(default_policy())
-  policy
-}
-
 /// A running, independently supervised pruner. The process that starts it
 /// owns its supervisor and must also stop it.
 pub opaque type Pruner {
@@ -123,8 +116,8 @@ pub fn actor_pid(pruner: Pruner) -> Result(process.Pid, Nil) {
 }
 
 /// A message this actor's own message loop handles. Public (but opaque —
-/// no constructor is exposed) purely so `supervised`'s own return type can
-/// name it; nothing outside this module ever constructs or matches one.
+/// no constructor is exposed) purely so the name `supervised_from` takes
+/// can carry it; nothing outside this module ever constructs or matches one.
 pub opaque type Message {
   Tick
 }
@@ -157,7 +150,7 @@ pub type StartError {
 /// keep resolving to whichever incarnation is currently alive across a
 /// supervised restart — the same reason `consumer.Consumer` names its
 /// own coordinator. Shared by `start` (which wraps this in its own
-/// dedicated one-child supervisor) and `supervised` (which hands the same
+/// dedicated one-child supervisor) and `supervised_from` (which hands the same
 /// child specification to a caller's own supervision tree instead).
 fn builder(
   database: Database,
@@ -197,7 +190,7 @@ fn builder(
 /// repeatedly past the supervisor's own restart budget, the supervisor
 /// gives up and exits, and — because it is linked, not merely spawned —
 /// the caller's own process receives that exit too, and dies with it unless
-/// it traps exits. Use `supervised` instead to embed the pruner into an
+/// it traps exits. Use `supervised_from` instead to embed the pruner into an
 /// application's own supervision tree, where a crash loop past budget
 /// escalates into that tree the normal OTP way instead of exiting whichever
 /// unrelated process happened to call `start`.
@@ -217,33 +210,6 @@ pub fn start(
     Error(error) -> Error(PrunerSupervisorStartFailed(error))
     Ok(started) -> Ok(Pruner(process.named_subject(pruner_name), started.pid))
   }
-}
-
-/// A child specification for embedding a pruner directly into an
-/// application's own supervision tree (`static_supervisor.add`), rather
-/// than tracking the separate, dedicated supervisor `start` creates and
-/// returns as part of its own `Pruner` value. Its first tick fires
-/// `policy.interval_ms` after the caller's own supervisor starts this
-/// child, not immediately, the same as `start`. The caller's own supervisor
-/// owns restart policy and shutdown for this child like any other; there is
-/// no `Pruner` value to `stop` here — stopping this pruner means stopping
-/// (or reconfiguring) the caller's own supervisor child, the same as for
-/// any other supervised worker in that tree. A crash loop past this
-/// child's own local restart budget escalates into the caller's tree the
-/// normal OTP way (its immediate supervisor gives up and is itself
-/// restarted or terminated by its own parent, and so on upward) rather than
-/// exiting an unrelated caller process the way `start`'s linked supervisor
-/// does. Isolation is otherwise the same either way: a pruner crash never
-/// reaches `Database`'s own pool supervisor (a sibling, not a parent, in
-/// both `start` and here).
-pub fn supervised(
-  database: Database,
-  policy: ValidatedPrunerPolicy,
-) -> supervision.ChildSpecification(process.Subject(Message)) {
-  let pruner_name = process.new_name("grind_pruner")
-  supervision.worker(fn() {
-    actor.start(builder(database, policy, pruner_name))
-  })
 }
 
 /// A pruner child that reads its `Database` each time it starts, so a
@@ -349,7 +315,7 @@ pub type StopError {
 /// shutdown (`grind_postgres_ffi:stop_consumer_supervisor/1`, a plain
 /// `gen_server:stop` under a 6000ms bound — generic over any supervisor
 /// pid, not queue-specific despite its name). Only meaningful for a pruner
-/// started with `start`; a pruner embedded via `supervised` is stopped
+/// started with `start`; a pruner embedded via `supervised_from` is stopped
 /// through the caller's own supervisor instead.
 pub fn stop(pruner: Pruner) -> Result(Nil, StopError) {
   let Pruner(supervisor_pid:, ..) = pruner

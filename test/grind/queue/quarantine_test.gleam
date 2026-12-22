@@ -6,7 +6,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{Some}
 import gleeunit/should
-import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/lease
@@ -416,7 +416,8 @@ fn run_ack_after_database_expiry_test(database_url: String) -> Nil {
   stale_epoch |> should.equal(epoch)
   stale_owner |> should.equal(attempt_owner)
 
-  let command_id = attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+  let command_id =
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
   let assert Ok(receipt_rows) =
     pog.query(
       "SELECT count(*) FROM grind_job_acknowledgements WHERE command_id = $1",

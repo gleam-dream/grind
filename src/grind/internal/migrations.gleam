@@ -231,7 +231,7 @@ fn v11_shape() -> List(ExpectedRelation) {
 
 /// `grind_jobs_quarantine_idx` deliberately omits `queue` and
 /// `lease_expires_at` from its columns, even though both the per-queue scan
-/// (`grind/internal/lease.quarantine_expired_in_queue`) and the public
+/// (`grind/internal/lease.quarantine_expired_in_queue_measured`) and the public
 /// cross-queue sweep (`postgres.quarantine_expired`) filter on them: neither
 /// query's own `ORDER BY id` needs `lease_expires_at` in the index at all
 /// (it is only ever a range filter, applied against however many rows the

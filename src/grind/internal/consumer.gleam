@@ -2,7 +2,7 @@
 //// jobs.
 ////
 //// Build a `QueuePolicy` from `default_policy()` with the `with_` setters and
-//// check it with `validate_policy`, or use `default_policy_validated()`. Then
+//// check it with `validate_policy`. Then
 //// `start` a `Consumer` for a `grind/internal/postgres` `Database` and a
 //// `grind/internal/registry` `Registry`. With automatic polling, the consumer claims due
 //// jobs into every free slot up to `maximum_concurrency`. With manual polling,
@@ -91,42 +91,6 @@ pub fn default_policy() -> QueuePolicy {
     maximum_concurrency: 1,
     lease_duration_ms: 30_000,
     shutdown_grace_ms: 5000,
-  )
-}
-
-/// `default_policy() |> validate_policy`, already unwrapped: the shipped
-/// defaults are always valid, so this never fails. Lets `queue.start`'s
-/// ordinary, no-customization path skip both the intermediate `QueuePolicy`
-/// and the `let assert` its own `validate_policy` call would otherwise need.
-pub fn default_policy_validated() -> ValidatedPolicy {
-  let assert Ok(policy) = validate_policy(default_policy())
-  policy
-}
-
-/// Reports whether a renewal timer still belongs to the active attempt.
-pub fn renewal_is_current(
-  active_attempt_id: Int,
-  active_epoch: Int,
-  tick_attempt_id: Int,
-  tick_epoch: Int,
-) -> Bool {
-  queue_timing.renewal_is_current(
-    active_attempt_id,
-    active_epoch,
-    tick_attempt_id,
-    tick_epoch,
-  )
-}
-
-/// Starts one shutdown grace period, or keeps its generation when another
-/// caller joins the already pending drain.
-pub fn next_shutdown_generation(
-  current_generation: Int,
-  shutdown_already_pending: Bool,
-) -> Int {
-  queue_timing.next_shutdown_generation(
-    current_generation,
-    shutdown_already_pending,
   )
 }
 
@@ -645,7 +609,7 @@ fn consumer_supervisor(
       // supervised restart both run this closure), so each incarnation has
       // its own distinct owner label. attempt_owner is itself part of the
       // SQL fence checked alongside attempt_id and epoch on renewal,
-      // release, and resolution (grind/internal/attempt's `renew`,
+      // release, and resolution (grind/internal/attempt's `renew_many_observed`,
       // `release_unstarted`, `acknowledge`, and the resolution
       // route); attempt_id is already globally unique on its own (a
       // noncycling sequence), so this label does not change which row a
@@ -1143,7 +1107,7 @@ fn stop_when_drained(
     False -> {
       let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy
       let generation =
-        next_shutdown_generation(state.shutdown_generation, False)
+        queue_timing.next_shutdown_generation(state.shutdown_generation, False)
       let _ =
         process.send_after(
           state.incarnation_subject,
@@ -1186,7 +1150,10 @@ fn begin_shutdown(
         True -> {
           let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy
           let generation =
-            next_shutdown_generation(state.shutdown_generation, False)
+            queue_timing.next_shutdown_generation(
+              state.shutdown_generation,
+              False,
+            )
           let _ =
             process.send_after(
               state.incarnation_subject,

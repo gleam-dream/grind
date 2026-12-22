@@ -1,6 +1,6 @@
 //// The claim/renew/acknowledge protocol driving one attempt's lifecycle
 //// against `grind_jobs`: `claim_one` claims a due row, `execute_claim` runs
-//// its typed handler, `renew` extends the lease while it runs, and
+//// its typed handler, `renew_many_observed` extends leases while they run, and
 //// `acknowledge` commits the proposed outcome through the same attempt
 //// fence `claim_one` established. The acknowledgement transaction and
 //// receipt matching live in `grind/internal/attempt/acknowledgement`.
@@ -218,12 +218,6 @@ pub fn stored_correlation(
   events.correlation(job_id, stored)
 }
 
-/// The claimed row's correlation.
-pub fn claim_correlation(claimed: ClaimedJob) -> correlation.Correlation {
-  let Claim(id:, correlation:, ..) = claimed.claim
-  stored_correlation(id, correlation)
-}
-
 /// What lease renewal needs from a claim: its fence and its diagnostic
 /// identity. It holds no handler closure or input, so tracking a lease
 /// neither copies nor retains the worker, whatever the worker captures.
@@ -306,41 +300,12 @@ fn claim_previous_state(claim: Claim) -> String {
   previous_state
 }
 
-/// The result of one lease-renewal attempt: `Renewed` means the fenced
-/// `UPDATE` matched this exact attempt's still-`executing` row and extended
-/// its lease; `LeaseLost` means it matched nothing (the row is no longer
-/// this attempt's — expired, reassigned, or already acknowledged), which is
-/// not itself an error.
-pub type Renewal {
-  Renewed
-  LeaseLost
-}
-
 /// A skipped row is still live but locked, typically by its own ACK.
 /// Skipping it preserves progress for the rest of the renewal batch.
 pub type BatchRenewal {
   BatchRenewed
   BatchLocked
   BatchLeaseLost
-}
-
-/// Renews one consumer's leases in one bounded checkout on its reserved
-/// connection. The candidate lock never waits for an acknowledgement's row.
-/// Both candidate selection and update retain the live database-time fence.
-pub fn renew_many(
-  connection: pog.Connection,
-  queue: String,
-  owner: String,
-  fences: List(LeaseFence),
-  lease_duration_ms: Int,
-) -> Result(List(#(Int, Int, BatchRenewal)), pog.QueryError) {
-  case
-    renew_many_observed(connection, queue, owner, fences, lease_duration_ms).value
-  {
-    Error(error) -> Error(error)
-    Ok(rows) ->
-      Ok(list.map(rows, fn(row) { #(row.attempt_id, row.epoch, row.status) }))
-  }
 }
 
 pub type ObservedRenewal {
@@ -354,6 +319,9 @@ pub type ObservedRenewal {
   )
 }
 
+/// Renews one consumer's leases in one bounded checkout on its reserved
+/// connection. The candidate lock never waits for an acknowledgement's row.
+/// Both candidate selection and update retain the live database-time fence.
 pub fn renew_many_observed(
   connection: pog.Connection,
   queue: String,
@@ -408,46 +376,6 @@ pub fn renew_many_observed(
     call_duration_us: measured.call_duration_us,
     checkout: measured.checkout,
   )
-}
-
-/// Extends the current lease using PostgreSQL's clock and current row values.
-/// An expired or fenced claim cannot be renewed.
-pub fn renew(
-  database: Database,
-  queue: String,
-  attempt_owner: String,
-  claimed: ClaimedJob,
-  lease_duration_ms: Int,
-) -> Result(Renewal, pog.QueryError) {
-  let connection = postgres.connection(database)
-  let ClaimedJob(claim: claim, ..) = claimed
-  let Claim(id:, attempt_id:, epoch:, ..) = claim
-  let query =
-    pog.query(
-      "UPDATE grind_jobs SET lease_expires_at = clock_timestamp() + ($6::double precision * interval '1 millisecond') WHERE id = $1 AND queue = $2 AND state = 'executing' AND attempt_id = $3 AND attempt_epoch = $4 AND attempt_owner = $5 AND "
-      <> lease.live_lease_predicate("clock_timestamp()")
-      <> " RETURNING id",
-    )
-    |> pog.parameter(pog.int(id))
-    |> pog.parameter(pog.text(queue))
-    |> pog.parameter(pog.int(attempt_id))
-    |> pog.parameter(pog.int(epoch))
-    |> pog.parameter(pog.text(attempt_owner))
-    |> pog.parameter(pog.int(lease_duration_ms))
-    |> pog.returning({
-      use id <- decode.field(0, decode.int)
-      decode.success(id)
-    })
-  case store.execute_safely(query, on: connection) {
-    Error(error) -> Error(error)
-    Ok(returned) ->
-      case returned.rows {
-        [_] -> Ok(Renewed)
-        [] -> Ok(LeaseLost)
-        _ ->
-          panic as "renew: fenced UPDATE by primary key id matched more than one row"
-      }
-  }
 }
 
 /// Releases a claim only when its exact attempt still owns the executing row.
@@ -897,7 +825,7 @@ pub fn park(
 }
 
 /// Why a mismatched row could not run.
-pub fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
+fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
   let Mismatch(kind:, expected:, actual:, ..) = mismatch
   case codec_kind_of_stored(kind) {
     Ok(kind) -> postgres.QueueCodecMismatch(kind:, expected:, actual:)
@@ -1420,14 +1348,4 @@ fn observation_failure_cause(
       option.from_result(worker.business_failure_cause_from_string(raw))
     None -> None
   }
-}
-
-/// The stable acknowledgement command ID for one attempt fence. Exposed only
-/// so tests can construct the same ID an internal reconciliation path would.
-pub fn acknowledgement_command_id(
-  job_id: Int,
-  attempt_id: Int,
-  epoch: Int,
-) -> String {
-  attempt_acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 }

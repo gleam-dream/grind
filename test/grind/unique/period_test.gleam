@@ -3,7 +3,7 @@ import gleeunit/should
 import grind/internal/job
 import grind/internal/submission
 import grind/internal/unique
-import grind/internal/unique_admission
+import grind/internal/unique_admission/query
 import grind/support/env.{database_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
@@ -34,9 +34,9 @@ fn run_period_predicate_exact_instant_test(database_url: String) -> Nil {
   let assert Ok(returned) =
     pog.query(
       "SELECT "
-      <> unique_admission.period_predicate(ts, now_at_boundary, period_ms)
+      <> query.period_predicate(ts, now_at_boundary, period_ms)
       <> ", "
-      <> unique_admission.period_predicate(ts, now_past_boundary, period_ms),
+      <> query.period_predicate(ts, now_past_boundary, period_ms),
     )
     |> pog.returning({
       use at_boundary <- decode.field(0, decode.bool)

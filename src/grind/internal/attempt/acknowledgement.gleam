@@ -38,9 +38,9 @@ pub type Claim {
 /// The job's `failure_cause` while an attempt Grind acknowledged as
 /// abandoned holds it `uncertain`; a declared settlement reads the cause
 /// from it. A lease-expiry hold has no acknowledgement receipt instead.
-pub const abandoned_at_timeout = "timed_out"
+const abandoned_at_timeout = "timed_out"
 
-pub const abandoned_by_crash = "handler_crashed"
+const abandoned_by_crash = "handler_crashed"
 
 pub type AckProposal {
   AckProposal(

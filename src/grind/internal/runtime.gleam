@@ -237,7 +237,7 @@ fn settle_schema(
 }
 
 /// The failure as the child's start error, which a supervisor reports.
-pub fn describe_failure(failure: Failure) -> String {
+fn describe_failure(failure: Failure) -> String {
   case failure {
     DatabaseUnavailable(error) ->
       "grind: the database is unavailable: " <> string.inspect(error)

@@ -33,6 +33,7 @@ import gleam/option.{Some}
 import gleam/string
 import gleeunit/should
 import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
@@ -325,7 +326,8 @@ fn run_t1(base_url: String) -> Nil {
   let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
-  let command_id = attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+  let command_id =
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 
   let notify = process.new_subject()
   fault_proxy.arm(
@@ -455,7 +457,8 @@ fn run_t2(base_url: String) -> Nil {
   let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
-  let command_id = attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+  let command_id =
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 
   let notify = process.new_subject()
   fault_proxy.arm(
@@ -576,7 +579,7 @@ fn run_t4(base_url: String) -> Nil {
   fault_proxy.arm(
     proxy,
     fault_proxy.Armed(
-      fault_proxy.OnSql("UPDATE grind_jobs SET lease_expires_at"),
+      fault_proxy.OnSql("UPDATE grind_jobs j SET lease_expires_at"),
       fault_proxy.DropReply,
     ),
     notify,
@@ -587,13 +590,13 @@ fn run_t4(base_url: String) -> Nil {
   let _ =
     process.spawn_unlinked(fn() {
       let renew_result =
-        attempt.renew(
-          database,
+        attempt.renew_many_observed(
+          postgres.connection(database),
           "fault-proxy-t4",
           attempt_owner,
-          claimed,
+          [attempt.lease_fence(claimed, attempt_owner)],
           30_000,
-        )
+        ).value
       process.send(reply, renew_result)
     })
   let assert Ok(fault_proxy.CommitSeen(_, _)) =
@@ -673,7 +676,8 @@ fn run_t5(base_url: String) -> Nil {
   let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
-  let command_id = attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+  let command_id =
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 
   let notify = process.new_subject()
   fault_proxy.arm(

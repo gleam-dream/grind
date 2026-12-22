@@ -1,7 +1,7 @@
 -module(grind_pool_ffi).
 -behaviour(gen_server).
 
--export([start_deadline_owner/2, start_deadline_owner/3, managed_start/2, acquire/1, release/2,
+-export([start_deadline_owner/3, managed_start/2, acquire/1, release/2,
          start_unlinked/1, abort_start/1]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
@@ -9,9 +9,6 @@
                 subtree = unattached, calls = #{}}).
 
 %% One stable registration per pool protects the live incarnation's deadline.
-start_deadline_owner(PoolName, DeadlineMs) ->
-    start_deadline_owner(PoolName, DeadlineMs, none).
-
 %% `SearchPath` is `none` or `{some, Value}`: the `search_path` every managed
 %% checkout from this pool runs under, restored before the connection
 %% returns to the pool (`grind_postgres_ffi`, `scoped/3`).

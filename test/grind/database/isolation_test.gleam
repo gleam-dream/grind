@@ -109,7 +109,7 @@ fn run_two_schemas_isolated_test(base_url: String) -> Nil {
   // Uniqueness: the identical key, queue, and `SubmissionId` independently
   // admits in both schemas without ever contending — the domain advisory
   // lock is itself keyed by each pool's own configured schema (see
-  // `unique_admission.lock_key_sql`) precisely so this holds.
+  // `unique_admission/query.lock_key_sql`) precisely so this holds.
   let assert Ok(period) =
     unique.within_milliseconds(60_000, unique.FromInsertion)
   let policy =
