@@ -4,7 +4,7 @@ import gleam/result
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/unique
-import grind/internal/unique_admission
+import grind/internal/unique_admission/query
 import grind/internal/worker
 import pog
 
@@ -162,7 +162,7 @@ pub const unique_domain_lock_query_like =
   "SELECT true FROM (SELECT pg_advisory_xact_lock(hashtextextended%"
 
 /// The domain-wide uniqueness advisory lock's own SQL and parameters (`@internal
-/// unique_admission.lock_key_sql`), built from a worker/input pair exactly the
+/// unique_admission/query.lock_key_sql`), built from a worker/input pair exactly the
 /// way `grind/internal/unique_admission`'s `acquire_lock` would for a real
 /// `submit_unique` call against that worker and input under `full_input()`
 /// — used by the contention tests in `grind/unique/lock_contention_test` to hold, from the test
@@ -181,7 +181,7 @@ pub fn unique_domain_lock_query(
       worker_meta.input_version,
       encoded_input,
     )
-  unique_admission.lock_query(
+  query.lock_query(
     job.installation_schema(postgres.installation(database)),
     worker_meta.id,
     worker_meta.worker_version,

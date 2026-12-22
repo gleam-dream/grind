@@ -1398,38 +1398,3 @@ fn reschedule_job(
   )
   Ok(Nil)
 }
-
-/// The exact lock key used by a unique admission transaction.
-pub fn lock_key_sql(first_parameter: Int) -> String {
-  unique_admission_query.lock_key_sql(first_parameter)
-}
-
-/// The domain-wide advisory lock query used by admission and overlap tests.
-pub fn lock_query(
-  schema: String,
-  worker_id: String,
-  worker_version: String,
-  key_contract: String,
-  encoded_key: String,
-) -> pog.Query(Bool) {
-  unique_admission_query.lock_query(
-    schema,
-    worker_id,
-    worker_version,
-    key_contract,
-    encoded_key,
-  )
-}
-
-/// The predicate shared by period-bounded candidate selection.
-pub fn period_predicate(
-  column: String,
-  now_expression: String,
-  period_ms_expression: String,
-) -> String {
-  unique_admission_query.period_predicate(
-    column,
-    now_expression,
-    period_ms_expression,
-  )
-}

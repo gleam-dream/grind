@@ -6,6 +6,7 @@ import gleam/json
 import gleam/option.{None, Some}
 import gleeunit/should
 import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
@@ -145,7 +146,7 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
     )
   let #(claimed_id, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
-    attempt.acknowledgement_command_id(claimed_id, attempt_id, epoch)
+    acknowledgement.acknowledgement_command_id(claimed_id, attempt_id, epoch)
   let reply = process.new_subject()
   let _ =
     process.spawn_unlinked(fn() {
@@ -316,7 +317,7 @@ fn run_ack_receipt_test(database_url: String) -> Nil {
   )
   let #(claimed_id, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
-    attempt.acknowledgement_command_id(claimed_id, attempt_id, epoch)
+    acknowledgement.acknowledgement_command_id(claimed_id, attempt_id, epoch)
   let connection = postgres.connection(database)
   let assert Ok(_) =
     pog.query(

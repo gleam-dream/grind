@@ -101,14 +101,3 @@ pub fn set_renewal_status(
     }
   })
 }
-
-pub fn find_active_by_attempt(
-  active_attempts: List(ActiveAttempt(completion, status)),
-  attempt_id: Int,
-  epoch: Int,
-) -> Result(ActiveAttempt(completion, status), Nil) {
-  list.find(active_attempts, fn(active) {
-    let ActiveAttempt(attempt_id: active_id, epoch: active_epoch, ..) = active
-    active_id == attempt_id && active_epoch == epoch
-  })
-}

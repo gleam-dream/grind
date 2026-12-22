@@ -1926,7 +1926,7 @@ pub type QuarantineError {
 /// quarantine scan) but redundant. Like every other quarantine scan, this
 /// never decodes or runs any worker code and is not restricted to any
 /// registered worker identity or version — see
-/// `grind/internal/lease.quarantine_expired_in_queue`, which shares this
+/// `grind/internal/lease.quarantine_expired_in_queue_measured`, which shares this
 /// function's `expired_lease_predicate` and `UPDATE` fragment
 /// (`quarantine_update_sql`). Returns the number of rows actually
 /// quarantined, which can be fewer than `limit` (nothing else expired) —
@@ -1939,7 +1939,7 @@ pub fn quarantine_expired(
     False -> Error(NonPositiveLimit)
     True -> {
       let Database(connection:, forwarder:, ..) = database
-      // `FOR NO KEY UPDATE`: see `lease.quarantine_expired_in_queue`'s
+      // `FOR NO KEY UPDATE`: see `lease.quarantine_expired_in_queue_measured`'s
       // identical reasoning for its own candidate lock.
       let sql =
         lease.quarantine_update_sql(

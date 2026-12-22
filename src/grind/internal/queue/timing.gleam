@@ -2,15 +2,6 @@
 
 import gleam/erlang/process
 
-pub fn renewal_is_current(
-  active_attempt_id: Int,
-  active_epoch: Int,
-  tick_attempt_id: Int,
-  tick_epoch: Int,
-) -> Bool {
-  active_attempt_id == tick_attempt_id && active_epoch == tick_epoch
-}
-
 pub fn next_shutdown_generation(
   current_generation: Int,
   shutdown_already_pending: Bool,

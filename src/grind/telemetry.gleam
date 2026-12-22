@@ -116,7 +116,7 @@ pub type AttemptRef {
 /// the commit was proven by `Reconciled` receipt-read rather than by a fresh
 /// write — the acknowledgement receipt itself does not retain a
 /// re-derivable `available_at`. `command_id` is the stable acknowledgement
-/// fence for this attempt (`grind/internal/attempt.acknowledgement_command_id`),
+/// fence for this attempt (`grind/internal/attempt/acknowledgement.acknowledgement_command_id`),
 /// making it this event's dedupe key across a `Replied`/`Reconciled` pair.
 pub type AcknowledgedMetadata {
   AcknowledgedMetadata(

@@ -26,6 +26,7 @@ import gleam/otp/actor
 import gleam/time/duration
 import gleam/time/timestamp
 import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/diagnostics
 import grind/internal/postgres
 import grind/internal/queue/renewer
@@ -172,7 +173,8 @@ fn handle(
       cancel_timer(timer)
       process.unlink(handler)
       process.kill(handler)
-      leave_to_lease_recovery(state)
+      // Lease-expiry recovery decides the job.
+      complete(state, Ok(True))
     }
     RetryAcknowledgement, WaitingForAcknowledgement(execution) ->
       acknowledge(state, execution)
@@ -319,23 +321,8 @@ fn abandon(
         state,
         worker.ExecutedAbandoned(stopped, description),
       )
-    worker.ReplayAfterLeaseExpiry(_) -> leave_to_lease_recovery(state)
+    worker.ReplayAfterLeaseExpiry(_) -> complete(state, Ok(True))
   }
-}
-
-/// Finishes the attempt on this node without acknowledging: it stops
-/// renewing and frees its slot, and lease-expiry recovery decides the job.
-fn leave_to_lease_recovery(
-  state: WorkerState(message),
-) -> actor.Next(WorkerState(message), WorkerMessage) {
-  let request = state.request
-  let #(id, attempt_id, epoch) = attempt.claim_identity(request.claimed)
-  process.send(request.renewer, renewer.Untrack(attempt_id, epoch))
-  process.send(
-    request.queue_subject,
-    request.on_complete(id, attempt_id, epoch, Ok(True)),
-  )
-  actor.continue(WorkerState(..state, phase: Finished))
 }
 
 fn begin_acknowledgement(
@@ -433,7 +420,11 @@ fn retry(
           request.queue,
           request.owner,
         ),
-        command_id: attempt.acknowledgement_command_id(id, attempt_id, epoch),
+        command_id: acknowledgement.acknowledgement_command_id(
+          id,
+          attempt_id,
+          epoch,
+        ),
         reason:,
       ),
     )

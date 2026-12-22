@@ -209,7 +209,7 @@ enter_search_path(Conn, {some, SearchPath}) ->
              exit:Reason -> {'EXIT', Reason};
              error:Reason:Stack -> {'EXIT', {Reason, Stack}}
          end of
-        #{rows := [Row]} -> {ok, {some, row_first(Row)}};
+        #{rows := [Row]} -> {ok, {some, element(1, Row)}};
         _ -> error
     end.
 
@@ -235,11 +235,6 @@ leave_search_path(Conn, {some, Previous}) ->
         #{rows := [_]} -> ok;
         _ -> error
     end.
-
-row_first(Row) when is_tuple(Row) -> element(1, Row);
-row_first([Value | _]) -> Value;
-row_first(#{<<"value">> := Value}) -> Value;
-row_first(#{value := Value}) -> Value.
 
 checkout_unavailable(OnCheckoutFailure, WaitUs, Candidates) ->
     {OnCheckoutFailure(), {checkout_timing, WaitUs, Candidates, checkout_unavailable}}.

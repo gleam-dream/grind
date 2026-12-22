@@ -170,14 +170,6 @@ pub fn quarantine_row_decoder() -> decode.Decoder(QuarantinedRow) {
 /// `postgres.QueueRunError` — this module does not depend on
 /// `grind/postgres`, so its caller (`attempt.claim_one`) wraps the error
 /// into `QueueClaimFailed` itself.
-pub fn quarantine_expired_in_queue(
-  connection: pog.Connection,
-  forwarder: Forwarder,
-  queue: String,
-) -> Result(Nil, pog.QueryError) {
-  quarantine_expired_in_queue_measured(connection, forwarder, queue).value
-}
-
 pub fn quarantine_expired_in_queue_measured(
   connection: pog.Connection,
   forwarder: Forwarder,

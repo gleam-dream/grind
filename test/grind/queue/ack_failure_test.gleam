@@ -4,7 +4,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleeunit/should
-import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
@@ -567,7 +567,8 @@ fn run_ack_committed_reply_lost_reconciles_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("reply-lost-33")))
   let assert Ok(#(attempt_id, epoch)) =
     stored_attempt_identity(connection, job_id)
-  let command_id = attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+  let command_id =
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
   let assert Ok(postgres.AcknowledgementReceipt(committed_state:, ..)) =
     postgres.reconcile_acknowledgement(database, handle, command_id)
   committed_state |> should.equal(job.Succeeded)
@@ -634,7 +635,7 @@ fn run_reconcile_acknowledgement_wrong_job_test(database_url: String) -> Nil {
   let assert Ok(#(attempt_id_b, epoch_b)) =
     stored_attempt_identity(connection, job_id_b)
   let command_id_b =
-    attempt.acknowledgement_command_id(job_id_b, attempt_id_b, epoch_b)
+    acknowledgement.acknowledgement_command_id(job_id_b, attempt_id_b, epoch_b)
   postgres.reconcile_acknowledgement(database, handle_a, command_id_b)
   |> should.equal(
     Error(postgres.ReceiptJobMismatch(expected: job_id_a, actual: job_id_b)),

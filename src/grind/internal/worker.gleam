@@ -542,10 +542,6 @@ pub fn encode_input(
   worker.input.encode(input) |> result.map(json.to_string)
 }
 
-pub fn input_codec(worker: Worker(input, output, error)) -> Codec(input) {
-  worker.input
-}
-
 /// JSON decoding that rejects stored data from another codec version.
 pub fn decode_codec(
   codec: Codec(value),

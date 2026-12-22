@@ -549,7 +549,7 @@ fn run_claimed_precedes_acknowledged_test(database_url: String) -> Nil {
 //
 // Old-version executing rows. Before the scan covered every version, a
 // consumer's per-poll quarantine scan (`claim_one`, via
-// `quarantine_expired_in_queue`) only ever considered rows whose
+// `quarantine_expired_in_queue_measured`) only ever considered rows whose
 // `(worker_id, worker_version)` the polling consumer itself registered, so
 // after a worker-version bump an old version's still-`executing` row (its
 // consumer long gone) was never quarantined by anything: the new consumer's

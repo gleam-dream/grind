@@ -5,7 +5,7 @@ import gleam/int
 import gleam/json
 import gleam/option.{None}
 import gleeunit/should
-import grind/internal/attempt
+import grind/internal/attempt/acknowledgement
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
@@ -116,7 +116,7 @@ fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
   let assert Ok(#(attempt_id, epoch)) =
     stored_attempt_identity(connection, job_id)
   let expected_command_id =
-    attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 
   let assert Ok(#(observed_state, AcknowledgedSignal(measurements, metadata))) =
     process.receive(signal, within: 5000)
@@ -614,7 +614,7 @@ fn run_acknowledged_observation_reconciled_after_lost_reply_test(
   let assert Ok(#(attempt_id, epoch)) =
     stored_attempt_identity(connection, job_id)
   let expected_command_id =
-    attempt.acknowledgement_command_id(job_id, attempt_id, epoch)
+    acknowledgement.acknowledgement_command_id(job_id, attempt_id, epoch)
 
   let assert Ok(AcknowledgedSignal(measurements, metadata)) =
     process.receive(signal, within: 5000)
