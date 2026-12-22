@@ -12,14 +12,7 @@ pub fn renewer_stops_when_coordinator_exits_normally_test() {
       let connection =
         pog.named_connection(process.new_name("unused_renewal_test_pool"))
       let assert Ok(child) =
-        renewer.start(
-          connection,
-          "lifetime-test",
-          "owner",
-          3000,
-          1000,
-          fn(_, _, _) { Nil },
-        )
+        renewer.start(connection, "lifetime-test", "owner", 3000, 1000)
       process.send(ready, #(child.pid, finish))
       let assert Ok(Nil) = process.receive(finish, 5000)
       // Returning exits normally. A link alone ignores this reason.

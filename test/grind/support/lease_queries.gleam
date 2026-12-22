@@ -1,8 +1,6 @@
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/option.{Some}
 import gleam/result
-import grind/internal/consumer as queue
 import pog
 
 pub fn attempt_count_for(
@@ -23,35 +21,6 @@ pub fn attempt_count_for(
         [count] -> Ok(count)
         _ -> Error(Nil)
       }
-  }
-}
-
-pub fn await_renewal_status(
-  consumer: queue.Consumer,
-  expected: queue.RenewalStatus,
-  checks_remaining: Int,
-) -> Bool {
-  case queue.renewal_status(consumer) {
-    Ok(Some(actual)) ->
-      case actual == expected {
-        True -> True
-        False -> retry_renewal_status(consumer, expected, checks_remaining)
-      }
-    _ -> retry_renewal_status(consumer, expected, checks_remaining)
-  }
-}
-
-pub fn retry_renewal_status(
-  consumer: queue.Consumer,
-  expected: queue.RenewalStatus,
-  checks_remaining: Int,
-) -> Bool {
-  case checks_remaining > 0 {
-    False -> False
-    True -> {
-      process.sleep(10)
-      await_renewal_status(consumer, expected, checks_remaining - 1)
-    }
   }
 }
 

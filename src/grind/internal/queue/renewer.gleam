@@ -11,12 +11,6 @@ import grind/telemetry
 import pog
 import sinal/forwarder.{type Forwarder}
 
-pub type Status {
-  Confirmed
-  Unknown
-  Lost
-}
-
 pub type Message {
   /// Starts renewing a claim's lease. `on_cancel` runs once, from the
   /// renewer, when a renewal sees that a cancellation of this attempt has
@@ -64,7 +58,6 @@ type State {
     lease_ms: Int,
     interval_ms: Int,
     subject: process.Subject(Message),
-    on_status: fn(Int, Int, Status) -> Nil,
     parent_monitor: process.Monitor,
     entries: List(Entry),
   )
@@ -79,17 +72,8 @@ pub fn start(
   owner: String,
   lease_ms: Int,
   interval_ms: Int,
-  on_status: fn(Int, Int, Status) -> Nil,
 ) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
-  start_with_forwarder(
-    connection,
-    queue,
-    owner,
-    lease_ms,
-    interval_ms,
-    on_status,
-    None,
-  )
+  start_with_forwarder(connection, queue, owner, lease_ms, interval_ms, None)
 }
 
 pub fn start_observed(
@@ -98,7 +82,6 @@ pub fn start_observed(
   owner: String,
   lease_ms: Int,
   interval_ms: Int,
-  on_status: fn(Int, Int, Status) -> Nil,
   forwarder: Forwarder,
 ) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
   start_with_forwarder(
@@ -107,7 +90,6 @@ pub fn start_observed(
     owner,
     lease_ms,
     interval_ms,
-    on_status,
     Some(forwarder),
   )
 }
@@ -118,7 +100,6 @@ fn start_with_forwarder(
   owner: String,
   lease_ms: Int,
   interval_ms: Int,
-  on_status: fn(Int, Int, Status) -> Nil,
   forwarder: Option(Forwarder),
 ) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
   let parent = process.self()
@@ -134,7 +115,6 @@ fn start_with_forwarder(
           lease_ms:,
           interval_ms:,
           subject:,
-          on_status:,
           parent_monitor: process.monitor(parent),
           entries: [],
         ),
@@ -270,7 +250,6 @@ fn renew(state: State) -> State {
               measured.call_duration_us,
               None,
             )
-            state.on_status(entry.attempt_id, entry.epoch, Unknown)
           })
           state
         }
@@ -307,13 +286,8 @@ fn renew(state: State) -> State {
                     result.remaining_lease_ms,
                   )
                   case result.status {
-                    attempt.BatchLocked -> entry
-                    attempt.BatchRenewed -> {
-                      state.on_status(entry.attempt_id, entry.epoch, Confirmed)
-                      entry
-                    }
+                    attempt.BatchLocked | attempt.BatchRenewed -> entry
                     attempt.BatchLeaseLost -> {
-                      state.on_status(entry.attempt_id, entry.epoch, Lost)
                       // The entry leaves the renewed set here, so this runs
                       // once per attempt.
                       entry.on_lost()

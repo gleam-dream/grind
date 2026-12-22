@@ -19,7 +19,7 @@ import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
 import grind/support/diagnostics
 import grind/support/env.{mark_database_test_executed, queue_database_url}
-import grind/support/lease_queries.{await_renewal_status}
+import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
   attach_acknowledged_observer, register_sentinel_worker,
@@ -251,7 +251,10 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
     process.receive(gate_entered, within: 5000)
 
   // While it stays blocked, B's lease keeps renewing and B completes.
-  await_renewal_status(consumer, queue.LeaseRenewalConfirmed, 200)
+  let connection = postgres.connection(database)
+  let id_b = job.id_value(handle_b)
+  let assert Ok(expiry_b) = lease_expiration(connection, id_b)
+  await_later_lease_expiry(connection, id_b, expiry_b, 250)
   |> should.equal(True)
   process.send(release_b, ReleaseAttempt)
   process.receive(reply_b, within: 5000) |> should.equal(Ok(Ok(True)))

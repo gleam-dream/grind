@@ -14,9 +14,7 @@ import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/diagnostics
 import grind/support/env.{mark_database_test_executed, queue_database_url}
-import grind/support/lease_queries.{
-  await_later_lease_expiry, await_renewal_status, lease_expiration,
-}
+import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted}
 import grind/support/worker_failure.{AccountMissing}
@@ -311,8 +309,6 @@ fn run_renewal_storage_error_test(database_url: String) -> Nil {
       |> pog.execute(on: connection)
     Nil
   })
-  await_renewal_status(consumer, queue.LeaseRenewalUnknown, 300)
-  |> should.equal(True)
   let assert Ok(#(failed, failure)) =
     diagnostics.await(
       renewals,
@@ -328,8 +324,6 @@ fn run_renewal_storage_error_test(database_url: String) -> Nil {
   let assert Ok(_) =
     pog.query("DROP FUNCTION grind_test_reject_renewal()")
     |> pog.execute(on: connection)
-  await_renewal_status(consumer, queue.LeaseRenewalConfirmed, 300)
-  |> should.equal(True)
   let assert Ok(#(recovered, success)) =
     diagnostics.await(
       renewals,
@@ -425,8 +419,6 @@ fn run_closed_pool_renewal_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Error(queue.QueueBusy))
   let assert Ok(reopened_database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(reopened_database) })
-  await_renewal_status(consumer, queue.LeaseRenewalConfirmed, 300)
-  |> should.equal(True)
   process.send(release, ReleaseAttempt)
   process.receive(reply, within: 5000) |> should.equal(Ok(Ok(True)))
   postgres.state(reopened_database, handle)

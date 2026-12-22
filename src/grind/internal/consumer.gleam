@@ -296,12 +296,6 @@ pub type ProcessError {
   QueueActorExited
 }
 
-pub type RenewalStatus {
-  LeaseRenewalConfirmed
-  LeaseRenewalUnknown
-  LeaseRenewalLost
-}
-
 /// A coordinator's messages. Public so a supervised consumer's stable
 /// `process.Name(Message)` can be created by its owner.
 pub opaque type Message {
@@ -310,8 +304,6 @@ pub opaque type Message {
   BeginShutdown(process.Subject(ShutdownReply))
   ShutdownGraceExpired(Int)
   ReadShutdownState(process.Subject(Bool))
-  RenewalObserved(attempt_id: Int, epoch: Int, status: queue_renewer.Status)
-  ReadRenewalStatus(reply: process.Subject(Option(RenewalStatus)))
   ProcessOne(reply: process.Subject(Result(Bool, ProcessError)))
   AttemptAcknowledging(id: Int, attempt_id: Int, epoch: Int)
   AttemptFinished(
@@ -385,7 +377,7 @@ type ConsumerState {
     lease_duration_ms: Int,
     renewal_interval_ms: Int,
     renewer: process.Subject(queue_renewer.Message),
-    active: List(ActiveAttempt(Completion, RenewalStatus)),
+    active: List(ActiveAttempt(Completion)),
     /// True while a `Poll` timer is already scheduled against
     /// `incarnation_subject` and has not yet fired. `continue_if_idle` is the
     /// sole scheduler and checks this before arming another one, so free
@@ -709,12 +701,6 @@ fn consumer_supervisor(
               attempt_owner,
               lease_duration_ms,
               renewal_interval_ms,
-              fn(attempt_id, epoch, status) {
-                process.send(
-                  incarnation_subject,
-                  RenewalObserved(attempt_id, epoch, status),
-                )
-              },
               postgres.forwarder(database),
             )
             |> result.map_error(string.inspect),
@@ -1012,12 +998,6 @@ pub fn shutdown_state(consumer: Consumer) -> Result(Bool, ProcessError) {
   call_coordinator(consumer, ReadShutdownState)
 }
 
-pub fn renewal_status(
-  consumer: Consumer,
-) -> Result(Option(RenewalStatus), ProcessError) {
-  call_coordinator(consumer, ReadRenewalStatus)
-}
-
 /// Returns the coordinator incarnation owned by this consumer handle.
 pub fn coordinator_pid(consumer: Consumer) -> Result(process.Pid, Nil) {
   let Consumer(subject:, ..) = consumer
@@ -1097,22 +1077,6 @@ fn handle_message(
       }
     ReadShutdownState(reply) -> {
       process.send(reply, state.shutting_down)
-      actor.continue(state)
-    }
-    RenewalObserved(attempt_id, epoch, status) -> {
-      let status = case status {
-        queue_renewer.Confirmed -> LeaseRenewalConfirmed
-        queue_renewer.Unknown -> LeaseRenewalUnknown
-        queue_renewer.Lost -> LeaseRenewalLost
-      }
-      actor.continue(set_renewal_status(state, attempt_id, epoch, status))
-    }
-    ReadRenewalStatus(reply) -> {
-      let status = case state.active {
-        [] -> None
-        [active, ..] -> Some(active.renewal_status)
-      }
-      process.send(reply, status)
       actor.continue(state)
     }
     ProcessOne(reply) -> {
@@ -1347,7 +1311,6 @@ fn activate_claim(
               worker_subject: started.data,
               monitor:,
               completion:,
-              renewal_status: LeaseRenewalConfirmed,
               phase: telemetry.HandlerRunning,
             )
           let state =
@@ -1602,22 +1565,6 @@ fn continue_if_idle(
       }
     }
   }
-}
-
-fn set_renewal_status(
-  state: ConsumerState,
-  attempt_id: Int,
-  epoch: Int,
-  renewal_status: RenewalStatus,
-) -> ConsumerState {
-  let active =
-    queue_active.set_renewal_status(
-      state.active,
-      attempt_id,
-      epoch,
-      renewal_status,
-    )
-  ConsumerState(..state, active:)
 }
 
 fn handle_worker_down(

@@ -396,14 +396,9 @@ fn run_ack_after_database_expiry_test(database_url: String) -> Nil {
     |> pog.execute(on: connection)
   forced_expiry.count |> should.equal(1)
 
-  // No renewal tick has fired yet (lease_duration_ms / 3 is far outside this
-  // test's whole run), so the coordinator's own renewal status is still
-  // whatever the claim left it at. This confirms the ack rejection below
-  // comes from the forced write, not from a renewal loss the coordinator
-  // already detected on its own.
-  queue.renewal_status(consumer)
-  |> should.equal(Ok(Some(queue.LeaseRenewalConfirmed)))
-
+  // No renewal tick fires during this test (lease_duration_ms / 3 is far
+  // outside its whole run). A renewal that lost the lease would stop the
+  // handler, so the rejection below comes from the forced write.
   process.send(release, ReleaseAttempt)
   let assert Ok(Error(queue.QueueProcessFailed(postgres.QueueAckStale(
     proposed,
