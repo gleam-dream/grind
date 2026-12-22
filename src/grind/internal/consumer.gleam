@@ -28,7 +28,6 @@ import grind/internal/diagnostics
 import grind/internal/pool
 import grind/internal/postgres.{type Database}
 import grind/internal/queue/active.{type ActiveAttempt, ActiveAttempt} as queue_active
-import grind/internal/queue/handoff as queue_handoff
 import grind/internal/queue/renewer as queue_renewer
 import grind/internal/queue/settler as queue_settler
 import grind/internal/queue/timing as queue_timing
@@ -253,14 +252,12 @@ pub type StartError {
   NoRegisteredWorkers
   QueueActorStartFailed(actor.StartError)
   QueueSupervisorStartFailed(actor.StartError)
-  QueueActorHandoffFailed
-  QueueSupervisorStopTimedOut
   /// The reserved renewal checkout is bounded by D and runs every L/3.
   /// Require L >= 4D, independent of worker concurrency: renewal batches
   /// the consumer's leases and never queues behind claims or acknowledgements.
   /// The initial claim reply plus a full interval and renewal need at most
   /// 2D + L/3 of bounded storage time, leaving 2D/3 at the minimum.
-  /// Actor handoff and OS scheduling are outside that bound; unavailable
+  /// OS scheduling is outside that bound; unavailable
   /// storage still fails closed through expiry, not automatic replay.
   LeaseTooShortForDeadline(attempted_ms: Int, minimum_ms: Int)
 }
@@ -504,45 +501,6 @@ fn start_configured_consumer(
   // keeps routing to whichever incarnation is currently alive. This bounds
   // atom creation to one name per `Consumer` value, not one per restart.
   let coordinator_name = process.new_name("grind_queue_coordinator")
-  let handoff_reply = process.new_subject()
-  let handoff_pid = queue_handoff.start(handoff_reply, process.self())
-  case process.receive(handoff_reply, within: 5000) {
-    Error(Nil) -> {
-      process.kill(handoff_pid)
-      Error(QueueActorHandoffFailed)
-    }
-    Ok(queue_handoff.HandoffSubjects(actor_ready, stop_handoff)) ->
-      start_configured_consumer_with_handoff(
-        database,
-        workers,
-        queue_name,
-        policy,
-        hooks,
-        coordinator_name,
-        handoff_reply,
-        handoff_pid,
-        actor_ready,
-        stop_handoff,
-      )
-    Ok(queue_handoff.HandoffStarted(_)) -> {
-      process.kill(handoff_pid)
-      Error(QueueActorHandoffFailed)
-    }
-  }
-}
-
-fn start_configured_consumer_with_handoff(
-  database: Database,
-  workers: Registry,
-  queue_name: String,
-  policy: ValidatedPolicy,
-  hooks: Hooks,
-  coordinator_name: process.Name(Message),
-  handoff_reply: process.Subject(queue_handoff.HandoffMessage(Message)),
-  handoff_pid: process.Pid,
-  actor_ready: process.Subject(process.Subject(Message)),
-  stop_handoff: process.Subject(Nil),
-) -> Result(Consumer, StartError) {
   let ValidatedPolicy(maximum_batch_jobs:, shutdown_grace_ms:, ..) = policy
   let supervisor =
     consumer_supervisor(
@@ -553,42 +511,18 @@ fn start_configured_consumer_with_handoff(
       hooks,
       coordinator_name,
       process.new_name("grind_queue_renewals"),
-      fn(subject) { process.send(actor_ready, subject) },
       False,
     )
   case static_supervisor.start(supervisor) {
-    Error(error) -> {
-      process.send(stop_handoff, Nil)
-      process.kill(handoff_pid)
-      Error(QueueSupervisorStartFailed(error))
-    }
+    Error(error) -> Error(QueueSupervisorStartFailed(error))
     Ok(started) ->
-      case process.receive(handoff_reply, within: 5000) {
-        Error(Nil) -> {
-          process.send(stop_handoff, Nil)
-          process.kill(handoff_pid)
-          case stop_consumer_supervisor(started.pid) {
-            Ok(Nil) -> Error(QueueActorHandoffFailed)
-            Error(Nil) -> Error(QueueSupervisorStopTimedOut)
-          }
-        }
-        Ok(queue_handoff.HandoffStarted(subject)) ->
-          Ok(Consumer(
-            subject,
-            started.pid,
-            maximum_batch_jobs,
-            shutdown_grace_ms,
-            process.self(),
-          ))
-        Ok(queue_handoff.HandoffSubjects(_, _)) -> {
-          process.send(stop_handoff, Nil)
-          process.kill(handoff_pid)
-          case stop_consumer_supervisor(started.pid) {
-            Ok(Nil) -> Error(QueueActorHandoffFailed)
-            Error(Nil) -> Error(QueueSupervisorStopTimedOut)
-          }
-        }
-      }
+      Ok(Consumer(
+        process.named_subject(coordinator_name),
+        started.pid,
+        maximum_batch_jobs,
+        shutdown_grace_ms,
+        process.self(),
+      ))
   }
 }
 
@@ -633,7 +567,6 @@ pub fn supervised(
               consumer_hooks.none(),
               coordinator,
               renewal_pool,
-              fn(_subject) { Nil },
               True,
             )
             |> static_supervisor.start
@@ -688,7 +621,6 @@ fn consumer_supervisor(
   hooks: Hooks,
   coordinator_name: process.Name(Message),
   renewal_pool_name: process.Name(pog.Message),
-  on_started: fn(process.Subject(Message)) -> Nil,
   drain_on_exit: Bool,
 ) -> static_supervisor.Builder {
   let ValidatedPolicy(polling:, lease_duration_ms:, ..) = policy
@@ -802,15 +734,7 @@ fn consumer_supervisor(
     |> actor.named(coordinator_name)
   let ValidatedPolicy(shutdown_grace_ms:, ..) = policy
   let child =
-    supervision.worker(fn() {
-      case actor.start(builder) {
-        Error(error) -> Error(error)
-        Ok(started) -> {
-          on_started(started.data)
-          Ok(started)
-        }
-      }
-    })
+    supervision.worker(fn() { actor.start(builder) })
     |> supervision.timeout(shutdown_grace_ms + 2000)
   let supervisor =
     static_supervisor.new(static_supervisor.OneForAll)
