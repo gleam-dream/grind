@@ -24,6 +24,7 @@ import grind/internal/worker as definition
 import grind/support/diagnostics
 import grind/support/env.{unique_test_run_id}
 import grind/support/observers.{detach}
+import grind/support/syncrep
 import grind/telemetry
 import grind/testing
 import grind/worker
@@ -292,7 +293,10 @@ pub fn postgres_a_linked_crash_changes_nothing_then_commits_test() {
     process.kill(process.self())
     Ok(Nil)
   }
+  // The attempt process traps exits; this one stands in for it.
+  process.trap_exits(True)
   fails_then_ends("linked", write, telemetry.EndingFunctionCrashed)
+  process.trap_exits(False)
 }
 
 pub fn postgres_a_hang_changes_nothing_then_commits_test() {
@@ -428,6 +432,45 @@ pub fn postgres_a_data_error_at_the_commit_keeps_the_result_test() {
   count_rows(database, table) |> should.equal(1)
 }
 
+/// The same error from Grind's own receipt insert. The update before it
+/// already accepted the result, so it is not the result's fault either.
+pub fn postgres_a_data_error_after_the_function_keeps_the_result_test() {
+  use database <- with_database
+  let queue = unique("ending-receipt")
+  let trigger = "ending_receipt_" <> int.to_string(unique_test_run_id())
+  let table = rows_table(database, queue)
+  let seen = process.new_subject()
+  let connection = postgres.connection(database)
+  let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
+  let run = fn(sql) {
+    let assert Ok(_) = pog.query(sql) |> pog.execute(on: connection)
+    Nil
+  }
+  run(
+    "CREATE FUNCTION "
+    <> trigger
+    <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM 1 / 0; RETURN NEW; END $$",
+  )
+  run(
+    "CREATE TRIGGER "
+    <> trigger
+    <> " BEFORE INSERT ON grind_job_acknowledgements FOR EACH ROW WHEN (NEW.job_id = "
+    <> int.to_string(id(claimed))
+    <> ") EXECUTE FUNCTION "
+    <> trigger
+    <> "()",
+  )
+  let first = finish(claimed)
+  run("DROP TRIGGER " <> trigger <> " ON grind_job_acknowledgements")
+
+  let assert Error(postgres.QueueEndingFailed(_)) = first
+  state(claimed) |> should.equal(job.Executing)
+  count_rows(database, table) |> should.equal(0)
+  finish(claimed) |> should.equal(Ok(True))
+  state(claimed) |> should.equal(job.Discarded)
+  count_rows(database, table) |> should.equal(1)
+}
+
 // -- Lost commit replies -------------------------------------------------------
 
 pub fn postgres_a_lost_commit_reply_applies_the_write_once_test() {
@@ -480,6 +523,41 @@ pub fn postgres_a_commit_that_never_arrived_is_applied_by_the_retry_test() {
   state(claimed) |> should.equal(job.Discarded)
   drain(seen) |> list.length |> should.equal(2)
   count_rows(claimed.database, table) |> should.equal(1)
+}
+
+/// The COMMIT was sent and cut at the deadline while it waited for a standby
+/// that never answers, so the outcome is unknown rather than failed.
+pub fn postgres_a_commit_cut_at_the_deadline_applies_the_write_once_test() {
+  use database <- with_short_deadline
+  let queue = unique("ending-commit-cut")
+  let table = rows_table(database, queue)
+  let calls = process.new_subject()
+  let connection = postgres.connection(database)
+  syncrep.require_syncrep_cluster_configured(connection)
+  let claimed =
+    claim(
+      database,
+      plain(queue)
+        |> worker.with_ending(fn(transaction, ending) {
+          process.send(calls, Nil)
+          let assert Ok(_) =
+            pog.query("SET LOCAL synchronous_commit = on")
+            |> pog.execute(on: transaction)
+          insert_row(transaction, table, ended.job_id(ending))
+        }),
+      "discard",
+    )
+
+  let assert Error(postgres.QueueAckUnknown(..)) = finish(claimed)
+  let assert Ok(parked) =
+    syncrep.wait_for_syncrep_trigger_backend(connection, 200)
+  let _ = syncrep.terminate_backend(connection, parked)
+  let assert Ok(Nil) = syncrep.wait_for_backend_gone(connection, parked, 500)
+
+  finish(claimed) |> should.equal(Ok(True))
+  state(claimed) |> should.equal(job.Discarded)
+  drain(calls) |> should.equal([Nil])
+  count_rows(database, table) |> should.equal(1)
 }
 
 // -- The transaction it runs in -------------------------------------------------

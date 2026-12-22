@@ -8,6 +8,7 @@
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import grind/internal/ending
 import grind/internal/settlement/declared
 import grind/internal/worker.{type Worker}
 
@@ -27,6 +28,7 @@ type Selection {
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
     settle: Option(declared.Settle),
+    ending: Option(ending.Write),
   )
 }
 
@@ -42,6 +44,7 @@ pub type Selected {
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
     settle: Option(declared.Settle),
+    ending: Option(ending.Write),
   )
 }
 
@@ -80,7 +83,10 @@ pub fn register(
     })
   {
     True -> Error(DuplicateWorker(id:, version:))
-    False ->
+    False -> {
+      // The attempt process carries the ending beside the handler's closure,
+      // so that closure does without it.
+      let handling = worker.Worker(..definition, ending: None)
       Ok(
         Registry(queue:, workers: [
           Selection(
@@ -91,7 +97,7 @@ pub fn register(
             error_version:,
             run: fn(input_version, encoded_input, context, max_payload_bytes) {
               worker.execute_encoded(
-                definition,
+                handling,
                 input_version,
                 encoded_input,
                 context,
@@ -101,10 +107,12 @@ pub fn register(
             timeout_ms: definition.timeout_ms,
             abandonment: definition.abandonment,
             settle: declared.erase(definition),
+            ending: ending.erase(definition),
           ),
           ..workers
         ]),
       )
+    }
   }
 }
 
@@ -167,6 +175,7 @@ pub fn select(
           timeout_ms:,
           abandonment:,
           settle:,
+          ending:,
           ..,
         )) ->
           Ok(Selected(
@@ -177,6 +186,7 @@ pub fn select(
             timeout_ms:,
             abandonment:,
             settle:,
+            ending:,
           ))
         Error(Nil) -> Error(WorkerNotRegistered(id:, version:))
       }

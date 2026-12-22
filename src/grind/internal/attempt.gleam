@@ -10,11 +10,14 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import gleam/time/timestamp
+import grind/internal/application_write
 import grind/internal/attempt/acknowledgement.{type Claim, AckProposal, Claim} as attempt_acknowledgement
 import grind/internal/convert
 import grind/internal/diagnostics
+import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type State}
 import grind/internal/lease
@@ -37,6 +40,7 @@ pub opaque type ClaimedJob {
     run: fn(worker.Context) -> worker.Execution,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
+    ending: Option(ending.Write),
     connection: pog.Connection,
   )
 }
@@ -152,8 +156,9 @@ pub fn execute_claim(
 }
 
 /// The claim once its handler closure has gone to the handler process: the
-/// same fence, policies and connection, without the worker. The attempt
-/// actor keeps this, so a running job's worker lives only in its handler.
+/// same fence, policies, ending function and connection, without the rest of
+/// the worker. The attempt actor keeps this, so a running job's handler lives
+/// only in its own process.
 /// Executing it again is a programming error and panics.
 pub fn handed_off(claimed: ClaimedJob) -> ClaimedJob {
   ClaimedJob(..claimed, run: already_handed_off)
@@ -512,8 +517,7 @@ fn acknowledge_once(
   claimed: ClaimedJob,
   execution: worker.Execution,
 ) -> Result(Bool, postgres.QueueRunError) {
-  let ClaimedJob(claim:, ..) = claimed
-  let Claim(output_version:, error_version:, ..) = claim
+  let Claim(output_version:, error_version:, ..) = claimed.claim
   case execution {
     worker.ExecutedSuccess(actual_version, _) ->
       case actual_version == output_version {
@@ -522,7 +526,7 @@ fn acknowledge_once(
             database,
             queue,
             attempt_owner,
-            claim,
+            claimed,
             execution,
             output_version,
           )
@@ -540,7 +544,7 @@ fn acknowledge_once(
             database,
             queue,
             attempt_owner,
-            claim,
+            claimed,
             execution,
             output_version,
           )
@@ -558,7 +562,7 @@ fn acknowledge_once(
             database,
             queue,
             attempt_owner,
-            claim,
+            claimed,
             execution,
             output_version,
           )
@@ -574,7 +578,7 @@ fn acknowledge_once(
         database,
         queue,
         attempt_owner,
-        claim,
+        claimed,
         execution,
         output_version,
       )
@@ -588,7 +592,7 @@ fn acknowledge_once(
         database,
         queue,
         attempt_owner,
-        claim,
+        claimed,
         execution,
         output_version,
       )
@@ -776,6 +780,7 @@ fn claimed_job(
       run:,
       timeout_ms:,
       abandonment:,
+      ending:,
       ..,
     )) ->
       case
@@ -800,6 +805,7 @@ fn claimed_job(
             },
             timeout_ms:,
             abandonment:,
+            ending:,
             connection: postgres.connection(database),
           ))
         }
@@ -1085,10 +1091,11 @@ fn run_acknowledgement(
   database: Database,
   queue: String,
   attempt_owner: String,
-  claim: Claim,
+  claimed: ClaimedJob,
   execution: worker.Execution,
   expected_output_version: String,
 ) -> Result(Bool, postgres.QueueRunError) {
+  let claim = claimed.claim
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
   let Claim(
@@ -1231,21 +1238,21 @@ fn run_acknowledgement(
   let command_id =
     attempt_acknowledgement.acknowledgement_command_id(id, attempt_id, epoch)
   let started_at = diagnostics.monotonic_us()
-  let measured =
-    store.transaction_measured(connection, fn(transaction) {
-      attempt_acknowledgement.acknowledge_transaction(
-        transaction,
-        queue,
-        attempt_owner,
-        claim,
-        command_id,
-        proposal,
-        execution,
-        expected_output_version,
-      )
-    })
   let reference = diagnostics.queue_ref(queue, attempt_owner)
-  let transaction_result =
+  let acknowledge_in = fn(transaction, end) {
+    attempt_acknowledgement.acknowledge_transaction(
+      transaction,
+      queue,
+      attempt_owner,
+      claim,
+      command_id,
+      proposal,
+      execution,
+      expected_output_version,
+      end,
+    )
+  }
+  let observe = fn(measured) {
     diagnostics.checkout(
       forwarder,
       reference,
@@ -1253,6 +1260,41 @@ fn run_acknowledgement(
       telemetry.MainPool,
       measured,
     )
+  }
+  let transaction_result = case ending_for(claimed, execution) {
+    None ->
+      store.transaction_measured(connection, acknowledge_in(_, None))
+      |> observe
+    Some(write) -> {
+      let end = end_with(database, claim, proposal, write)
+      let acknowledged =
+        application_write.run_linked(
+          within: postgres.statement_deadline_ms(database) + 1000,
+          transaction: fn(committing) {
+            use transaction <- store.transaction_measured(connection)
+            use commit <- result.map(acknowledge_in(transaction, Some(end)))
+            // From here COMMIT may be sent: an acknowledgement ended after
+            // this point has an unknown outcome, not a failed one.
+            process.send(committing, Nil)
+            commit
+          },
+        )
+      case acknowledged {
+        Ok(measured) -> observe(measured)
+        Error(application_write.Cut(committing: True, ..)) ->
+          Error(pog.TransactionQueryError(pog.QueryTimeout))
+        Error(application_write.Cut(committing: False, died:)) ->
+          Error(
+            pog.TransactionRolledBack(
+              postgres.QueueEndingFailed(case died {
+                True -> ending.FunctionCrashed("its process died")
+                False -> ending.FunctionTimedOut
+              }),
+            ),
+          )
+      }
+    }
+  }
   let resolved =
     attempt_acknowledgement.resolve_ack_transaction_result(
       connection,
@@ -1298,6 +1340,11 @@ fn run_acknowledgement(
       Ok(True)
     }
   }
+  case resolved {
+    Error(postgres.QueueEndingFailed(failure)) ->
+      emit_ending_failed(forwarder, claim, queue, attempt_owner, failure)
+    _ -> Nil
+  }
   let outcome = case resolved {
     Ok(commit) ->
       case commit.via_receipt_match {
@@ -1328,6 +1375,103 @@ fn run_acknowledgement(
       ),
     )
   acknowledged
+}
+
+/// The worker's ending function, when acknowledging `execution` can end the
+/// job without success. A retry and a snooze can: a pending cancellation
+/// turns them into a cancelled job. Input that did not decode cannot be
+/// handed to the function.
+fn ending_for(
+  claimed: ClaimedJob,
+  execution: worker.Execution,
+) -> Option(ending.Write) {
+  case execution {
+    worker.ExecutedBusinessFailure(_, _, _, _)
+    | worker.ExecutedRetryable(_, _, _, _)
+    | worker.ExecutedSnoozed(_, _)
+    | worker.ExecutedSnoozeLimitReached(_, _)
+    | worker.ExecutedDiscarded(_)
+    | worker.ExecutedCancelled(_)
+    | worker.ExecutedUnencodable(_, _) -> claimed.ending
+    worker.ExecutedSuccess(_, _)
+    | worker.ExecutedUncertain(_)
+    | worker.ExecutedAbandoned(_, _)
+    | worker.ExecutedInvalidInput(_) -> None
+  }
+}
+
+/// Runs `write` for the state the job's row now has. A retry or a snooze
+/// that no cancellation overrode ends nothing.
+fn end_with(
+  database: Database,
+  claim: Claim,
+  proposal: attempt_acknowledgement.AckProposal,
+  write: ending.Write,
+) -> attempt_acknowledgement.End {
+  let installation = postgres.installation(database)
+  let deadline_ms = postgres.statement_deadline_ms(database)
+  fn(transaction, committed_state, description) {
+    let run = fn(state, cause, encoded_error) {
+      ending.run(
+        transaction,
+        installation,
+        deadline_ms,
+        write,
+        ending.Request(
+          job_id: claim.id,
+          input_version: claim.input_version,
+          encoded_input: claim.encoded_input,
+          attempt: claim.current_attempt,
+          state:,
+          cause:,
+          error_version: claim.error_version,
+          encoded_error:,
+          description: option.unwrap(description, ""),
+          correlation: events.correlation(claim.id, claim.correlation),
+        ),
+      )
+    }
+    case committed_state {
+      "business_failed" ->
+        run(
+          worker.EndedBusinessFailed,
+          observation_failure_cause(proposal.failure_cause),
+          proposal.error,
+        )
+      "runtime_failed" -> run(worker.EndedRuntimeFailed, None, None)
+      "discarded" -> run(worker.EndedDiscarded, None, None)
+      "cancelled" -> run(worker.EndedCancelled, None, None)
+      _ -> Ok(Nil)
+    }
+  }
+}
+
+/// Forwards `[grind, diagnostic, ending_failed]`. The function's own reason
+/// is left out, as free text of the application.
+fn emit_ending_failed(
+  fwd: Forwarder,
+  claim: Claim,
+  queue: String,
+  attempt_owner: String,
+  failure: ending.Failure,
+) -> Nil {
+  let _ =
+    forwarder.emit(
+      fwd,
+      telemetry.ending_failed(),
+      events.job_measurements(),
+      telemetry.EndingFailedMetadata(
+        context: diagnostic_context_from_claim(claim, queue, attempt_owner),
+        failure: case failure {
+          ending.FunctionFailed(_) -> telemetry.EndingFunctionFailed
+          ending.FunctionCrashed(_) -> telemetry.EndingFunctionCrashed
+          ending.FunctionTimedOut -> telemetry.EndingFunctionTimedOut
+          ending.TransactionEnded -> telemetry.EndingTransactionEnded
+          ending.StorageFailed(_) -> telemetry.EndingStorageFailed
+        },
+      ),
+    )
+  Nil
 }
 
 /// Builds and forwards `[grind, job, acknowledged]` from a proven-committed

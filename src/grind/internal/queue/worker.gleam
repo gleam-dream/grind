@@ -375,6 +375,8 @@ fn acknowledge(
         Some(_) -> complete(state, result)
         None -> retry(state, execution, telemetry.RetryAfterFailure)
       }
+    True, Error(postgres.QueueEndingFailed(_)) ->
+      retry(state, execution, telemetry.RetryAfterFailure)
     _, _ -> complete(state, result)
   }
 }
