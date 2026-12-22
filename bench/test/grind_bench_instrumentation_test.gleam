@@ -284,6 +284,8 @@ pub fn slow_ack_delays_real_acknowledgement_test() {
         instrumentation.slow_ack_activations(ledger)
       activations_after - activations_before |> should.equal(1)
       { target_ms >= 350 && target_ms > control_ms + 200 } |> should.be_true
+      // A delay ten times too long would take at least 3500 ms.
+      { target_ms < control_ms + 1750 } |> should.be_true
       mark("bench-instrumentation-real-ack-delay-passed")
     }
   }
