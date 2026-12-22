@@ -7,9 +7,6 @@ import pog
 @external(erlang, "consumer_test_env", "database_url")
 pub fn database_url() -> Result(String, Nil)
 
-@external(erlang, "consumer_test_env", "storage_failure_url")
-pub fn storage_failure_url() -> Result(String, Nil)
-
 @external(erlang, "consumer_effect", "reset")
 pub fn reset_effects() -> Nil
 

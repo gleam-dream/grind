@@ -11,6 +11,8 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
+import grind/internal/submission
+import grind/internal/unique_admission
 import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
@@ -23,6 +25,7 @@ import grind/support/unique_fixture.{unique_test_suffix}
 import grind/telemetry
 import pog
 import sinal
+import sinal/correlation
 
 pub fn postgres_claimed_observation_emission_test() {
   case queue_database_url() {
@@ -71,8 +74,20 @@ fn run_claimed_observation_emission_test(database_url: String) -> Nil {
     })
   use <- exception.defer(fn() { detach(attachment) })
 
-  let assert Ok(handle) =
-    postgres.submit(database, "claimed-emission", definition, 5)
+  let order = "order-" <> unique_test_suffix()
+  let assert Ok(submission.Inserted(handle)) =
+    postgres.admit(
+      database,
+      unique_admission.Spec(
+        queue: "claimed-emission",
+        submission_id: submission.generated_submission_id(),
+        worker: definition,
+        input: 5,
+        availability: submission.Immediately,
+        policy: None,
+        correlation: Some(order),
+      ),
+    )
   let assert Ok(Some(claimed)) =
     attempt.claim_one(
       database,
@@ -91,6 +106,7 @@ fn run_claimed_observation_emission_test(database_url: String) -> Nil {
   metadata.ref.queue |> should.equal("claimed-emission")
   metadata.ref.worker_id |> should.equal("claimed.emission")
   metadata.ref.worker_version |> should.equal("v1")
+  metadata.ref.correlation |> should.equal(correlation.from_key(order))
   metadata.attempt.attempt_id |> should.equal(attempt_id)
   metadata.attempt.epoch |> should.equal(epoch)
   metadata.attempt.attempt |> should.equal(1)

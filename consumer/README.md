@@ -1,6 +1,6 @@
 # Public Grind consumer
 
-This separate Gleam package tests Grind through a local path dependency and public imports only. Its tests cover typed workers and outcomes (`execution_test`), caller-owned codecs (`codec_test`), uniqueness, idempotent IDs and transactional admission (`admission_test`), retry, cancellation and operator recovery (`recovery_test`), transactional resolution (`resolution_transaction_test`), storage failure (`storage_test`), pruning (`retention_test`), observations (`observation_test`) and test support (`testing_test`).
+This separate Gleam package tests Grind through a local path dependency and public imports only. Its tests cover typed workers and outcomes (`execution_test`), retry and operator recovery (`recovery_test`), transactional resolution (`resolution_transaction_test`) and queue statistics (`statistics_test`).
 
 The synthetic payment effect is an ETS table keyed by the caller's idempotency key (`test/consumer_effect.erl`). `fault_proxy.gleam` and `grind_fault_proxy.erl` link the repository's test-only TCP proxy for the lost-commit-reply cases.
 
