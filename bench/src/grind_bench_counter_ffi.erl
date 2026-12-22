@@ -8,14 +8,9 @@
 %% counter of ledger-write failures -- read back by
 %% `grind_bench/audit`'s partial I6 check via `value(-1)`.
 -module(grind_bench_counter_ffi).
--export([reset/1, next/1, value/1, reset_all/0]).
+-export([next/1, value/1, reset_all/0]).
 
 -define(TABLE, grind_bench_counters).
-
-reset(Key) ->
-    ensure_table(),
-    ets:insert(?TABLE, {Key, 0}),
-    nil.
 
 reset_all() ->
     ensure_table(),

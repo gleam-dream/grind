@@ -2,21 +2,11 @@
 //// completion observer, audits): pog calls with a generous timeout that
 //// survive a pgo pool restart.
 ////
-//// A harness query used to run with pog's 5 s default timeout on a pool
-//// shared by the 10 ms completion observer and the drain poller. Under
-//// heavy machine load a query can run close to that deadline; pgo arms the
-//// deadline at checkout and cancels it asynchronously at checkin, and a
-//// deadline message that arrives after its connection was checked in or
-//// replaced can crash pgo's pool process. While the pool restarts its name
-//// is unregistered, so a concurrent query exits with `noproc`. That is the
-//// bench L3 crash seen once while nine package gates ran in parallel. It is
-//// a property of the harness's plain pog usage, not of Grind's own storage
-//// calls, which check out connections through Grind's bounded FFI.
-////
-//// The harness now gives the observer and the drain poller separate pools,
-//// runs every bookkeeping query with a 60 s timeout, so no deadline fires
-//// near a slow query's completion, and retries a query that exits with
-//// `noproc` for up to 5 s, counting each retry in `pool_restart_retries`.
+//// pgo arms a query's deadline at checkout and cancels it asynchronously at
+//// checkin, so a late deadline message can crash pgo's pool process. While the
+//// pool restarts, a concurrent query exits with `noproc`. The 60 s timeout
+//// keeps deadlines away from slow queries, and a query that exits with
+//// `noproc` is retried for up to 5 s, counted in `pool_restart_retries`.
 
 import exception
 import gleam/dynamic.{type Dynamic}

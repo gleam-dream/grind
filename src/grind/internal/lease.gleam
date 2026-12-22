@@ -1,5 +1,5 @@
 //// The lease-fencing predicates and the quarantine scan shared by
-//// `grind/postgres` (the public, cross-queue `quarantine_expired` sweep)
+//// `grind/internal/postgres` (the cross-queue `quarantine_expired` sweep)
 //// and `grind/internal/attempt` (the per-poll scan `attempt.claim_one`
 //// runs before claiming). See each function's own doc comment for the
 //// invariant it enforces.
@@ -29,9 +29,8 @@ pub fn live_lease_predicate(now_expression: String) -> String {
 
 /// The complement of `live_lease_predicate`: true once the lease has
 /// already expired at the given time expression. Used by the quarantine
-/// scan that looks for abandoned attempts. Kept as its own mirrored
-/// fragment (rather than `NOT (` <> live_lease_predicate <> `)`) so the
-/// production SQL text is unchanged by this extraction. Same trust
+/// scan that looks for abandoned attempts. Its own fragment
+/// rather than `NOT (` <> live_lease_predicate <> `)`. Same trust
 /// requirement as `live_lease_predicate`: `now_expression` is spliced in
 /// verbatim and must be trusted SQL, never user input.
 pub fn expired_lease_predicate(now_expression: String) -> String {

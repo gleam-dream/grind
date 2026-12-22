@@ -11,10 +11,10 @@ set -euo pipefail
 # `bench/results/<date>-<commit>/` (item 13's own provenance requirement);
 # raw per-tick JSONL stays gitignored under that directory's own `raw/`.
 #
-# Not scripts/bench-postgres.sh: that script is bench's own gate (mutation
+# Not scripts/bench-smoke.sh: that script is bench's own gate (mutation
 # tests + one 1k-job smoke run) and is never meant to run the full matrix.
 # This script starts its own disposable cluster the same way, but never
-# touches scripts/bench-postgres.sh or scripts/test-postgres.sh.
+# touches scripts/bench-smoke.sh or scripts/test-postgres.sh.
 #
 # Usage: scripts/bench-matrix.sh [l1|l7|l2|l3|l4|l5|l6|all]  (default: all)
 
