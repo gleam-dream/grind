@@ -450,14 +450,14 @@ fn run_ack_receipt_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("result-8")))
 }
 
-pub fn postgres_manual_batch_reports_acknowledged_prefix_test() {
+pub fn postgres_processing_error_leaves_other_jobs_alone_test() {
   case queue_database_url() {
     Error(Nil) -> Nil
-    Ok(database_url) -> run_batch_partial_error_test(database_url)
+    Ok(database_url) -> run_processing_error_test(database_url)
   }
 }
 
-fn run_batch_partial_error_test(database_url: String) -> Nil {
+fn run_processing_error_test(database_url: String) -> Nil {
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -512,21 +512,22 @@ fn run_batch_partial_error_test(database_url: String) -> Nil {
     |> pog.execute(on: connection)
   let assert Ok(policy) =
     queue.default_policy()
-    |> queue.with_maximum_batch_jobs(3)
     |> queue.with_manual_polling
     |> queue.validate_policy
   let assert Ok(consumer) = queue.start(database, workers, policy)
   use <- exception.defer(fn() { queue.stop(consumer) })
 
-  queue.process_available(consumer)
-  |> should.equal(queue.BatchStopped(
-    acknowledged_before_error: 1,
-    error: queue.QueueProcessFailed(postgres.QueueCodecMismatch(
-      kind: worker.OutputCodec,
-      expected: "partial-output-v2",
-      actual: "partial-output-v1",
-    )),
-  ))
+  queue.process_one(consumer) |> should.equal(Ok(True))
+  queue.process_one(consumer)
+  |> should.equal(
+    Error(
+      queue.QueueProcessFailed(postgres.QueueCodecMismatch(
+        kind: worker.OutputCodec,
+        expected: "partial-output-v2",
+        actual: "partial-output-v1",
+      )),
+    ),
+  )
   postgres.state(database, first) |> should.equal(Ok(job.Succeeded))
   postgres.state(database, incompatible)
   |> should.equal(Ok(job.ContractMismatch))
