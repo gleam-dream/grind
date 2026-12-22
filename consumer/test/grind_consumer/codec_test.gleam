@@ -35,7 +35,6 @@ pub fn a_validating_codec_rejects_before_and_after_the_handler_test() {
           "output codec rejected the handler's output: amount must not be negative",
         )),
       )
-      env.mark("consumer-validating-codec-passed")
     }
   }
 }

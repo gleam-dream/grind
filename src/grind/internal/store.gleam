@@ -1,7 +1,7 @@
 //// The shared, checkout-guarded storage-call wrappers every Grind module
 //// that touches PostgreSQL funnels through — the one source of truth for
 //// `execute_safely`/`call_safely`/`transaction_safely` and the transaction
-//// wrappers `grind/postgres` and `grind/internal/unique_admission` both
+//// wrappers `grind/internal/postgres` and `grind/internal/unique_admission` both
 //// call into.
 
 import pog

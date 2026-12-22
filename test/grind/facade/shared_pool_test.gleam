@@ -15,9 +15,7 @@ import grind
 import grind/facade/support.{int_codec, pool_config, unique}
 import grind/internal/postgres
 import grind/job
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/worker
 import pog
 
@@ -112,7 +110,7 @@ pub fn facade_shared_pool_keeps_the_application_search_path_test() {
       |> should.equal(1)
 
       let assert Ok(_) = grind.stop(jobs)
-      mark_database_test_executed("facade-shared-pool-search-path-passed")
+      Nil
     }
   }
 }
@@ -175,7 +173,7 @@ pub fn facade_start_refuses_consumers_on_an_unmigrated_schema_test() {
       grind.await(jobs, grind.handle(admission), within: duration.seconds(10))
       |> should.equal(Ok(grind.Succeeded(3)))
       let assert Ok(_) = grind.stop(jobs)
-      mark_database_test_executed("facade-start-refuses-unmigrated-passed")
+      Nil
     }
   }
 }
@@ -219,7 +217,7 @@ pub fn facade_startup_migration_runs_before_the_consumers_test() {
           process.new_name("startup_grind_again"),
         )
       let assert Ok(_) = grind.stop(again)
-      mark_database_test_executed("facade-startup-migration-passed")
+      Nil
     }
   }
 }

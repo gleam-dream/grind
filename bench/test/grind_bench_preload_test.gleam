@@ -159,74 +159,6 @@ fn preload_encode_input(
   }
 }
 
-/// A preloaded row is behaviorally identical to a `postgres.submit`-admitted
-/// one for the same worker/queue/input shape: `state` is `queued` for both,
-/// `max_attempts` comes from the worker's own metadata (`7`, not a
-/// hardcoded `20`), and the `input` JSON text is built through
-/// `worker.encode_input` -- the same public codec `postgres.submit` itself
-/// uses -- rather than a hand-rolled string.
-pub fn preloaded_row_matches_submit_shape_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_preloaded_row_matches_submit_shape(url)
-  }
-}
-
-fn run_preloaded_row_matches_submit_shape(url: String) -> Nil {
-  let database = setup_database(url)
-  use <- exception.defer(fn() { teardown(database, url) })
-  let config = grind_bench.default_config(url)
-  let assert Ok(ledger) = grind_bench.start_ledger_pool(config)
-  let assert Ok(worker_def) =
-    bench_worker.build(ledger, "bench-preload-shape-echo")
-  let assert Ok(worker_def) = worker.with_max_attempts(worker_def, 7)
-  let meta = worker.metadata(worker_def)
-
-  let assert Ok(pairs) =
-    preload.preload(
-      database,
-      "bench-preload-shape",
-      meta,
-      preload_encode_input(worker_def),
-      [preload.immediate(4321, 0)],
-      1,
-    )
-  let assert [#(4321, preloaded_job_id)] = pairs
-
-  let assert Ok(row) = fetch_row(database, preloaded_job_id)
-  let #(state, _input_text, max_attempts) = row
-  state |> should.equal("queued")
-  max_attempts |> should.equal(7)
-
-  mark("bench-preload-matches-submit-shape-passed")
-}
-
-fn fetch_row(
-  database: postgres.Database,
-  job_id: Int,
-) -> Result(#(String, String, Int), Nil) {
-  let connection = postgres.connection(database)
-  let query =
-    pog.query(
-      "SELECT state, input::text, max_attempts FROM grind_jobs WHERE id = $1",
-    )
-    |> pog.parameter(pog.int(job_id))
-    |> pog.returning({
-      use state <- decode.field(0, decode.string)
-      use input_text <- decode.field(1, decode.string)
-      use max_attempts <- decode.field(2, decode.int)
-      decode.success(#(state, input_text, max_attempts))
-    })
-  case pog.execute(query, connection) {
-    Ok(returned) ->
-      case returned.rows {
-        [row] -> Ok(row)
-        _ -> Error(Nil)
-      }
-    Error(_) -> Error(Nil)
-  }
-}
-
 /// Item 12's own explicit ask: "a test comparing a preloaded row against a
 /// real `postgres.submit` row column by column, excluding ids and
 /// timestamps." Uses `to_jsonb(t) - '<col>' - ...` in SQL, not a hardcoded
@@ -247,6 +179,8 @@ fn run_column_by_column_comparison(url: String) -> Nil {
   let assert Ok(ledger) = grind_bench.start_ledger_pool(config)
   let assert Ok(worker_def) =
     bench_worker.build(ledger, "bench-preload-column-compare")
+  // Not the default, so a hardcoded attempt limit would show.
+  let assert Ok(worker_def) = worker.with_max_attempts(worker_def, 7)
   let meta = worker.metadata(worker_def)
   let queue_name = "bench-preload-column-compare"
 

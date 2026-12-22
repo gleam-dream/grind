@@ -52,10 +52,8 @@ pub fn public_consumer_observes_claimed_test() {
       claim.ref.job_id |> should.equal(job.id(handle))
       claim.ref.correlation |> should.equal(order)
       claim.previous_state |> should.equal(job.Queued)
-      env.mark("consumer-observes-claimed-passed")
       let assert Ok(initial) = process.receive(capacity, within: 5000)
       initial.maximum |> should.equal(10)
-      env.mark("consumer-observes-capacity-passed")
       let _ = sinal.detach(claimed_handler)
       let _ = sinal.detach(capacity_handler)
       Nil
@@ -88,7 +86,6 @@ pub fn public_consumer_observes_acknowledged_test() {
       ack.ref.correlation |> should.equal(order)
       ack.committed_state |> should.equal(job.Succeeded)
       ack.confirmation |> should.equal(telemetry.Replied)
-      env.mark("consumer-observes-acknowledged-passed")
       let _ = sinal.detach(handler)
       Nil
     }

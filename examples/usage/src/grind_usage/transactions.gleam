@@ -66,5 +66,4 @@ pub fn run(url: String) -> Nil {
   let assert Ok(grind.Succeeded(6)) = grind.await(jobs, fresh, within:)
 
   io.println("transactions: one job committed, one rolled back")
-  support.mark("usage-transactions-passed")
 }

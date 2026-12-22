@@ -14,9 +14,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  database_url, mark_database_test_executed, quarantine_url, queue_database_url,
-}
+import grind/support/env.{database_url, quarantine_url, queue_database_url}
 import grind/support/observers.{detach}
 import grind/support/submissions.{
   unique_test_worker, unique_test_worker_versioned,
@@ -97,7 +95,6 @@ fn run_claimed_observation_emission_test(database_url: String) -> Nil {
   metadata.attempt.epoch |> should.equal(epoch)
   metadata.attempt.attempt |> should.equal(1)
   metadata.previous_state |> should.equal(public_job.Queued)
-  mark_database_test_executed("claimed-observation-emission-passed")
 }
 
 pub fn postgres_claimed_observation_absent_when_nothing_due_test() {
@@ -169,9 +166,6 @@ fn run_claimed_observation_absent_when_nothing_due_test(
   sentinel_id |> should.equal(job.id_value(sentinel_handle))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(sentinel_id)
-  mark_database_test_executed(
-    "claimed-observation-absent-when-nothing-due-passed",
-  )
 }
 
 pub fn postgres_quarantined_observation_emission_test() {
@@ -270,7 +264,6 @@ fn run_quarantined_observation_emission_test(database_url: String) -> Nil {
 
   postgres.state(database, handle_a) |> should.equal(Ok(job.Uncertain))
   postgres.state(database, handle_b) |> should.equal(Ok(job.Uncertain))
-  mark_database_test_executed("quarantined-observation-emission-passed")
 }
 
 pub fn postgres_quarantined_observation_reports_a_replay_test() {
@@ -390,7 +383,6 @@ fn run_quarantined_observation_replay_test(database_url: String) -> Nil {
     })
     |> pog.execute(on: connection)
   returned.rows |> should.equal([#(0, 1, True)])
-  mark_database_test_executed("quarantined-observation-replay-passed")
 }
 
 pub fn postgres_quarantined_observation_absent_when_nothing_expired_test() {
@@ -471,7 +463,6 @@ fn run_quarantined_observation_absent_test(database_url: String) -> Nil {
   |> should.equal(Ok(None))
   let assert Ok(#(_, sentinel_metadata)) = process.receive(signal, within: 5000)
   sentinel_metadata.ref.job_id |> should.equal(claimed_id)
-  mark_database_test_executed("quarantined-observation-absent-passed")
 }
 
 type OrderingEvent {
@@ -542,7 +533,6 @@ fn run_claimed_precedes_acknowledged_test(database_url: String) -> Nil {
   let assert Ok(AcknowledgedOrderingEvent(acknowledged_attempt_id)) =
     process.receive(signal, within: 5000)
   claimed_attempt_id |> should.equal(acknowledged_attempt_id)
-  mark_database_test_executed("claimed-precedes-acknowledged-ordering-passed")
 }
 
 // -- Cross-version quarantine coverage --------------------------------------
@@ -612,9 +602,6 @@ fn run_quarantine_covers_unregistered_worker_version_test(
     Ok(job.ReconciliationRequired(
       "expired attempt requires outcome reconciliation",
     )),
-  )
-  mark_database_test_executed(
-    "quarantine-covers-unregistered-worker-version-passed",
   )
 }
 
@@ -733,6 +720,4 @@ fn run_quarantine_expired_global_test(database_url: String) -> Nil {
   // Nothing left to quarantine now.
   postgres.quarantine_expired(database, limit: 10) |> should.equal(Ok(0))
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
-
-  mark_database_test_executed("quarantine-expired-global-operation-passed")
 }

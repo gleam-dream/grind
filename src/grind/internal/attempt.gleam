@@ -4,12 +4,6 @@
 //// `acknowledge` commits the proposed outcome through the same attempt
 //// fence `claim_one` established. The acknowledgement transaction and
 //// receipt matching live in `grind/internal/attempt/acknowledgement`.
-//// `grind/postgres` keeps the shared
-//// `QueueRunError`/`AckRejection` result types this module's public
-//// functions return, plus the `connection`/`forwarder`
-//// accessors this module reads a `Database` through, since `Database` is
-//// opaque outside `grind/postgres` (which defines it) and this module
-//// cannot pattern-match its fields directly.
 
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -843,7 +837,7 @@ fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
 /// Called only after the claim's own fenced `UPDATE ... RETURNING` already
 /// returned that row — an autocommitted statement, so a returned row is
 /// already the proof of commit. Never blocks the caller: see
-/// `grind/observation`'s module documentation for the forwarder's delivery
+/// `grind/telemetry`'s module documentation for the forwarder's delivery
 /// semantics.
 fn emit_claimed(
   fwd: Forwarder,

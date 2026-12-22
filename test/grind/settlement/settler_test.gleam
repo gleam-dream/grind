@@ -15,9 +15,7 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, unique_test_run_id,
-}
+import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/worker
 import pog
 
@@ -71,7 +69,6 @@ pub fn postgres_job_abandoned_while_no_node_ran_is_settled_at_start_test() {
         |> pog.returning(decode.field(0, decode.int, decode.success))
         |> pog.execute(on: postgres.connection(database))
       returned.rows |> should.equal([1])
-      mark_database_test_executed("settler-settles-at-start")
     }
   }
 }

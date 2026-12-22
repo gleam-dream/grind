@@ -19,9 +19,7 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{
-  mark_database_test_executed, queue_database_url, repeatable_read_url,
-}
+import grind/support/env.{queue_database_url, repeatable_read_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, DroppedSignal, OverflowGateEntered,
@@ -144,10 +142,6 @@ fn run_acknowledged_observation_overflow_reports_dropped_test(
 
   postgres.state(database, handle_a) |> should.equal(Ok(job.Succeeded))
   postgres.state(database, handle_b) |> should.equal(Ok(job.Succeeded))
-  mark_database_test_executed("diagnostic-blocked-overflow-does-not-stall")
-  mark_database_test_executed(
-    "acknowledged-observation-overflow-reports-dropped-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_raising_handler_test() {
@@ -206,9 +200,6 @@ fn run_acknowledged_observation_raising_handler_test(
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("raising-7")))
-  mark_database_test_executed(
-    "acknowledged-observation-raising-handler-outcome-unchanged-passed",
-  )
 }
 
 pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
@@ -315,7 +306,6 @@ fn run_forwarder_crash_loop_test(database_url: String) -> Nil {
   // zero further deliveries — a `Temporary` child's exhausted subtree is
   // never restarted, so observations do not quietly come back on their own.
   drain_subject_count(observed, 0) |> should.equal(0)
-  mark_database_test_executed("forwarder-crash-loop-pool-survives-passed")
 }
 
 pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
@@ -442,10 +432,6 @@ fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
   )
   |> should.equal(Ok(True))
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
-
-  mark_database_test_executed(
-    "acknowledged-observation-reconciled-on-sequential-duplicate-passed",
-  )
 }
 
 pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
@@ -636,7 +622,4 @@ fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
   event_1.command_id |> should.equal(event_2.command_id)
   event_1.committed_state |> should.equal(public_job.Succeeded)
   event_2.committed_state |> should.equal(public_job.Succeeded)
-  mark_database_test_executed(
-    "acknowledged-observation-reconciled-on-concurrent-duplicate-passed",
-  )
 }

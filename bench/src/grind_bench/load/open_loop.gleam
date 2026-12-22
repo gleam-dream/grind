@@ -120,8 +120,6 @@ pub fn run_open_loop(
   run.admitted
 }
 
-// -- L2: polling cost --------------------------------------------------------
-
 /// Idle pollers against zero, 100k or a million retained rows. Report call counts
 /// and execution time per call separately; constant counts do not establish
 /// constant scan cost. This scenario submits no bench-tracked jobs.
@@ -237,11 +235,8 @@ pub fn run_l2(
   report.reduced_audit_and_report(ledger, database, "l2", log_lines_before)
 }
 
-// -- L3: open-loop latency ---------------------------------------------------
-
 /// Open-loop arrival at `arrival_per_sec` for `duration_ms`, against a
-/// fixed 4-consumer x C10 shape (the plan's own fixed point for this
-/// scenario), then a full drain and the standard I1-I7 audit (no
+/// fixed 4-consumer x C10 shape, then a full drain and the standard I1-I7 audit (no
 /// relaxation -- this is an ordinary healthy run, just paced by arrival
 /// rather than preloaded). Reports per-job insert->finish and
 /// start->ack percentiles plus handler duration, claim-to-start latency and

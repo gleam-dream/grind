@@ -93,7 +93,6 @@ pub fn run(url: String) -> Nil {
 
   io.println("uncertain: two uncertain jobs resolved")
   settled(url)
-  support.mark("usage-uncertain-passed")
 }
 
 /// An agent run that stops mid-way. Its timeout holds it uncertain, and its

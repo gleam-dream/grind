@@ -12,8 +12,7 @@ import grind/support/concurrency.{
   spawn_submit,
 }
 import grind/support/env.{
-  database_url, mark_database_test_executed, monotonic_ms, schema_concurrent_url,
-  unique_test_run_id,
+  database_url, monotonic_ms, schema_concurrent_url, unique_test_run_id,
 }
 import grind/support/migration_fixtures.{
   latest_migration, schema_marker_max_version,
@@ -80,7 +79,6 @@ fn run_concurrent_migrators_test(database_url: String) -> Nil {
   // which is what would show up here had the advisory lock not actually
   // serialised the two concurrent migrators against each step.
   marker.rows |> should.equal([5])
-  mark_database_test_executed("migrate-concurrent-migrators-single-marker")
 }
 
 /// Red-first proof of the coordinator review's `ensure_schema_exists` fix:
@@ -163,7 +161,6 @@ fn run_concurrent_schema_creation_test(base_url: String) -> Nil {
   process.receive(result_b, within: 10_000) |> should.equal(Ok(Ok(Nil)))
 
   schema_marker_max_version(connection_a) |> should.equal(15)
-  mark_database_test_executed("migrate-concurrent-schema-creation-both-succeed")
 }
 
 /// Polls (bounded) until exactly two other backends are genuinely blocked
@@ -274,7 +271,6 @@ fn run_migration_deadline_long_step_test(database_url: String) -> Nil {
   // deadline, never the pool's own 4000ms `statement_deadline_ms`.
   { elapsed_ms >= 6000 } |> should.equal(True)
   { elapsed_ms < 9000 } |> should.equal(True)
-  mark_database_test_executed("migration-deadline-long-step-succeeds-passed")
 }
 
 fn migration_lock_timeout_probe_migration() -> migrations.Migration {
@@ -408,6 +404,4 @@ fn run_migration_step_lock_timeout_test(database_url: String) -> Nil {
     |> pog.execute(on: postgres.connection(main_database))
   let assert [lock_timeout_after] = returned.rows
   lock_timeout_after |> should.equal("0")
-
-  mark_database_test_executed("migration-lock-timeout-unavailable-passed")
 }

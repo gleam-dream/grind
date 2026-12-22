@@ -81,7 +81,6 @@ pub fn two_typed_workers_run_from_one_runtime_test() {
       grind.await(jobs, doubled, within:)
       |> should.equal(Ok(grind.Succeeded(42)))
       env.synthetic_effect_count("order/1") |> should.equal(1)
-      env.mark("two-worker-consumer-passed")
     }
   }
 }
@@ -110,7 +109,6 @@ pub fn a_handler_reads_its_job_context_test() {
         grind.submit(jobs, job.new(probe, 1))
       process.receive(seen, within: 10_000)
       |> should.equal(Ok(#(job.id(handle), 1)))
-      env.mark("consumer-observes-context-passed")
     }
   }
 }

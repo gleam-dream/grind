@@ -1,4 +1,4 @@
-//// Pure uniqueness policy values for `grind/postgres`'s admission transaction.
+//// Pure uniqueness policy values for the admission transaction.
 ////
 //// The policy/key/period values below never touch PostgreSQL: they only
 //// build and validate the typed description of a uniqueness policy — which
@@ -9,7 +9,7 @@
 //// path returns (`Admission`, `Conflict`, `SubmitError`,
 //// `PendingSubmission`) and the stable submission identity
 //// (`SubmissionId`) used to make a retried admission command idempotent
-//// live in `grind/submission` instead — they apply to plain `submit`/
+//// live in `grind/internal/submission` instead — they apply to plain `submit`/
 //// `submit_at` too, which never touch a uniqueness policy at all.
 
 import gleam/option.{type Option, None, Some}
@@ -143,8 +143,6 @@ pub fn policy(
   Policy(key:, scope:, period:, states:)
 }
 
-// -- Internal accessors used only by grind/postgres ------------------------
-
 /// The key's contract string and its encoded JSON text, given the input
 /// already admitted and the submitting worker's own input codec version and
 /// encoded text (reused for `FullInput` rather than re-encoding). `Error`
@@ -194,7 +192,7 @@ pub fn policy_fields(policy: Policy(input)) -> PolicyFields(input) {
 }
 
 /// The persisted state strings a policy's `States` group admits, in Grind's
-/// own vocabulary (`grind/job.State`, lower-cased).
+/// own vocabulary (`grind/internal/job.State`, lower-cased).
 pub fn eligible_states(states: States) -> List(String) {
   case states {
     Incomplete -> ["queued", "scheduled", "retryable", "executing", "uncertain"]
@@ -210,8 +208,6 @@ pub fn eligible_states(states: States) -> List(String) {
   }
 }
 
-// -- Stable string labels for the admission request fingerprint ------------
-//
 // These have no SQL meaning; they are only embedded in the request
 // fingerprint (`grind/internal/unique_admission`) so a retried
 // `SubmissionId` with a changed scope/period/states/action is detected as a

@@ -65,7 +65,6 @@ pub fn a_handler_writes_the_application_tables_on_the_shared_pool_test() {
       |> should.equal(Ok(grind.Succeeded(1)))
       count(db, table) |> should.equal(1)
       count(db, "public." <> table) |> should.equal(1)
-      env.mark("consumer-shared-pool-passed")
     }
   }
 }
@@ -89,7 +88,6 @@ pub fn consumers_wait_for_a_current_schema_test() {
         |> grind.with_worker(echo_job)
         |> grind.start(process.new_name("consumer_unmigrated"))
       { required > 0 } |> should.be_true
-      env.mark("consumer-schema-not-migrated-passed")
     }
   }
 }

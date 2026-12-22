@@ -82,7 +82,7 @@ pub fn public_consumer_retry_and_running_cancellation_test() {
       |> should.equal(Ok(grind.CancellationRequested))
       let assert Ok(grind.Cancelled(_)) =
         grind.await(jobs, cancelled, within: duration.seconds(10))
-      env.mark("consumer-retry-and-cancellation-passed")
+      Nil
     }
   }
 }
@@ -154,7 +154,6 @@ pub fn public_consumer_effect_crash_uncertainty_audited_recovery_test() {
       |> should.equal(Ok(admin.AlreadyApplied(job.Succeeded)))
       grind.outcome(jobs, handle) |> should.equal(Ok(grind.Succeeded(receipt)))
       env.synthetic_effect_count(key) |> should.equal(1)
-      env.mark("consumer-uncertainty-audited-recovery-passed")
     }
   }
 }
@@ -167,7 +166,6 @@ pub fn public_consumer_cancellation_preserves_uncertainty_test() {
     Ok(url) -> {
       cancellation_and_uncertainty(url, True)
       cancellation_and_uncertainty(url, False)
-      env.mark("consumer-cancellation-preserves-uncertainty-passed")
     }
   }
 }

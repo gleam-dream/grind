@@ -14,7 +14,7 @@ pub fn an_unreachable_database_fails_start_test() {
         grind.new(env.pool(url))
         |> grind.with_connect_timeout(duration.seconds(1))
         |> grind.start(process.new_name("consumer_unreachable"))
-      env.mark("consumer-storage-failure-passed")
+      Nil
     }
   }
 }

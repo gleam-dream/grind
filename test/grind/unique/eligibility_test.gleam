@@ -11,7 +11,7 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
 import grind/support/unique_rows.{force_job_state}
@@ -86,8 +86,6 @@ fn run_submit_unique_queue_scope_test(database_url: String) -> Nil {
     )
   submission.conflict_job_id(conflict) |> should.equal(job.id_value(handle_q1))
   submission.conflict_queue(conflict) |> should.equal(queue_1)
-
-  mark_database_test_executed("unique-queue-scope-passed")
 }
 
 /// Force each of the 11 persisted states by raw SQL and
@@ -213,8 +211,6 @@ fn run_state_eligibility_matrix_test(database_url: String) -> Nil {
       }
     })
   })
-
-  mark_database_test_executed("unique-state-eligibility-matrix-passed")
 }
 
 /// A live transition through a real, manually-driven
@@ -315,6 +311,4 @@ fn run_state_live_transition_test(database_url: String) -> Nil {
   |> should.equal(job.id_value(handle))
   submission.conflict_state(conflict_after_success)
   |> should.equal(job.Succeeded)
-
-  mark_database_test_executed("unique-state-live-transition-passed")
 }

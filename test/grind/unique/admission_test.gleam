@@ -7,7 +7,7 @@ import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
-import grind/support/env.{database_url, mark_database_test_executed}
+import grind/support/env.{database_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
 import grind/support/unique_rows.{RawInput, encode_raw_input, raw_input_decoder}
@@ -99,8 +99,6 @@ fn run_submit_unique_pre_storage_rejection_test(database_url: String) -> Nil {
     policy,
   )
   |> should.equal(Error(submission.EmptyQueueName))
-
-  mark_database_test_executed("unique-pre-storage-rejections-passed")
 }
 
 pub fn postgres_submit_unique_admits_and_detects_existing_conflict_test() {
@@ -169,8 +167,6 @@ fn run_submit_unique_existing_conflict_test(database_url: String) -> Nil {
       policy,
     )
   job.id_value(other_handle) |> should.not_equal(job.id_value(handle))
-
-  mark_database_test_executed("unique-admission-existing-conflict-passed")
 }
 
 pub fn postgres_submit_unique_json_equality_matches_postgres_jsonb_test() {
@@ -268,7 +264,7 @@ fn run_submit_unique_json_equality_test(database_url: String) -> Nil {
   let assert Ok(submission.Inserted(_)) =
     admit("non-empty", json.object([#("a", json.int(1))]))
 
-  mark_database_test_executed("unique-json-equality-cases-passed")
+  Nil
 }
 
 pub fn postgres_submit_unique_scopes_key_to_worker_identity_test() {
@@ -369,7 +365,7 @@ fn run_submit_unique_worker_identity_test(database_url: String) -> Nil {
       policy,
     )
 
-  mark_database_test_executed("unique-worker-identity-isolation-passed")
+  Nil
 }
 
 pub fn postgres_submit_unique_ignores_plain_submitted_rows_test() {
@@ -413,5 +409,5 @@ fn run_submit_unique_plain_submit_test(database_url: String) -> Nil {
       policy,
     )
 
-  mark_database_test_executed("unique-plain-submit-non-participation-passed")
+  Nil
 }

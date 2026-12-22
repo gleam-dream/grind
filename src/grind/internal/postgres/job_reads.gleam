@@ -9,7 +9,7 @@ import grind/internal/store
 import grind/internal/worker.{type Worker}
 import pog
 
-/// Internal mirror; `grind/postgres` owns the documented public errors.
+/// Internal mirror; `grind.ReadError` is the documented public error.
 pub type JobReadError {
   JobReadQueryFailed(pog.QueryError)
   JobNotFound

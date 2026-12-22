@@ -55,7 +55,6 @@ pub fn drain_runs_due_jobs_on_demand_test() {
       )
       |> should.equal(Ok(1))
       grind.outcome(jobs, handle) |> should.equal(Ok(grind.Succeeded("paid c")))
-      env.mark("consumer-testing-support-passed")
     }
   }
 }
