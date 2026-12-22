@@ -22,10 +22,10 @@ pub fn postgres_automatic_queue_skips_incompatible_job_test() {
   }
 }
 
-pub fn postgres_queue_policy_limits_jobs_per_tick_test() {
+pub fn postgres_manual_polling_runs_one_job_per_call_in_order_test() {
   case queue_database_url() {
     Error(Nil) -> Nil
-    Ok(database_url) -> run_queue_batch_policy_test(database_url)
+    Ok(database_url) -> run_manual_polling_test(database_url)
   }
 }
 
@@ -209,7 +209,7 @@ fn run_automatic_wakeup_test(database_url: String) -> Nil {
   mark_database_test_executed("automatic-wakeup-database-deadline-passed")
 }
 
-fn run_queue_batch_policy_test(database_url: String) -> Nil {
+fn run_manual_polling_test(database_url: String) -> Nil {
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -231,19 +231,18 @@ fn run_queue_batch_policy_test(database_url: String) -> Nil {
   let assert Ok(third) = postgres.submit(database, "batch-policy", increment, 3)
   let assert Ok(policy) =
     queue.default_policy()
-    |> queue.with_maximum_batch_jobs(2)
     |> queue.with_manual_polling
     |> queue.validate_policy
   let assert Ok(consumer) = queue.start(database, workers, policy)
   use <- exception.defer(fn() { queue.stop(consumer) })
 
-  queue.process_available(consumer)
-  |> should.equal(queue.BatchCompleted(2))
+  queue.process_one(consumer) |> should.equal(Ok(True))
+  queue.process_one(consumer) |> should.equal(Ok(True))
   postgres.state(database, first) |> should.equal(Ok(job.Succeeded))
   postgres.state(database, second) |> should.equal(Ok(job.Succeeded))
   postgres.state(database, third) |> should.equal(Ok(job.Queued))
-  queue.process_available(consumer)
-  |> should.equal(queue.BatchCompleted(1))
+  queue.process_one(consumer) |> should.equal(Ok(True))
+  queue.process_one(consumer) |> should.equal(Ok(False))
   postgres.state(database, third) |> should.equal(Ok(job.Succeeded))
   mark_database_test_executed("queue-batch-policy-passed")
 }

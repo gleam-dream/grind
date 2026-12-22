@@ -6,7 +6,7 @@
 //// `start` a `Consumer` for a `grind/postgres` `Database` and a
 //// `grind/registry` `Registry`. With automatic polling, the consumer claims due
 //// jobs into every free slot up to `maximum_concurrency`. With manual polling,
-//// the caller drives it with `process_one` or `process_available`. Each
+//// the caller drives it with `process_one`. Each
 //// attempt holds a database-time lease that a separate pool renews. `stop`
 //// drains running handlers and pending acknowledgements, up to the shutdown
 //// grace, then stops the consumer's process tree.
@@ -43,7 +43,6 @@ pub opaque type Consumer {
   Consumer(
     subject: process.Subject(Message),
     supervisor_pid: process.Pid,
-    maximum_batch_jobs: Int,
     shutdown_grace_ms: Int,
     owner_pid: process.Pid,
   )
@@ -51,7 +50,7 @@ pub opaque type Consumer {
 
 /// How a consumer discovers newly-due work: `PollEvery` schedules its own
 /// recurring `Poll` message on this timer; `Manual` schedules none, and a
-/// caller drives each attempt through `process_one`/`process_available` instead.
+/// caller drives each attempt through `process_one` instead.
 pub type Polling {
   PollEvery(interval_ms: Int)
   Manual
@@ -61,23 +60,6 @@ pub type Polling {
 pub type QueuePolicy {
   QueuePolicy(
     polling: Polling,
-    /// Upper bound on how many jobs one `process_available` call processes
-    /// before returning control to the caller — a manual-mode batch size,
-    /// nothing else. It has no effect on automatic (`PollEvery`) polling,
-    /// which always tries to claim into every free slot up to
-    /// `maximum_concurrency` and backs off to `polling`'s interval only once
-    /// a claim finds nothing (see `grind/queue`'s module-level automatic
-    /// polling behavior). The default is 1, so `process_available`
-    /// handles exactly one job per call unless raised with
-    /// `with_maximum_batch_jobs`; a caller relying on `process_available` to
-    /// drain a manual-mode backlog rather than calling `process_one` in its
-    /// own loop needs to raise this explicitly. The default is kept at 1,
-    /// not raised, so that `default_policy`'s manual-mode behavior stays the
-    /// conservative, explicit-opt-in shape it always has been (one call, one
-    /// job, one typed result) rather than a surprising multi-job batch a
-    /// caller did not ask for; `default_policy`'s own `maximum_concurrency`
-    /// is 1 for the identical reason.
-    maximum_batch_jobs: Int,
     maximum_concurrency: Int,
     lease_duration_ms: Int,
     shutdown_grace_ms: Int,
@@ -87,7 +69,6 @@ pub type QueuePolicy {
 pub fn default_policy() -> QueuePolicy {
   QueuePolicy(
     polling: PollEvery(250),
-    maximum_batch_jobs: 1,
     maximum_concurrency: 1,
     lease_duration_ms: 30_000,
     shutdown_grace_ms: 5000,
@@ -139,19 +120,9 @@ pub fn with_poll_interval(
 
 /// Disables automatic polling: the started consumer schedules no `Poll`
 /// timer of its own, and a caller must drive each attempt through
-/// `process_one`/`process_available` instead.
+/// `process_one` instead.
 pub fn with_manual_polling(policy: QueuePolicy) -> QueuePolicy {
   QueuePolicy(..policy, polling: Manual)
-}
-
-/// Sets the manual-mode batch size `process_available` processes per call.
-/// Has no effect on automatic (`PollEvery`) polling — see the field's doc
-/// comment on `QueuePolicy`.
-pub fn with_maximum_batch_jobs(
-  policy: QueuePolicy,
-  maximum_batch_jobs: Int,
-) -> QueuePolicy {
-  QueuePolicy(..policy, maximum_batch_jobs:)
 }
 
 /// Sets the maximum number of live worker children owned by this consumer.
@@ -183,7 +154,6 @@ pub fn with_shutdown_grace(
 
 pub type PolicyError {
   PollIntervalMustBePositive
-  MaximumBatchJobsMustBePositive
   MaximumConcurrencyMustBePositive
   LeaseDurationMustBePositive
   ShutdownGraceMustBeNonNegative
@@ -192,7 +162,6 @@ pub type PolicyError {
 pub opaque type ValidatedPolicy {
   ValidatedPolicy(
     polling: Polling,
-    maximum_batch_jobs: Int,
     maximum_concurrency: Int,
     lease_duration_ms: Int,
     shutdown_grace_ms: Int,
@@ -210,7 +179,6 @@ pub fn validate_policy(
 ) -> Result(ValidatedPolicy, PolicyError) {
   let QueuePolicy(
     polling:,
-    maximum_batch_jobs:,
     maximum_concurrency:,
     lease_duration_ms:,
     shutdown_grace_ms:,
@@ -222,26 +190,21 @@ pub fn validate_policy(
   case polling_ok {
     False -> Error(PollIntervalMustBePositive)
     True ->
-      case maximum_batch_jobs > 0 {
-        False -> Error(MaximumBatchJobsMustBePositive)
+      case maximum_concurrency > 0 {
+        False -> Error(MaximumConcurrencyMustBePositive)
         True ->
-          case maximum_concurrency > 0 {
-            False -> Error(MaximumConcurrencyMustBePositive)
+          case lease_duration_ms > 0 {
+            False -> Error(LeaseDurationMustBePositive)
             True ->
-              case lease_duration_ms > 0 {
-                False -> Error(LeaseDurationMustBePositive)
+              case shutdown_grace_ms >= 0 {
+                False -> Error(ShutdownGraceMustBeNonNegative)
                 True ->
-                  case shutdown_grace_ms >= 0 {
-                    False -> Error(ShutdownGraceMustBeNonNegative)
-                    True ->
-                      Ok(ValidatedPolicy(
-                        polling:,
-                        maximum_batch_jobs:,
-                        maximum_concurrency:,
-                        lease_duration_ms:,
-                        shutdown_grace_ms:,
-                      ))
-                  }
+                  Ok(ValidatedPolicy(
+                    polling:,
+                    maximum_concurrency:,
+                    lease_duration_ms:,
+                    shutdown_grace_ms:,
+                  ))
               }
           }
       }
@@ -376,14 +339,6 @@ type ProcessOneResponse {
   ProcessOneActorDown(process.Down)
 }
 
-/// Reports acknowledged outcomes before a later attempt in the same poll fails.
-/// The count excludes the failed call; its error can still describe an
-/// operational disposition that was committed for that job.
-pub type BatchOutcome {
-  BatchCompleted(processed: Int)
-  BatchStopped(acknowledged_before_error: Int, error: ProcessError)
-}
-
 type ConsumerState {
   ConsumerState(
     database: Database,
@@ -452,7 +407,7 @@ type ConsumerState {
 
 /// Starts a supervised consumer with local bounded concurrency. Attempts own
 /// their acknowledgements; a reserved pool and independent actor renew leases.
-/// Manual mode is driven by process_one/process_available. Shutdown drains
+/// Manual mode is driven by process_one. Shutdown drains
 /// handlers and pending acknowledgements before stopping the entire tree.
 pub fn start(
   database: Database,
@@ -501,7 +456,7 @@ fn start_configured_consumer(
   // keeps routing to whichever incarnation is currently alive. This bounds
   // atom creation to one name per `Consumer` value, not one per restart.
   let coordinator_name = process.new_name("grind_queue_coordinator")
-  let ValidatedPolicy(maximum_batch_jobs:, shutdown_grace_ms:, ..) = policy
+  let ValidatedPolicy(shutdown_grace_ms:, ..) = policy
   let supervisor =
     consumer_supervisor(
       database,
@@ -519,7 +474,6 @@ fn start_configured_consumer(
       Ok(Consumer(
         process.named_subject(coordinator_name),
         started.pid,
-        maximum_batch_jobs,
         shutdown_grace_ms,
         process.self(),
       ))
@@ -871,30 +825,6 @@ fn wait_for_process_one(
           Error(QueueActorExited)
         }
         True -> wait_for_process_one(actor_pid, monitor, selector)
-      }
-  }
-}
-
-/// Processes up to the configured batch size (`maximum_batch_jobs`),
-/// stopping when no due job remains.
-pub fn process_available(consumer: Consumer) -> BatchOutcome {
-  let Consumer(maximum_batch_jobs:, ..) = consumer
-  run_batch_from(consumer, maximum_batch_jobs, 0)
-}
-
-fn run_batch_from(
-  consumer: Consumer,
-  remaining_jobs: Int,
-  acknowledged: Int,
-) -> BatchOutcome {
-  case remaining_jobs > 0 {
-    False -> BatchCompleted(acknowledged)
-    True ->
-      case process_one(consumer) {
-        Error(error) -> BatchStopped(acknowledged, error)
-        Ok(False) -> BatchCompleted(acknowledged)
-        Ok(True) ->
-          run_batch_from(consumer, remaining_jobs - 1, acknowledged + 1)
       }
   }
 }
