@@ -36,7 +36,7 @@ The example below uses these direct dependencies. Commit `gleam.toml` and
 
 ```toml
 [dependencies]
-grind = ">= 0.3.0 and < 0.4.0"
+grind = ">= 0.4.0 and < 0.5.0"
 gleam_stdlib = ">= 0.70.0 and < 2.0.0"
 gleam_erlang = ">= 1.0.0 and < 2.0.0"
 gleam_otp = ">= 1.0.0 and < 2.0.0"
