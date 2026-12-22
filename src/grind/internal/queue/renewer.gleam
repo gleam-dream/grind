@@ -3,7 +3,7 @@
 
 import gleam/erlang/process
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option, None}
 import gleam/otp/actor
 import grind/internal/attempt
 import grind/internal/diagnostics
@@ -52,7 +52,7 @@ type Entry {
 type State {
   State(
     connection: pog.Connection,
-    forwarder: Option(Forwarder),
+    forwarder: Forwarder,
     queue: String,
     owner: String,
     lease_ms: Int,
@@ -72,35 +72,7 @@ pub fn start(
   owner: String,
   lease_ms: Int,
   interval_ms: Int,
-) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
-  start_with_forwarder(connection, queue, owner, lease_ms, interval_ms, None)
-}
-
-pub fn start_observed(
-  connection: pog.Connection,
-  queue: String,
-  owner: String,
-  lease_ms: Int,
-  interval_ms: Int,
   forwarder: Forwarder,
-) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
-  start_with_forwarder(
-    connection,
-    queue,
-    owner,
-    lease_ms,
-    interval_ms,
-    Some(forwarder),
-  )
-}
-
-fn start_with_forwarder(
-  connection: pog.Connection,
-  queue: String,
-  owner: String,
-  lease_ms: Int,
-  interval_ms: Int,
-  forwarder: Option(Forwarder),
 ) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
   let parent = process.self()
   actor.new_with_initialiser(1000, fn(subject) {
@@ -229,17 +201,14 @@ fn renew(state: State) -> State {
           list.map(eligible, fn(entry) { entry.fence }),
           state.lease_ms,
         )
-      let result = case state.forwarder {
-        None -> measured.value
-        Some(fwd) ->
-          diagnostics.checkout(
-            fwd,
-            diagnostics.queue_ref(state.queue, state.owner),
-            telemetry.LeaseRenewal,
-            telemetry.ReservedPool,
-            measured,
-          )
-      }
+      let result =
+        diagnostics.checkout(
+          state.forwarder,
+          diagnostics.queue_ref(state.queue, state.owner),
+          telemetry.LeaseRenewal,
+          telemetry.ReservedPool,
+          measured,
+        )
       case result {
         Error(_) -> {
           list.each(eligible, fn(entry) {
@@ -311,30 +280,21 @@ fn emit_renewal(
   duration_us: Int,
   remaining_lease_ms: Option(Int),
 ) -> Nil {
-  case state.forwarder {
-    None -> Nil
-    Some(fwd) -> {
-      let phase = case entry.phase {
-        Running -> telemetry.HandlerRunning
-        Acknowledging(_) | CompletionBudgetFinished | OwnershipLost ->
-          telemetry.AcknowledgementPending
-      }
-      let _ =
-        forwarder.emit(
-          fwd,
-          telemetry.renewal(),
-          telemetry.RenewalMeasurements(
-            count: 1,
-            duration_us:,
-            remaining_lease_ms:,
-          ),
-          telemetry.RenewalMetadata(
-            context: attempt.fence_context(entry.fence),
-            phase:,
-            outcome:,
-          ),
-        )
-      Nil
-    }
+  let phase = case entry.phase {
+    Running -> telemetry.HandlerRunning
+    Acknowledging(_) | CompletionBudgetFinished | OwnershipLost ->
+      telemetry.AcknowledgementPending
   }
+  let _ =
+    forwarder.emit(
+      state.forwarder,
+      telemetry.renewal(),
+      telemetry.RenewalMeasurements(count: 1, duration_us:, remaining_lease_ms:),
+      telemetry.RenewalMetadata(
+        context: attempt.fence_context(entry.fence),
+        phase:,
+        outcome:,
+      ),
+    )
+  Nil
 }
