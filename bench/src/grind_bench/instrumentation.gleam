@@ -25,6 +25,7 @@
 //// insert fast.
 
 import gleam/dynamic/decode
+import gleam/float
 import gleam/int
 import gleam/list
 import gleam/result
@@ -87,12 +88,6 @@ pub fn drop_lease_log(
     grind_connection,
     "DROP TRIGGER IF EXISTS bench_lease_log_trg ON " <> jobs,
   )
-}
-
-pub fn truncate_lease_log(
-  ledger: pog.Connection,
-) -> Result(Nil, pog.QueryError) {
-  exec(ledger, "TRUNCATE grind_bench.bench_lease_log")
 }
 
 /// Per-renewal headroom in milliseconds: `old_lease_expires_at - <the
@@ -171,7 +166,7 @@ pub fn install_slow_ack(
 ) -> Result(Nil, pog.QueryError) {
   let acks = qualify(grind_schema, "grind_job_acknowledgements")
   let function_name = qualify(grind_schema, "bench_slow_ack_fn")
-  let delay_seconds_literal = float_literal_ms(delay_ms)
+  let delay_seconds = float.to_string(int.to_float(delay_ms) /. 1000.0)
   let function_sql =
     "CREATE OR REPLACE FUNCTION "
     <> function_name
@@ -179,7 +174,7 @@ pub fn install_slow_ack(
     <> "IF EXISTS (SELECT 1 FROM grind_bench.bench_slow_ack_targets t WHERE t.job_id = NEW.job_id) THEN "
     <> "PERFORM nextval('grind_bench.bench_slow_ack_activations'); "
     <> "PERFORM nextval(format('%I.%I', TG_TABLE_SCHEMA, 'bench_slow_ack_target_' || NEW.job_id)::regclass); PERFORM pg_sleep("
-    <> delay_seconds_literal
+    <> delay_seconds
     <> "); END IF; RETURN NEW; END; $$ LANGUAGE plpgsql"
   let trigger_sql =
     "CREATE TRIGGER bench_slow_ack_trg BEFORE INSERT ON "
@@ -189,23 +184,6 @@ pub fn install_slow_ack(
     <> "()"
   use Nil <- result.try(exec(grind_connection, function_sql))
   exec(grind_connection, trigger_sql)
-}
-
-/// `delay_ms` as a PostgreSQL `double precision` seconds literal
-/// (`pg_sleep` takes seconds) -- e.g. `800` -> `"0.800"`. Always 3 decimal
-/// places, integer millisecond precision throughout this module.
-pub fn float_literal_ms(delay_ms: Int) -> String {
-  let whole = delay_ms / 1000
-  let remainder = delay_ms % 1000
-  let remainder_str = case remainder < 10 {
-    True -> "00" <> int.to_string(remainder)
-    False ->
-      case remainder < 100 {
-        True -> "0" <> int.to_string(remainder)
-        False -> int.to_string(remainder)
-      }
-  }
-  int.to_string(whole) <> "." <> remainder_str
 }
 
 pub fn drop_slow_ack(

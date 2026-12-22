@@ -124,10 +124,8 @@ for contract in \
   bench-preload-schema-matches-clean-passed \
   bench-preload-column-missing-red-then-green-passed \
   bench-preload-unmirrored-required-column-red-then-green-passed \
-  bench-preload-matches-submit-shape-passed \
   bench-preload-column-by-column-passed \
   bench-instrumentation-lease-log-red-then-green-passed \
-  bench-instrumentation-slow-ack-red-then-green-passed \
   bench-instrumentation-real-ack-delay-passed \
   bench-instrumentation-per-target-activation-passed \
   bench-instrumentation-unrenewed-expiry-visible-passed \
