@@ -124,7 +124,7 @@ getenv(Name) ->
         Value -> {ok, unicode:characters_to_binary(Value)}
     end.
 
-%% Sets the harness's own exit code -- `scripts/bench-postgres.sh`'s smoke
+%% Sets the harness's own exit code -- `scripts/bench-smoke.sh`'s smoke
 %% step relies on this to fail the gate when the audit itself fails, since a
 %% Gleam program run via `gleam run` otherwise always exits 0.
 halt(Code) ->

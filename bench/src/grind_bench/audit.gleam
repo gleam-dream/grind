@@ -413,7 +413,7 @@ pub fn check_no_ledger_write_errors(
 /// `GRIND_BENCH_POSTGRES_LOG`, which slices by line count rather than
 /// timestamp so no `log_line_prefix` configuration is required) for
 /// deadlocks, lock waits, or ERROR-severity lines. "Attributable to Grind"
-/// here means: this disposable cluster (`scripts/bench-postgres.sh`) runs
+/// here means: this disposable cluster (`scripts/bench-smoke.sh`) runs
 /// nothing else, so any such line during the run's own window is Grind's
 /// (or the bench harness's own SQL against Grind's schema).
 ///
