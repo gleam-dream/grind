@@ -58,7 +58,7 @@ pub fn postgres_consumer_stop_reports_active_work_after_grace_test() {
   }
 }
 
-pub fn postgres_forced_stop_releases_worker_and_pool_then_recovers_test() {
+pub fn postgres_forced_stop_releases_worker_and_pool_test() {
   case queue_database_url() {
     Error(Nil) -> Nil
     Ok(database_url) -> run_forced_stop_pool_cleanup_test(database_url)
@@ -360,11 +360,8 @@ fn poll_leftover_grind_backends(
 }
 
 /// Forced shutdown (grace 0) releases both the worker process and Grind's
-/// own connection pool, and a fresh pool/consumer on the same pool name
-/// recovers the orphaned attempt as `Uncertain` with no second invocation —
-/// the same no-replay contract as every other owner-loss recovery path,
-/// now exercised across a real pool close/reopen rather than only a killed
-/// owner process.
+/// own connection pool. `grind/queue/recovery_test` proves what a fresh
+/// consumer then does with the orphaned attempt.
 fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
   let settings = postgres.settings(database_url)
   let assert Ok(validated) = postgres.validate(settings)
@@ -413,7 +410,6 @@ fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
     postgres.submit(database, "forced-stop-cleanup", definition, 44)
-  let job_id = job.id_value(handle)
   let assert Ok(policy) =
     queue.default_policy()
     |> queue.with_shutdown_grace(0)
@@ -459,29 +455,6 @@ fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
   let assert Ok(leftover) =
     poll_leftover_grind_backends(observer_connection, 300)
   leftover |> should.equal(0)
-
-  let assert Ok(reopened) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(reopened) })
-  postgres.state(reopened, handle) |> should.equal(Ok(job.Executing))
-
-  let assert Ok(new_consumer) = queue.start(reopened, workers, manual_policy())
-  use <- exception.defer(fn() {
-    let _ = queue.stop(new_consumer)
-    Nil
-  })
-  // Drives expiry at the database boundary rather than sleeping past the
-  // original lease duration.
-  let assert Ok(forced_expiry) =
-    pog.query(
-      "UPDATE grind_jobs SET lease_expires_at = clock_timestamp() - interval '1 millisecond' WHERE id = $1 AND state = 'executing'",
-    )
-    |> pog.parameter(pog.int(job_id))
-    |> pog.execute(on: observer_connection)
-  forced_expiry.count |> should.equal(1)
-
-  queue.process_one(new_consumer) |> should.equal(Ok(False))
-  postgres.state(reopened, handle) |> should.equal(Ok(job.Uncertain))
-  process.receive(invocations, within: 0) |> should.equal(Error(Nil))
 }
 
 fn run_automatic_drain_test(database_url: String) -> Nil {

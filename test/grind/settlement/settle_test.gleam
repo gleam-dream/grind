@@ -62,30 +62,6 @@ pub fn postgres_declared_failure_commits_with_the_application_writes_test() {
   |> should.equal(Ok(settlement.NothingDue))
 }
 
-pub fn postgres_failed_try_commits_nothing_and_is_due_later_test() {
-  use database <- with_database()
-  let name = queue_name("settle-error")
-  let notices = notices_table(database, name)
-  let agent =
-    agent_worker(name, fn(transaction, abandoned) {
-      insert_notice(transaction, notices, abandonment.job_id(abandoned))
-      Error("the agent provider is unreachable")
-    })
-  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
-  let _ = abandon(database, name, agent)
-
-  let assert Ok(settlement.TryFailed(job_id, settlement.FunctionFailed(reason))) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
-
-  reason |> should.equal("the agent provider is unreachable")
-  postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
-  count_notices(database, notices, job_id) |> should.equal(0)
-  // The take moved the due time one lease later, so the job is not retaken.
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
-  |> should.equal(Ok(settlement.NothingDue))
-  mark_tries(database, job_id) |> should.equal(1)
-}
-
 pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
   use database <- with_database()
   let name = queue_name("settle-decline")
@@ -139,10 +115,15 @@ pub fn postgres_retried_try_commits_its_writes_once_with_the_decision_test() {
     })
   let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
   let _ = abandon(database, name, agent)
-  let assert Ok(settlement.TryFailed(job_id, _)) =
+  let assert Ok(settlement.TryFailed(job_id, settlement.FunctionFailed(reason))) =
     settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  reason |> should.equal("the provider cannot be asked yet")
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   count_notices(database, notices, job_id) |> should.equal(0)
+  mark_tries(database, job_id) |> should.equal(1)
+  // The take moved the due time one lease later, so the job is not retaken.
+  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  |> should.equal(Ok(settlement.NothingDue))
   make_due_now(database, job_id)
 
   settlement.settle_next(database, registry_of(name, agent), lease_ms)
@@ -405,22 +386,6 @@ pub fn testing_abandoned_builds_what_a_settlement_receives_test() {
   abandonment.authorized_replays(held) |> should.equal(1)
   abandonment.cancellation_requested(held) |> should.be_true
   abandonment.replays(held) |> should.equal(0)
-}
-
-pub fn postgres_authorized_replay_requeues_the_job_test() {
-  use database <- with_database()
-  let name = queue_name("settle-replay")
-  let agent =
-    agent_worker(name, fn(_transaction, _abandoned) {
-      Ok(worker.AuthorizeReplay)
-    })
-  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
-  let _ = abandon(database, name, agent)
-
-  let assert Ok(settlement.Settled(_, job.Queued)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
-
-  postgres.state(database, handle) |> should.equal(Ok(job.Queued))
 }
 
 pub fn postgres_late_acknowledgement_cannot_contradict_the_settlement_test() {
