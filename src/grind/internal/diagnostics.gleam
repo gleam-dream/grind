@@ -68,7 +68,22 @@ pub fn claim_failed(
   error: pog.QueryError,
   duration_us: Int,
 ) -> Nil {
-  let failure = case error {
+  let _ =
+    forwarder.emit(
+      fwd,
+      telemetry.claim_failed(),
+      telemetry.ClaimFailedMeasurements(count: 1, duration_us:),
+      telemetry.ClaimFailedMetadata(
+        queue:,
+        stage:,
+        failure: failure_kind(error),
+      ),
+    )
+  Nil
+}
+
+pub fn failure_kind(error: pog.QueryError) -> telemetry.FailureKind {
+  case error {
     pog.QueryTimeout -> telemetry.TimedOut
     pog.ConnectionUnavailable -> telemetry.ConnectionUnavailable
     pog.ConstraintViolated(..) | pog.PostgresqlError(..) -> telemetry.Rejected
@@ -76,12 +91,4 @@ pub fn claim_failed(
     | pog.UnexpectedArgumentType(..)
     | pog.UnexpectedResultType(..) -> telemetry.UnexpectedResult
   }
-  let _ =
-    forwarder.emit(
-      fwd,
-      telemetry.claim_failed(),
-      telemetry.ClaimFailedMeasurements(count: 1, duration_us:),
-      telemetry.ClaimFailedMetadata(queue:, stage:, failure:),
-    )
-  Nil
 }

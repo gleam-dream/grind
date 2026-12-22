@@ -362,11 +362,11 @@
   ])
 
   #section(title: "Observations", lead: [Durable rows establish outcomes; events explain transitions and runtime pressure.], body: [
-    #answers(title: "Typed Sinal observations", responsibility: [Publish payload-free lifecycle evidence and bounded operational diagnostics.], interface: [Seventeen grind.telemetry descriptors, typed metadata codecs and measurement builders.], interactions: [A supervised forwarder receives bounded producer messages and delivers through Sinal outside database callbacks.], invariants: [Lifecycle events require commit reply or matching receipt. submit_in and pure reconcile_submission emit no admitted event; resolve_uncertain_in emits no resolved event; a committed declared settlement emits one. Diagnostics do not grant commit authority. Metadata excludes inputs/outputs, raw SQL/settings/exception terms.], failure: [Default forwarder capacity is 1024; events may drop or duplicate. Ordering is per producer only, monotonic time is local, subscriber failure cannot block queue correctness. Missing event does not imply missing job.])
+    #answers(title: "Typed Sinal observations", responsibility: [Publish payload-free lifecycle evidence and bounded operational diagnostics.], interface: [Eighteen grind.telemetry descriptors, typed metadata codecs and measurement builders.], interactions: [A supervised forwarder receives bounded producer messages and delivers through Sinal outside database callbacks.], invariants: [Lifecycle events require commit reply or matching receipt. submit_in and pure reconcile_submission emit no admitted event; resolve_uncertain_in emits no resolved event; a committed declared settlement emits one. Diagnostics do not grant commit authority. Metadata excludes inputs/outputs, raw SQL/settings/exception terms.], failure: [Default forwarder capacity is 1024; events may drop or duplicate. Ordering is per producer only, monotonic time is local, subscriber failure cannot block queue correctness. Missing event does not imply missing job.])
     #md-table(2, ([Family], [Descriptors],
       [Job lifecycle (8)], [admitted, claimed, quarantined, acknowledged, resolved, cancellation_decided, released, contract_mismatch_recorded],
       [Pruning (2)], [completed, failed],
-      [Diagnostics (7)], [renewal, acknowledgement, acknowledgement_retry, checkout, claim_failed, capacity, settlement],
+      [Diagnostics (8)], [renewal, acknowledgement, acknowledgement_retry, checkout, claim_failed, parking_failed, capacity, settlement],
     ))
     #points([Acknowledgement/resolution observations distinguish Replied and Reconciled and report the actual receipt disposition. A retry may publish another observation of the same commit. Consume stable identities when deduplicating operational counts.])
     #points([Renewal reports signed database lease headroom at measurement, not delivery. Checkout reports actual unclamped wait; nested storage wrappers do not double-count checkout. Capacity includes pending ACK occupancy. Native diagnostic enum codecs reject unknown stored labels.])
@@ -382,6 +382,7 @@
       [acknowledgement_retry], [Retry number, delay and time pending; the handler is not rerun],
       [checkout], [Actual pool wait, checkout candidates and full storage-call duration, labelled by operation and main or reserved pool],
       [claim_failed], [Quarantine-scan or candidate-claim failure with a sanitized error kind],
+      [parking_failed], [A claimed job whose codec contract no longer matches and whose parking write returned an error, with the stored and registered versions and a sanitized error kind; unless that write committed, lease-expiry recovery later treats the job as abandoned, although its handler never ran],
       [capacity], [Local maximum, active, handler-running, ACK-pending and available slots, and draining status],
       [settlement], [A try declined, superseded by another holder, failed and due again with its reason, or committed with an unknown reply, with the job, its abandoned attempt and the try count; an applied decision is the resolved event],
     ))

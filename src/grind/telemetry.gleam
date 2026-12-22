@@ -17,7 +17,7 @@
 //// `[grind, prune, completed]` and `[grind, prune, failed]` report one
 //// pruner batch. Diagnostic events, named `[grind, diagnostic, <event>]`,
 //// report renewal, acknowledgement, retry, checkout, claim-failure,
-//// capacity and settlement details; they do not imply a committed state.
+//// parking-failure, capacity and settlement details; they do not imply a committed state.
 ////
 //// Events go through the runtime's bounded forwarder (1,024 in flight by
 //// default), so a slow handler never stalls a consumer. Delivery is
@@ -997,6 +997,24 @@ pub type ClaimFailedMetadata {
   ClaimFailedMetadata(queue: QueueRef, stage: Operation, failure: FailureKind)
 }
 
+/// `[grind, diagnostic, parking_failed]` metadata: a claimed attempt whose
+/// stored codec version no longer matches the registered worker, and that
+/// could not be confirmed parked as `contract_mismatch`. Its handler never
+/// ran. Unless the write committed and only its reply was lost, the job stays
+/// executing until its lease expires, and is then recovered as an abandoned
+/// attempt: held uncertain, or replayed if its worker allows that.
+/// `expected_version` is what was stored; `actual_version` is what the
+/// registered worker declares.
+pub type ParkingFailedMetadata {
+  ParkingFailedMetadata(
+    context: AttemptContext,
+    kind: job.CodecKind,
+    expected_version: String,
+    actual_version: String,
+    failure: FailureKind,
+  )
+}
+
 /// One local ledger snapshot. Active = running + ack_pending; available =
 /// maximum - active. Pending acknowledgements continue to occupy capacity.
 pub type CapacityMeasurements {
@@ -1169,6 +1187,15 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
     ["grind", "diagnostic", "claim_failed"],
     claim_failed_measurements_fields(),
     claim_failed_metadata_fields(),
+  )
+}
+
+/// `[grind, diagnostic, parking_failed]`, one per job of the failed write.
+pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
+  sinal.event(
+    ["grind", "diagnostic", "parking_failed"],
+    job_measurement_fields(),
+    parking_failed_metadata_fields(),
   )
 }
 
@@ -1382,15 +1409,39 @@ fn claim_failed_measurements_fields() -> fields.Fields(ClaimFailedMeasurements) 
 fn claim_failed_metadata_fields() -> fields.Fields(ClaimFailedMetadata) {
   use queue <- fields.include(queue_ref_fields(), get: fn(m) { m.queue })
   use stage <- fields.include(operation_field("stage"), get: fn(m) { m.stage })
-  use failure <- fields.include(
-    fields.enum(
-      "failure",
-      [TimedOut, ConnectionUnavailable, Rejected, UnexpectedResult],
-      failure_kind_to_string,
-    ),
-    get: fn(m) { m.failure },
-  )
+  use failure <- fields.include(failure_field(), get: fn(m) { m.failure })
   fields.success(ClaimFailedMetadata(queue:, stage:, failure:))
+}
+
+fn failure_field() -> fields.Fields(FailureKind) {
+  fields.enum(
+    "failure",
+    [TimedOut, ConnectionUnavailable, Rejected, UnexpectedResult],
+    failure_kind_to_string,
+  )
+}
+
+fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
+  use context <- fields.include(attempt_context_fields(), get: fn(m) {
+    m.context
+  })
+  use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
+  use expected_version <- fields.include(
+    fields.string("expected_version"),
+    get: fn(m) { m.expected_version },
+  )
+  use actual_version <- fields.include(
+    fields.string("actual_version"),
+    get: fn(m) { m.actual_version },
+  )
+  use failure <- fields.include(failure_field(), get: fn(m) { m.failure })
+  fields.success(ParkingFailedMetadata(
+    context:,
+    kind:,
+    expected_version:,
+    actual_version:,
+    failure:,
+  ))
 }
 
 fn capacity_measurements_fields() -> fields.Fields(CapacityMeasurements) {
