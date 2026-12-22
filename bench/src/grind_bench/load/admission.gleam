@@ -20,8 +20,6 @@ import grind_bench/load/runtime
 import grind_bench/sampler_db
 import grind_bench/summarize
 
-// -- L4: unique contention ----------------------------------------------------
-
 type L4Acc {
   L4Acc(
     inserted: Int,
@@ -354,4 +352,3 @@ pub fn run_l4(
     }
   }
 }
-// -- L5: pruner concurrent -----------------------------------------------------

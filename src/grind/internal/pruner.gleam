@@ -113,7 +113,7 @@ pub fn supervisor_pid(pruner: Pruner) -> process.Pid {
 
 /// The current incarnation's own actor pid, resolved fresh through the
 /// named subject every call (never cached) — the same
-/// `process.subject_owner` lookup `grind/queue.coordinator_pid` uses.
+/// `process.subject_owner` lookup `consumer.coordinator_pid` uses.
 /// `@internal`: exposed only so the test suite can kill a live incarnation
 /// to prove the supervisor restarts it cleanly, with no duplicated or
 /// leaked tick.
@@ -142,7 +142,7 @@ type PrunerState {
     // fire and land on whatever later incarnation happens to be running
     // when it does, accumulating extra, undead ticks across restarts
     // instead of dying with the incarnation that scheduled them. Tied to
-    // one specific incarnation instead, exactly like `grind/queue`'s own
+    // one specific incarnation instead, exactly like the consumer's own
     // `ConsumerState.incarnation_subject`, it simply has no live owner left
     // to deliver to once that incarnation is gone.
     incarnation_subject: process.Subject(Message),
@@ -155,7 +155,7 @@ pub type StartError {
 
 /// Builds the actor for one pruner, named so `Pruner.subject`/`actor_pid`
 /// keep resolving to whichever incarnation is currently alive across a
-/// supervised restart — the same reason `grind/queue.Consumer` names its
+/// supervised restart — the same reason `consumer.Consumer` names its
 /// own coordinator. Shared by `start` (which wraps this in its own
 /// dedicated one-child supervisor) and `supervised` (which hands the same
 /// child specification to a caller's own supervision tree instead).
@@ -345,7 +345,7 @@ pub type StopError {
 }
 
 /// Stops a pruner's own supervisor (and, with it, the pruner actor itself),
-/// bounded the same way `grind/queue.stop` bounds its own supervisor
+/// bounded the same way `consumer.stop` bounds its own supervisor
 /// shutdown (`grind_postgres_ffi:stop_consumer_supervisor/1`, a plain
 /// `gen_server:stop` under a 6000ms bound — generic over any supervisor
 /// pid, not queue-specific despite its name). Only meaningful for a pruner

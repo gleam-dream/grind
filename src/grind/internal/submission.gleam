@@ -1,16 +1,16 @@
-//// The admission vocabulary every submit path (`grind/postgres`'s `submit`,
+//// The admission vocabulary every submit path (`grind/internal/postgres`'s `submit`,
 //// `submit_at`, `submit_with_id`, `submit_unique`, `reconcile_unique`)
 //// returns: a stable request identity (`SubmissionId`), when a freshly
 //// inserted job may first run (`Availability`), and what an admission
 //// transaction produced or could not establish (`Admission`, `Conflict`,
-//// `PendingSubmission`, `SubmitError`). `grind/unique` keeps only the
+//// `PendingSubmission`, `SubmitError`). `grind/internal/unique` keeps only the
 //// uniqueness *policy* vocabulary (which key, which states, how long it
 //// stays occupied) — this module has no dependency on it, and is not
 //// specific to a uniqueness policy being present at all: plain `submit`/
 //// `submit_at` produce `Admission`/`SubmitError` values too.
 ////
 //// `grind/internal/unique_admission` builds these values directly;
-//// `grind/postgres`'s submit functions are thin entry points over that
+//// `grind/internal/postgres`'s submit functions are thin entry points over that
 //// module, not a second, translating layer.
 
 import gleam/option.{type Option, None, Some}
@@ -71,10 +71,8 @@ pub fn availability_ms(availability: Availability) -> Option(Int) {
   }
 }
 
-// -- Admission results -------------------------------------------------------
-//
 // These are produced by `grind/internal/unique_admission`'s admission
-// transaction and returned unchanged by `grind/postgres`'s submit functions.
+// transaction and returned unchanged by `grind/internal/postgres`'s submit functions.
 
 /// A persisted row that already occupies a uniqueness key. Not a
 /// `JobHandle`: its worker contract is known, but its codecs are not, so a
@@ -253,7 +251,7 @@ pub type SubmitError(input, output, error) {
   /// same database under a different configured schema — see
   /// `postgres.with_schema`) than the one it was just used against. Checked
   /// before any storage call is made, purely from the two in-memory
-  /// installation tokens — see `grind/job`'s `Installation` type doc comment
+  /// installation tokens — see `grind/internal/job`'s `Installation` type doc comment
   /// for what this client-side check does and, more importantly, does not
   /// guarantee (the real isolation boundary is the PostgreSQL schema itself,
   /// see `docs/design/design.typ`, "Installation isolation").
