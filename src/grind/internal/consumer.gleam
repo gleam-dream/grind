@@ -627,7 +627,7 @@ fn consumer_supervisor(
         Error(error) -> Error(string.inspect(error))
         Ok(started_factory) -> {
           use started_renewer <- result.try(
-            queue_renewer.start_observed(
+            queue_renewer.start(
               renewal_connection,
               queue_name,
               attempt_owner,

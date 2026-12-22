@@ -3,6 +3,7 @@ import gleam/erlang/process
 import gleeunit/should
 import grind/internal/queue/renewer
 import pog
+import sinal/forwarder
 
 pub fn renewer_stops_when_coordinator_exits_normally_test() {
   let ready = process.new_subject()
@@ -12,7 +13,14 @@ pub fn renewer_stops_when_coordinator_exits_normally_test() {
       let connection =
         pog.named_connection(process.new_name("unused_renewal_test_pool"))
       let assert Ok(child) =
-        renewer.start(connection, "lifetime-test", "owner", 3000, 1000)
+        renewer.start(
+          connection,
+          "lifetime-test",
+          "owner",
+          3000,
+          1000,
+          forwarder.new(process.new_name("unused_renewal_test_forwarder")),
+        )
       process.send(ready, #(child.pid, finish))
       let assert Ok(Nil) = process.receive(finish, 5000)
       // Returning exits normally. A link alone ignores this reason.
