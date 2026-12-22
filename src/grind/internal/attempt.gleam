@@ -1404,8 +1404,7 @@ fn ending_for(
   }
 }
 
-/// Runs `write` for the state the job's row now has. A retry or a snooze
-/// that no cancellation overrode ends nothing.
+/// Runs `write` when the job's row says that the job ended.
 fn end_with(
   database: Database,
   claim: Claim,
@@ -1413,47 +1412,59 @@ fn end_with(
   proposal: attempt_acknowledgement.AckProposal,
   write: ending.Write,
 ) -> attempt_acknowledgement.End {
-  let installation = postgres.installation(database)
-  let deadline_ms = postgres.statement_deadline_ms(database)
   fn(transaction, committed_state, description) {
-    let run = fn(state, cause, encoded_error) {
-      ending.run(
-        transaction,
-        installation,
-        deadline_ms,
-        write,
-        ending.Request(
-          job_id: claim.id,
-          input_version: claim.input_version,
-          encoded_input: claim.encoded_input,
-          attempt: claim.current_attempt,
-          state:,
-          cause:,
-          error_version: claim.error_version,
-          encoded_error:,
-          reason: ending_reason(execution, proposal),
-          snooze_limit: case execution, cause {
-            worker.ExecutedSnoozeLimitReached(limit:, ..), Some(_) ->
-              Some(limit)
-            _, _ -> None
-          },
-          description: option.unwrap(description, ""),
-          correlation: events.correlation(claim.id, claim.correlation),
-        ),
-      )
-    }
-    case committed_state {
-      "business_failed" ->
-        run(
-          worker.EndedBusinessFailed,
-          observation_failure_cause(proposal.failure_cause),
-          proposal.error,
+    case ended_cause(committed_state, execution) {
+      None -> Ok(Nil)
+      Some(cause) ->
+        ending.run(
+          transaction,
+          postgres.installation(database),
+          postgres.statement_deadline_ms(database),
+          write,
+          ending.Request(
+            job_id: claim.id,
+            input_version: claim.input_version,
+            encoded_input: claim.encoded_input,
+            attempt: claim.current_attempt,
+            cause:,
+            error_version: claim.error_version,
+            encoded_error: case committed_state {
+              "business_failed" -> proposal.error
+              _ -> None
+            },
+            reason: ending_reason(execution, proposal),
+            snooze_limit: case cause, execution {
+              worker.EndedSnoozeLimitReached,
+                worker.ExecutedSnoozeLimitReached(limit:, ..)
+              -> Some(limit)
+              _, _ -> None
+            },
+            description: option.unwrap(description, ""),
+            correlation: events.correlation(claim.id, claim.correlation),
+          ),
         )
-      "runtime_failed" -> run(worker.EndedRuntimeFailed, None, None)
-      "discarded" -> run(worker.EndedDiscarded, None, None)
-      "cancelled" -> run(worker.EndedCancelled, None, None)
-      _ -> Ok(Nil)
     }
+  }
+}
+
+/// Why the job ended, or `None` when it did not: a retry or a snooze that no
+/// pending cancellation overrode.
+fn ended_cause(
+  committed_state: String,
+  execution: worker.Execution,
+) -> Option(worker.EndedCause) {
+  case committed_state, execution {
+    "business_failed",
+      worker.ExecutedBusinessFailure(cause: worker.BudgetExhausted, ..)
+    -> Some(worker.EndedBudgetExhausted)
+    "business_failed",
+      worker.ExecutedBusinessFailure(cause: worker.RetryDeclined, ..)
+    -> Some(worker.EndedRetryDeclined)
+    "business_failed", _ -> Some(worker.EndedSnoozeLimitReached)
+    "runtime_failed", _ -> Some(worker.EndedResultRefused)
+    "discarded", _ -> Some(worker.EndedDiscarded)
+    "cancelled", _ -> Some(worker.EndedCancelled)
+    _, _ -> None
   }
 }
 

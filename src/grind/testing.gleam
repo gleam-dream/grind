@@ -379,16 +379,14 @@ pub fn with_correlation(
 
 /// An ending for testing a function given to `worker.with_ending` directly:
 /// call the function with it and a transaction. Its correlation is the one
-/// Grind derives from the job id. Grind sets a `cause` exactly for
-/// `BusinessFailed`, a `snooze_limit` exactly for the cause
+/// Grind derives from the job id. Grind sets a `snooze_limit` exactly for
 /// `SnoozeLimitReached`, and an `error` only for a failure of a worker with
 /// an error codec.
 pub fn ended(
   job_id job_id: Int,
   input input: input,
   attempt attempt: Int,
-  state state: ended.State,
-  cause cause: Option(ended.Cause),
+  cause cause: ended.Cause,
   error error: Option(error),
   reason reason: String,
   snooze_limit snooze_limit: Option(Int),
@@ -398,19 +396,14 @@ pub fn ended(
     job_id:,
     input:,
     attempt:,
-    state: case state {
-      ended.BusinessFailed -> definition.EndedBusinessFailed
-      ended.RuntimeFailed -> definition.EndedRuntimeFailed
+    cause: case cause {
+      ended.BudgetExhausted -> definition.EndedBudgetExhausted
+      ended.RetryDeclined -> definition.EndedRetryDeclined
+      ended.SnoozeLimitReached -> definition.EndedSnoozeLimitReached
+      ended.ResultRefused -> definition.EndedResultRefused
       ended.Discarded -> definition.EndedDiscarded
       ended.Cancelled -> definition.EndedCancelled
     },
-    cause: option.map(cause, fn(cause) {
-      case cause {
-        ended.BudgetExhausted -> definition.BudgetExhausted
-        ended.RetryDeclined -> definition.RetryDeclined
-        ended.SnoozeLimitReached -> definition.SnoozeLimitReached
-      }
-    }),
     error:,
     reason:,
     snooze_limit:,

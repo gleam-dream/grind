@@ -243,8 +243,7 @@ pub type Ended(input, error) {
     job_id: Int,
     input: input,
     attempt: Int,
-    state: EndedState,
-    cause: Option(BusinessFailureCause),
+    cause: EndedCause,
     error: Option(error),
     reason: String,
     snooze_limit: Option(Int),
@@ -253,10 +252,12 @@ pub type Ended(input, error) {
   )
 }
 
-/// The committed states an attempt can end a job in without success.
-pub type EndedState {
-  EndedBusinessFailed
-  EndedRuntimeFailed
+/// Why an attempt ends its job without success. `grind/ended` states each.
+pub type EndedCause {
+  EndedBudgetExhausted
+  EndedRetryDeclined
+  EndedSnoozeLimitReached
+  EndedResultRefused
   EndedDiscarded
   EndedCancelled
 }

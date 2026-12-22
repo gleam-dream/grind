@@ -40,7 +40,6 @@ pub fn postgres_a_discard_commits_with_the_write_test() {
     job.Discarded,
     ended.Discarded,
     None,
-    None,
     "nothing to import",
     None,
     "nothing to import",
@@ -51,8 +50,7 @@ pub fn postgres_the_last_attempt_commits_with_the_write_test() {
   ends("exhausted", "fail", worker.with_max_attempts(_, 1), fn(_) { Nil })
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.BusinessFailed,
-    Some(ended.BudgetExhausted),
+    ended.BudgetExhausted,
     Some("rejected by the provider"),
     "worker returned an application error",
     None,
@@ -69,8 +67,7 @@ pub fn postgres_a_declined_retry_commits_with_the_write_test() {
   )
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.BusinessFailed,
-    Some(ended.RetryDeclined),
+    ended.RetryDeclined,
     Some("rejected by the provider"),
     "worker returned an application error",
     None,
@@ -82,8 +79,7 @@ pub fn postgres_the_snooze_limit_commits_with_the_write_test() {
   ends("snoozes", "snooze", worker.with_max_snoozes(_, 0), fn(_) { Nil })
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.BusinessFailed,
-    Some(ended.SnoozeLimitReached),
+    ended.SnoozeLimitReached,
     None,
     "not ready",
     Some(0),
@@ -96,7 +92,6 @@ pub fn postgres_a_cancelling_handler_commits_with_the_write_test() {
   |> committed_as(Ending(
     job.Cancelled,
     ended.Cancelled,
-    None,
     None,
     "withdrawn",
     None,
@@ -119,7 +114,6 @@ pub fn postgres_a_pending_cancellation_commits_with_the_write_test() {
     job.Cancelled,
     ended.Cancelled,
     None,
-    None,
     reason,
     None,
     "cancelled by caller",
@@ -130,8 +124,7 @@ pub fn postgres_an_output_the_codec_refuses_commits_with_the_write_test() {
   ends("refused", "unstorable", fn(w) { w }, fn(_) { Nil })
   |> committed_as(Ending(
     job.RuntimeFailed,
-    ended.RuntimeFailed,
-    None,
+    ended.ResultRefused,
     None,
     "not a value this worker stores",
     None,
@@ -147,7 +140,6 @@ pub fn postgres_a_cancellation_at_the_snooze_limit_keeps_the_reason_test() {
   |> committed_as(Ending(
     job.Cancelled,
     ended.Cancelled,
-    None,
     None,
     "not ready",
     None,
@@ -175,7 +167,7 @@ pub fn postgres_an_output_the_database_refuses_commits_with_the_write_test() {
   |> should.equal(Ok(True))
 
   state(claimed) |> should.equal(job.RuntimeFailed)
-  drain(seen) |> list.map(ended.state) |> should.equal([ended.RuntimeFailed])
+  drain(seen) |> list.map(ended.cause) |> should.equal([ended.ResultRefused])
   count_rows(database, table) |> should.equal(1)
 }
 
@@ -221,7 +213,7 @@ pub fn postgres_an_error_without_a_codec_is_not_passed_test() {
 
   let assert [ending] = drain(seen)
   ended.error(ending) |> should.equal(None)
-  ended.cause(ending) |> should.equal(Some(ended.BudgetExhausted))
+  ended.cause(ending) |> should.equal(ended.BudgetExhausted)
 }
 
 // -- Results that do not call it ---------------------------------------------
@@ -735,8 +727,7 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
       job_id: 7,
       input: "import 12",
       attempt: 3,
-      state: ended.BusinessFailed,
-      cause: Some(ended.SnoozeLimitReached),
+      cause: ended.SnoozeLimitReached,
       error: Some("rejected"),
       reason: "not ready",
       snooze_limit: Some(4),
@@ -745,8 +736,7 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
   ended.job_id(ending) |> should.equal(7)
   ended.input(ending) |> should.equal("import 12")
   ended.attempt(ending) |> should.equal(3)
-  ended.state(ending) |> should.equal(ended.BusinessFailed)
-  ended.cause(ending) |> should.equal(Some(ended.SnoozeLimitReached))
+  ended.cause(ending) |> should.equal(ended.SnoozeLimitReached)
   ended.error(ending) |> should.equal(Some("rejected"))
   ended.reason(ending) |> should.equal("not ready")
   ended.snooze_limit(ending) |> should.equal(Some(4))
@@ -761,8 +751,7 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
 type Ending {
   Ending(
     committed: job.State,
-    state: ended.State,
-    cause: Option(ended.Cause),
+    cause: ended.Cause,
     error: Option(String),
     reason: String,
     snooze_limit: Option(Int),
@@ -810,7 +799,6 @@ fn ends(
       endings,
       Ending(
         committed: state(claimed),
-        state: ended.state(ending),
         cause: ended.cause(ending),
         error: ended.error(ending),
         reason: ended.reason(ending),

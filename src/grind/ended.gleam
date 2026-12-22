@@ -4,14 +4,14 @@
 ////
 //// ```gleam
 //// worker.with_ending(importer, fn(transaction, job) {
-////   case ended.state(job) {
+////   case ended.cause(job) {
 ////     ended.Cancelled -> withdraw(transaction, ended.input(job))
 ////     _ -> set_aside(transaction, ended.input(job), ended.reason(job))
 ////   }
 //// })
 //// ```
 
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option}
 import grind/internal/worker as definition
 import sinal/correlation.{type Correlation}
 
@@ -30,29 +30,22 @@ pub fn from_definition(
   Ended(ended)
 }
 
-/// The state the job ends in, named as in `grind/job.State`.
-pub type State {
-  /// The last attempt failed, the retry policy declined another, or the job
-  /// snoozed more often than its worker allows. `cause` says which.
-  BusinessFailed
+/// Why the job ends without success.
+pub type Cause {
+  /// The handler failed on the last attempt.
+  BudgetExhausted
+  /// The handler failed and the worker's retry policy declined to retry.
+  RetryDeclined
+  /// The handler snoozed more often than its worker allows.
+  SnoozeLimitReached
   /// Grind refused the handler's output or error: its codec rejected it, it
   /// exceeded the payload limit, or PostgreSQL cannot store it.
-  RuntimeFailed
+  ResultRefused
   /// The handler returned `Discarded`.
   Discarded
   /// The handler returned `Cancelled`, or it did not succeed while a
   /// cancellation of its job was pending.
   Cancelled
-}
-
-/// Why a job in `BusinessFailed` is not retried.
-pub type Cause {
-  /// The last attempt failed.
-  BudgetExhausted
-  /// The worker's retry policy declined to retry.
-  RetryDeclined
-  /// The job snoozed more often than its worker allows.
-  SnoozeLimitReached
 }
 
 /// The job's id.
@@ -73,27 +66,17 @@ pub fn attempt(ended: Ended(input, error)) -> Int {
   inner.attempt
 }
 
-/// The state the job ends in if this transaction commits. It is read from
-/// the job's row, so a pending cancellation already counts.
-pub fn state(ended: Ended(input, error)) -> State {
-  let Ended(inner) = ended
-  case inner.state {
-    definition.EndedBusinessFailed -> BusinessFailed
-    definition.EndedRuntimeFailed -> RuntimeFailed
-    definition.EndedDiscarded -> Discarded
-    definition.EndedCancelled -> Cancelled
-  }
-}
-
-/// Why the job is not retried. `Some` exactly when `state` is
-/// `BusinessFailed`.
-pub fn cause(ended: Ended(input, error)) -> Option(Cause) {
+/// Why the job ends. It follows the job's row as this transaction leaves
+/// it, so a pending cancellation already counts.
+pub fn cause(ended: Ended(input, error)) -> Cause {
   let Ended(inner) = ended
   case inner.cause {
-    None -> None
-    Some(definition.BudgetExhausted) -> Some(BudgetExhausted)
-    Some(definition.RetryDeclined) -> Some(RetryDeclined)
-    Some(definition.SnoozeLimitReached) -> Some(SnoozeLimitReached)
+    definition.EndedBudgetExhausted -> BudgetExhausted
+    definition.EndedRetryDeclined -> RetryDeclined
+    definition.EndedSnoozeLimitReached -> SnoozeLimitReached
+    definition.EndedResultRefused -> ResultRefused
+    definition.EndedDiscarded -> Discarded
+    definition.EndedCancelled -> Cancelled
   }
 }
 
@@ -110,7 +93,7 @@ pub fn error(ended: Ended(input, error)) -> Option(error) {
 /// cancellation or its last snooze, as it wrote it; for a failure the
 /// description Grind gives it (read `error` for the handler's own value);
 /// and for a refused output or error why it was refused. A pending
-/// cancellation that decides the state changes `description`, not this. A
+/// cancellation that decides the cause changes `description`, not this. A
 /// text PostgreSQL cannot store is replaced here too.
 pub fn reason(ended: Ended(input, error)) -> String {
   let Ended(inner) = ended
@@ -128,7 +111,7 @@ pub fn snooze_limit(ended: Ended(input, error)) -> Option(Int) {
 /// the handler's own cancellation. At the snooze limit and for a refused
 /// result Grind puts its own words before the reason, and a pending
 /// cancellation stores "cancelled by caller" in its place. For logs and
-/// notices; branch on `state` and `cause`, not on this text.
+/// notices; branch on `cause`, not on this text.
 pub fn description(ended: Ended(input, error)) -> String {
   let Ended(inner) = ended
   inner.description
