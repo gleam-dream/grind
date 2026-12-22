@@ -4,6 +4,7 @@
 
 import exception
 import fault_proxy
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -41,6 +42,8 @@ pub fn postgres_a_discard_commits_with_the_write_test() {
     None,
     None,
     "nothing to import",
+    None,
+    "nothing to import",
   ))
 }
 
@@ -51,6 +54,8 @@ pub fn postgres_the_last_attempt_commits_with_the_write_test() {
     ended.BusinessFailed,
     Some(ended.BudgetExhausted),
     Some("rejected by the provider"),
+    "worker returned an application error",
+    None,
     "worker returned an application error",
   ))
 }
@@ -68,6 +73,8 @@ pub fn postgres_a_declined_retry_commits_with_the_write_test() {
     Some(ended.RetryDeclined),
     Some("rejected by the provider"),
     "worker returned an application error",
+    None,
+    "worker returned an application error",
   ))
 }
 
@@ -78,6 +85,8 @@ pub fn postgres_the_snooze_limit_commits_with_the_write_test() {
     ended.BusinessFailed,
     Some(ended.SnoozeLimitReached),
     None,
+    "not ready",
+    Some(0),
     "snooze limit of 0 reached: not ready",
   ))
 }
@@ -90,13 +99,19 @@ pub fn postgres_a_cancelling_handler_commits_with_the_write_test() {
     None,
     None,
     "withdrawn",
+    None,
+    "withdrawn",
   ))
 }
 
 /// The handler asked for a retry, a snooze or a terminal failure; what
 /// commits is the cancellation.
 pub fn postgres_a_pending_cancellation_commits_with_the_write_test() {
-  use input <- list.each(["fail", "snooze", "discard"])
+  use #(input, reason) <- list.each([
+    #("fail", "worker returned an application error"),
+    #("snooze", "not ready"),
+    #("discard", "nothing to import"),
+  ])
   ends("pending-" <> input, input, fn(w) { w }, fn(claimed) {
     update_job(claimed, "cancel_requested_at = clock_timestamp()")
   })
@@ -104,6 +119,8 @@ pub fn postgres_a_pending_cancellation_commits_with_the_write_test() {
     job.Cancelled,
     ended.Cancelled,
     None,
+    None,
+    reason,
     None,
     "cancelled by caller",
   ))
@@ -116,7 +133,25 @@ pub fn postgres_an_output_the_codec_refuses_commits_with_the_write_test() {
     ended.RuntimeFailed,
     None,
     None,
+    "not a value this worker stores",
+    None,
     "output codec rejected the handler's output: not a value this worker stores",
+  ))
+}
+
+/// The snooze limit was passed too, but the cancellation decided.
+pub fn postgres_a_cancellation_at_the_snooze_limit_keeps_the_reason_test() {
+  ends("pending-limit", "snooze", worker.with_max_snoozes(_, 0), fn(claimed) {
+    update_job(claimed, "cancel_requested_at = clock_timestamp()")
+  })
+  |> committed_as(Ending(
+    job.Cancelled,
+    ended.Cancelled,
+    None,
+    None,
+    "not ready",
+    None,
+    "cancelled by caller",
   ))
 }
 
@@ -600,27 +635,44 @@ pub fn postgres_the_function_writes_under_the_application_search_path_test() {
 }
 
 /// Grind acknowledges under any default isolation level.
-pub fn postgres_the_write_commits_under_repeatable_read_test() {
+/// As in a settlement, whatever the session's default is. A pooler can drop
+/// the startup parameter that pins it, which the `SET` stands in for.
+pub fn postgres_the_function_runs_under_read_committed_test() {
   use url <- with_url
   let assert Ok(config) =
     pog.url_config(process.new_name("grind_ending_rr"), url)
   use database <- with_settings(
-    config
-    |> pog.connection_parameter(
-      name: "default_transaction_isolation",
-      value: "repeatable read",
-    )
-    |> postgres.settings_from_config,
+    config |> pog.pool_size(1) |> postgres.settings_from_config,
   )
   let queue = unique("ending-rr")
   let table = rows_table(database, queue)
-  let seen = process.new_subject()
-  let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
+  let isolations = process.new_subject()
+  let reading =
+    plain(queue)
+    |> worker.with_ending(fn(transaction, ending) {
+      process.send(isolations, isolation(transaction))
+      insert_row(transaction, table, ended.job_id(ending))
+    })
+  let claimed = claim(database, reading, "discard")
+  let connection = postgres.connection(database)
+  let assert Ok(_) =
+    pog.query("SET default_transaction_isolation = 'repeatable read'")
+    |> pog.execute(on: connection)
+  isolation(connection) |> should.equal("repeatable read")
 
   finish(claimed) |> should.equal(Ok(True))
 
+  drain(isolations) |> should.equal(["read committed"])
   state(claimed) |> should.equal(job.Discarded)
   count_rows(database, table) |> should.equal(1)
+}
+
+fn isolation(connection: pog.Connection) -> String {
+  let assert Ok(pog.Returned(rows: [level], ..)) =
+    pog.query("SELECT current_setting('transaction_isolation')")
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(on: connection)
+  level
 }
 
 // -- What the acknowledgement costs -----------------------------------------------
@@ -684,18 +736,22 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
       input: "import 12",
       attempt: 3,
       state: ended.BusinessFailed,
-      cause: Some(ended.BudgetExhausted),
+      cause: Some(ended.SnoozeLimitReached),
       error: Some("rejected"),
-      description: "worker returned an application error",
+      reason: "not ready",
+      snooze_limit: Some(4),
+      description: "snooze limit of 4 reached: not ready",
     )
   ended.job_id(ending) |> should.equal(7)
   ended.input(ending) |> should.equal("import 12")
   ended.attempt(ending) |> should.equal(3)
   ended.state(ending) |> should.equal(ended.BusinessFailed)
-  ended.cause(ending) |> should.equal(Some(ended.BudgetExhausted))
+  ended.cause(ending) |> should.equal(Some(ended.SnoozeLimitReached))
   ended.error(ending) |> should.equal(Some("rejected"))
+  ended.reason(ending) |> should.equal("not ready")
+  ended.snooze_limit(ending) |> should.equal(Some(4))
   ended.description(ending)
-  |> should.equal("worker returned an application error")
+  |> should.equal("snooze limit of 4 reached: not ready")
   ended.correlation(ending)
   |> should.equal(correlation.from_key("grind-job-7"))
 }
@@ -708,6 +764,8 @@ type Ending {
     state: ended.State,
     cause: Option(ended.Cause),
     error: Option(String),
+    reason: String,
+    snooze_limit: Option(Int),
     description: String,
   )
 }
@@ -755,6 +813,8 @@ fn ends(
         state: ended.state(ending),
         cause: ended.cause(ending),
         error: ended.error(ending),
+        reason: ended.reason(ending),
+        snooze_limit: ended.snooze_limit(ending),
         description: ended.description(ending),
       ),
     )

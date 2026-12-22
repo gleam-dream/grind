@@ -86,6 +86,8 @@ fn write_erased(
       state: request.state,
       cause: request.cause,
       error: decode_error(error_codec, request),
+      reason: request.description,
+      snooze_limit: None,
       description: request.description,
       correlation: request.correlation,
     )

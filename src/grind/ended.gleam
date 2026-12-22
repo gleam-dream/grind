@@ -106,9 +106,29 @@ pub fn error(ended: Ended(input, error)) -> Option(error) {
   inner.error
 }
 
-/// The description the job stores: the handler's reason for a discard or a
-/// cancellation, otherwise Grind's own words. For logs and notices; branch
-/// on `state` and `cause`, not on this text.
+/// What the attempt itself said: the handler's text for a discard, a
+/// cancellation or its last snooze, as it wrote it; for a failure the
+/// description Grind gives it (read `error` for the handler's own value);
+/// and for a refused output or error why it was refused. A pending
+/// cancellation that decides the state changes `description`, not this. A
+/// text PostgreSQL cannot store is replaced here too.
+pub fn reason(ended: Ended(input, error)) -> String {
+  let Ended(inner) = ended
+  inner.reason
+}
+
+/// How many snoozes the worker allows a job. `Some` exactly when `cause` is
+/// `SnoozeLimitReached`; the handler then asked for one more.
+pub fn snooze_limit(ended: Ended(input, error)) -> Option(Int) {
+  let Ended(inner) = ended
+  inner.snooze_limit
+}
+
+/// The description the job stores. It equals `reason` for a discard and for
+/// the handler's own cancellation. At the snooze limit and for a refused
+/// result Grind puts its own words before the reason, and a pending
+/// cancellation stores "cancelled by caller" in its place. For logs and
+/// notices; branch on `state` and `cause`, not on this text.
 pub fn description(ended: Ended(input, error)) -> String {
   let Ended(inner) = ended
   inner.description

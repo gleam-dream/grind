@@ -64,6 +64,73 @@ pub fn facade_a_refused_ending_does_not_run_the_handler_again_test() {
   drain(runs) |> list.length |> should.equal(1)
 }
 
+/// A job submitted on the ending's transaction commits with the ending. The
+/// refused run submitted one too, and that one is gone.
+pub fn facade_a_job_submitted_from_the_ending_runs_once_test() {
+  use observer <- with_database
+  let queue_name = unique("ending-follow-up")
+  let table = rows_table(observer, queue_name)
+  let told = process.new_subject()
+  let submitted = process.new_subject()
+  let tell =
+    worker.new(
+      "ending.tell",
+      input: string_codec(),
+      output: string_codec(),
+      perform: fn(reason) {
+        process.send(told, reason)
+        Ok(reason)
+      },
+    )
+    |> worker.with_queue(queue_name)
+  let name = process.new_name("ending_follow_up_grind")
+  let jobs = grind.named(name)
+  let ending =
+    discarding(queue_name, process.new_subject())
+    |> worker.with_ending(fn(transaction, ending) {
+      case
+        grind.submit_in(jobs, transaction, job.new(tell, ended.reason(ending)))
+      {
+        Error(error) -> Error(grind.describe_submit_error(error))
+        Ok(_) -> {
+          process.send(submitted, Nil)
+          case is_repaired(transaction, table) {
+            True -> insert_row(transaction, table, ended.job_id(ending))
+            False -> Error("the import is locked")
+          }
+        }
+      }
+    })
+  let assert Ok(url) = queue_database_url()
+  let assert Ok(_) =
+    grind.start(
+      grind.new(facade.pool_config(url))
+        |> facade.fast
+        |> grind.with_worker(ending)
+        |> grind.with_worker(tell)
+        |> grind.with_queue(
+          queue.new(queue_name)
+          |> queue.with_lease(duration.milliseconds(lease_ms))
+          |> queue.with_poll_interval(duration.milliseconds(100)),
+        )
+        |> grind.with_startup_migration,
+      name,
+    )
+  use <- exception.defer(fn() { grind.stop(jobs) })
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job.new(ending, "import 12"))
+
+  let assert Ok(Nil) = process.receive(submitted, within: 10_000)
+  process.receive(told, within: 500) |> should.equal(Error(Nil))
+  repair(observer, table)
+
+  process.receive(told, within: 10_000)
+  |> should.equal(Ok("nothing to import"))
+  stored_state(observer, job.id(handle)) |> should.equal("discarded")
+  count_rows(observer, table) |> should.equal(1)
+  process.receive(told, within: 500) |> should.equal(Error(Nil))
+}
+
 /// The job is held for its result to be settled, although the handler
 /// discarded it.
 pub fn facade_a_lasting_refusal_reaches_the_settlement_test() {

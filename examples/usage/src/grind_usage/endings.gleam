@@ -27,7 +27,7 @@ fn set_aside(
   fn(transaction, job) {
     pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
     |> pog.parameter(pog.int(ended.input(job)))
-    |> pog.parameter(pog.text(ended.description(job)))
+    |> pog.parameter(pog.text(ended.reason(job)))
     |> pog.execute(on: transaction)
     |> result.replace(Nil)
     |> result.map_error(string.inspect)
@@ -81,6 +81,8 @@ pub fn run(url: String) -> Nil {
       state: ended.BusinessFailed,
       cause: Some(ended.BudgetExhausted),
       error: None,
+      reason: "the provider refused the file",
+      snooze_limit: None,
       description: "the provider refused the file",
     )
   let assert Ok(Nil) = pog.transaction(db, set_aside(imports)(_, job))
