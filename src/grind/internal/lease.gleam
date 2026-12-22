@@ -1,5 +1,5 @@
 //// The lease-fencing predicates and the quarantine scan shared by
-//// `grind/internal/postgres` (the, cross-queue `quarantine_expired` sweep)
+//// `grind/internal/postgres` (the cross-queue `quarantine_expired` sweep)
 //// and `grind/internal/attempt` (the per-poll scan `attempt.claim_one`
 //// runs before claiming). See each function's own doc comment for the
 //// invariant it enforces.
