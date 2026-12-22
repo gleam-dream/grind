@@ -1015,6 +1015,30 @@ pub type ParkingFailedMetadata {
   )
 }
 
+/// Why the function a worker declares with `worker.with_ending` kept an
+/// attempt from ending its job.
+pub type EndingFailure {
+  /// It returned an error, or went on after one of its statements failed.
+  EndingFunctionFailed
+  /// It raised, or its process died.
+  EndingFunctionCrashed
+  /// The acknowledgement that ran it outlived the storage deadline.
+  EndingFunctionTimedOut
+  /// It ended or replaced the transaction it was given.
+  EndingTransactionEnded
+  /// A statement of Grind's around it failed.
+  EndingStorageFailed
+}
+
+/// `[grind, diagnostic, ending_failed]` metadata: an attempt whose
+/// acknowledgement committed nothing because of its worker's ending
+/// function. The attempt tries the acknowledgement again without running the
+/// handler until its lease expires; the job is then recovered as an
+/// abandoned attempt.
+pub type EndingFailedMetadata {
+  EndingFailedMetadata(context: AttemptContext, failure: EndingFailure)
+}
+
 /// One local ledger snapshot. Active = running + ack_pending; available =
 /// maximum - active. Pending acknowledgements continue to occupy capacity.
 pub type CapacityMeasurements {
@@ -1196,6 +1220,15 @@ pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
     ["grind", "diagnostic", "parking_failed"],
     job_measurement_fields(),
     parking_failed_metadata_fields(),
+  )
+}
+
+/// `[grind, diagnostic, ending_failed]`, one per failed acknowledgement.
+pub fn ending_failed() -> Event(JobMeasurements, EndingFailedMetadata) {
+  sinal.event(
+    ["grind", "diagnostic", "ending_failed"],
+    job_measurement_fields(),
+    ending_failed_metadata_fields(),
   )
 }
 
@@ -1442,6 +1475,37 @@ fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
     actual_version:,
     failure:,
   ))
+}
+
+fn ending_failed_metadata_fields() -> fields.Fields(EndingFailedMetadata) {
+  use context <- fields.include(attempt_context_fields(), get: fn(m) {
+    m.context
+  })
+  use failure <- fields.include(
+    fields.enum(
+      "failure",
+      [
+        EndingFunctionFailed,
+        EndingFunctionCrashed,
+        EndingFunctionTimedOut,
+        EndingTransactionEnded,
+        EndingStorageFailed,
+      ],
+      ending_failure_to_string,
+    ),
+    get: fn(m) { m.failure },
+  )
+  fields.success(EndingFailedMetadata(context:, failure:))
+}
+
+fn ending_failure_to_string(failure: EndingFailure) -> String {
+  case failure {
+    EndingFunctionFailed -> "function_failed"
+    EndingFunctionCrashed -> "function_crashed"
+    EndingFunctionTimedOut -> "function_timed_out"
+    EndingTransactionEnded -> "transaction_ended"
+    EndingStorageFailed -> "storage_failed"
+  }
 }
 
 fn capacity_measurements_fields() -> fields.Fields(CapacityMeasurements) {

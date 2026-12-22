@@ -25,13 +25,14 @@
 
 import gleam/erlang/process
 import gleam/int
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import grind.{type Grind}
 import grind/abandoned.{type Abandoned}
+import grind/ended.{type Ended}
 import grind/internal/consumer
 import grind/internal/runtime
 import grind/internal/worker as definition
@@ -374,4 +375,41 @@ pub fn with_correlation(
   correlation: Correlation,
 ) -> Abandoned(input) {
   with_abandoned(held, fn(inner) { definition.Abandoned(..inner, correlation:) })
+}
+
+/// An ending for testing a function given to `worker.with_ending` directly:
+/// call the function with it and a transaction. Its correlation is the one
+/// Grind derives from the job id. Grind sets a `cause` exactly for
+/// `BusinessFailed`, and an `error` only for a failure of a worker with an
+/// error codec.
+pub fn ended(
+  job_id job_id: Int,
+  input input: input,
+  attempt attempt: Int,
+  state state: ended.State,
+  cause cause: Option(ended.Cause),
+  error error: Option(error),
+  description description: String,
+) -> Ended(input, error) {
+  ended.from_definition(definition.Ended(
+    job_id:,
+    input:,
+    attempt:,
+    state: case state {
+      ended.BusinessFailed -> definition.EndedBusinessFailed
+      ended.RuntimeFailed -> definition.EndedRuntimeFailed
+      ended.Discarded -> definition.EndedDiscarded
+      ended.Cancelled -> definition.EndedCancelled
+    },
+    cause: option.map(cause, fn(cause) {
+      case cause {
+        ended.BudgetExhausted -> definition.BudgetExhausted
+        ended.RetryDeclined -> definition.RetryDeclined
+        ended.SnoozeLimitReached -> definition.SnoozeLimitReached
+      }
+    }),
+    error:,
+    description:,
+    correlation: correlation.from_key("grind-job-" <> int.to_string(job_id)),
+  ))
 }

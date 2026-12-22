@@ -230,7 +230,33 @@ pub type Worker(input, output, error) {
       fn(pog.Connection, Abandoned(input)) ->
         Result(Settlement(output, error), String),
     ),
+    ending: Option(
+      fn(pog.Connection, Ended(input, error)) -> Result(Nil, String),
+    ),
   )
+}
+
+/// A job that an attempt ends without success, as its worker's ending
+/// function receives it. `grind/ended` reads it.
+pub type Ended(input, error) {
+  Ended(
+    job_id: Int,
+    input: input,
+    attempt: Int,
+    state: EndedState,
+    cause: Option(BusinessFailureCause),
+    error: Option(error),
+    description: String,
+    correlation: Correlation,
+  )
+}
+
+/// The committed states an attempt can end a job in without success.
+pub type EndedState {
+  EndedBusinessFailed
+  EndedRuntimeFailed
+  EndedDiscarded
+  EndedCancelled
 }
 
 /// A job that an abandoned attempt left uncertain, as its worker's declared
@@ -304,6 +330,7 @@ pub fn new(
     max_snoozes: default_max_snoozes,
     abandonment: HoldUncertain,
     settlement: None,
+    ending: None,
   )
 }
 

@@ -3,8 +3,9 @@
 //// coordinator through the attempt supervisor and the attempt actor into the
 //// handler process, so everything the definition captures is copied with
 //// every job. Only the handler
-//// keeps it: the attempt actor drops it once the handler starts, and the
-//// lease renewer gets only the attempt fence.
+//// keeps it: the attempt actor drops it once the handler starts, except for
+//// the worker's ending function, and the lease renewer gets only the attempt
+//// fence.
 
 import exception
 import gleam/dynamic
@@ -209,10 +210,51 @@ pub fn selecting_a_worker_carries_that_worker_only_test() {
 }
 
 pub fn postgres_attempt_actor_holds_no_worker_after_start_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_attempt_actor_test(database_url)
-  }
+  use kept, claimed, captured <- run_attempt("copy.actor.large", fn(worker, _) {
+    worker
+  })
+  // The claim carries the worker into the attempt supervisor, the attempt
+  // actor and the handler process.
+  should.be_true(claimed > captured)
+  // Once the handler runs, the attempt actor keeps no worker, in its state
+  // or its heap.
+  should.be_true(kept.state < 8192)
+  should.be_true(kept.heap < captured / 2)
+}
+
+/// The attempt actor acknowledges, so it keeps the ending function while the
+/// handler runs: one copy of what the function captures, and still nothing
+/// of the handler.
+pub fn postgres_attempt_actor_keeps_only_the_ending_after_start_test() {
+  use kept, claimed, captured <- run_attempt("copy.ending.small", fn(worker, _) {
+    worker.with_ending(worker, fn(_, _) { Ok(Nil) })
+  })
+  should.be_true(claimed > captured)
+  should.be_true(claimed < captured + 16_384)
+  should.be_true(kept.state < 8192)
+  should.be_true(kept.heap < captured / 2)
+
+  use kept, claimed, captured <- run_attempt(
+    "copy.ending.large",
+    fn(worker, entries) {
+      worker.with_ending(worker, fn(_, _) {
+        case list.length(entries) {
+          0 -> Error("no entries")
+          _ -> Ok(Nil)
+        }
+      })
+    },
+  )
+  // One copy for the handler and one for the ending.
+  should.be_true(claimed > 2 * captured)
+  should.be_true(claimed < 2 * captured + 16_384)
+  should.be_true(kept.state > captured)
+  should.be_true(kept.state < captured + 8192)
+}
+
+/// The bytes an attempt actor holds while its handler runs.
+type Kept {
+  Kept(state: Int, heap: Int)
 }
 
 type AttemptEvent {
@@ -236,26 +278,46 @@ fn blocking_worker(
   |> worker.with_queue(queue)
 }
 
-fn run_attempt_actor_test(database_url: String) -> Nil {
+/// Starts one attempt of a worker whose handler captures a large value, and
+/// checks, while the handler runs, what the attempt actor kept, the size of
+/// the claim that started it, and the size of the captured value.
+/// `configure` gets the worker and another such value.
+fn run_attempt(
+  id: String,
+  configure: fn(worker.Worker(String, String, Nil), List(String)) ->
+    worker.Worker(String, String, Nil),
+  check: fn(Kept, Int, Int) -> Nil,
+) -> Nil {
+  case queue_database_url() {
+    Error(Nil) -> Nil
+    Ok(database_url) -> run_attempt_on(database_url, id, configure, check)
+  }
+}
+
+fn run_attempt_on(
+  database_url: String,
+  id: String,
+  configure: fn(worker.Worker(String, String, Nil), List(String)) ->
+    worker.Worker(String, String, Nil),
+  check: fn(Kept, Int, Int) -> Nil,
+) -> Nil {
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let queue = "copy-cost-actor"
+  let queue = id
   let owner = "copy-cost-owner"
   let started = process.new_subject()
-  let large = blocking_worker("copy.actor.large", queue, started)
+  let large =
+    blocking_worker(id, queue, started) |> configure(built_catalogue())
   let assert Ok(workers) = registry.new(queue)
   let assert Ok(workers) = registry.register(workers, large)
   let assert Ok(_) =
     postgres.submit(database, queue, large, string.repeat("x", 200))
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database, queue, workers, owner, 30_000)
-  // The claim carries the worker into the attempt supervisor, the attempt
-  // actor and the handler process.
   let captured = flat_bytes(built_catalogue())
-  should.be_true(flat_bytes(claimed) > captured)
   let renewals = process.new_subject()
   let request =
     queue_worker.WorkerRequest(
@@ -282,8 +344,10 @@ fn run_attempt_actor_test(database_url: String) -> Nil {
   // callback included.
   let assert Ok(track) = process.receive(renewals, 1000)
   should.be_true(flat_bytes(track) < 1024)
-  // Once the handler runs, the attempt actor keeps no worker, in its state
-  // or its heap.
-  should.be_true(flat_bytes(actor_state(pid)) < 8192)
-  should.be_true(heap_bytes_after_gc(pid) < captured / 2)
+  let state = flat_bytes(actor_state(pid))
+  check(
+    Kept(state:, heap: heap_bytes_after_gc(pid)),
+    flat_bytes(claimed),
+    captured,
+  )
 }
