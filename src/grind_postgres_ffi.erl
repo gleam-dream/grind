@@ -34,9 +34,8 @@
 %% `abs_timeout/2` + `start_deadline/5`), which force-closes the checked-out
 %% socket if it is *still held* when the deadline elapses, regardless of what
 %% statement is in flight. That is what actually bounds a stuck
-%% `BEGIN`/`COMMIT`/renewal `UPDATE` on a half-open socket — proven
-%% empirically against a real TCP fault proxy; see
-%% docs/adr/0011-retain-rewritten-history-as-source-provenance.md. Then it runs the
+%% `BEGIN`/`COMMIT`/renewal `UPDATE` on a half-open socket
+%% (`test/grind_fault_proxy_test.gleam`). Then it runs the
 %% caller's work against the pog `Connection` shape `{single_connection,
 %% Conn}` (`pog.gleam`'s compiled representation — confirmed against
 %% build/packages/pog/src/pog.erl and pog_ffi.erl), so `pog:execute/2` and

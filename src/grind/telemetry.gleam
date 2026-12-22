@@ -116,7 +116,7 @@ pub type AttemptRef {
 /// the commit was proven by `Reconciled` receipt-read rather than by a fresh
 /// write — the acknowledgement receipt itself does not retain a
 /// re-derivable `available_at`. `command_id` is the stable acknowledgement
-/// fence for this attempt (`grind/internal/attempt.acknowledgement_command_id`),
+/// fence for this attempt,
 /// making it this event's dedupe key across a `Replied`/`Reconciled` pair.
 pub type AcknowledgedMetadata {
   AcknowledgedMetadata(
@@ -195,8 +195,7 @@ pub type QuarantinedMetadata {
   )
 }
 
-/// The closed set of decisions an operator can apply to an `uncertain` job,
-/// mirroring `grind/postgres.Resolution`'s shape without depending on it.
+/// The closed set of decisions an operator can apply to an `uncertain` job.
 pub type ResolutionDecision {
   DecisionConfirmSuccess
   DecisionConfirmBusinessFailure
@@ -207,7 +206,7 @@ pub type ResolutionDecision {
 /// an `uncertain` job. `confirmation` is `Replied` when this call's own
 /// transaction committed the decision, `Reconciled` when an identical
 /// decision was already durably applied by an earlier attempt of this same
-/// `resolution_id` (`postgres.ResolutionAlreadyApplied`) — the resolution
+/// `resolution_id` — the resolution
 /// analogue of `acknowledged`'s duplicate-command reconciliation.
 /// `committed_state` comes from that same proven outcome, never the request.
 pub type ResolvedMetadata {
@@ -270,8 +269,7 @@ pub type ContractMismatchMetadata {
 }
 
 /// `[grind, prune, completed]` measurements: how many rows one
-/// `postgres.prune_finished` call actually deleted from `grind_jobs` —
-/// mirroring `postgres.PruneReport`'s own shape (each deleted job's own
+/// `admin.prune_finished` call actually deleted from `grind_jobs` (each deleted job's own
 /// acknowledgement/uniqueness-submission/resolution receipts cascade with
 /// it, via `grind_v12`'s own `ON DELETE CASCADE` foreign keys, and are not
 /// separately counted). Unlike every other event in this module, this one
@@ -298,7 +296,7 @@ pub type PruneFailedMeasurements {
   PruneFailedMeasurements(count: Int)
 }
 
-/// Coarsely classifies why a `grind/pruner` tick's own `prune_finished`
+/// Coarsely classifies why the supervised pruner's `prune_finished`
 /// call failed, from the `pog.QueryError` it returned — narrow enough to be
 /// useful in a handler without exposing `pog`'s own type as part of Grind's
 /// observation surface.
@@ -698,8 +696,7 @@ fn metadata_fields() -> fields.Fields(AcknowledgedMetadata) {
 }
 
 /// The `[grind, job, acknowledged]` event descriptor: one committed
-/// disposition for one claimed attempt. Emitted by `grind/postgres` from its
-/// own `sinal/forwarder.Forwarder`, strictly after that disposition is
+/// disposition for one claimed attempt. Emitted strictly after that disposition is
 /// proven committed (see the module documentation above).
 pub fn acknowledged() -> Event(JobMeasurements, AcknowledgedMetadata) {
   sinal.event(
@@ -711,7 +708,7 @@ pub fn acknowledged() -> Event(JobMeasurements, AcknowledgedMetadata) {
 
 /// The `[grind, job, admitted]` event descriptor: one committed admission
 /// decision, either a plain `submit`/`submit_at` or a `submit_unique` outcome
-/// (`Inserted`, `Existing`, or `Rescheduled`). Emitted by `grind/postgres`
+/// (`Inserted`, `Existing`, or `Rescheduled`). Emitted
 /// strictly after that decision is proven committed — see `AdmittedMetadata`.
 pub fn admitted() -> Event(JobMeasurements, AdmittedMetadata) {
   sinal.event(
@@ -796,7 +793,7 @@ pub fn contract_mismatch_recorded() -> Event(
 }
 
 /// The `[grind, prune, completed]` event descriptor: one aggregate per
-/// `postgres.prune_finished` call, emitted strictly after that call's own
+/// `admin.prune_finished` call, emitted strictly after that call's own
 /// autocommitted delete has already returned its counts — never one event
 /// per deleted job. Unlike every `[grind, job, *]` event above, this is not
 /// scoped to a single job at all, so it lives under its own `[grind, prune,
@@ -812,11 +809,11 @@ pub fn prune_completed() -> Event(
   )
 }
 
-/// The `[grind, prune, failed]` event descriptor: `grind/pruner`'s own tick
+/// The `[grind, prune, failed]` event descriptor: the supervised pruner
 /// emits this when the `prune_finished` call it drives returns an `Error`,
 /// since a supervised background pruner has no caller to return the
-/// `PruneError` to directly. `postgres.prune_finished` itself never emits
-/// this — see its own doc comment.
+/// `PruneError` to directly. A direct `admin.prune_finished` call never emits
+/// this.
 pub fn prune_failed() -> Event(PruneFailedMeasurements, PruneFailedMetadata) {
   sinal.event(
     ["grind", "prune", "failed"],

@@ -21,8 +21,6 @@ import grind_bench/load/workload
 import grind_bench/worker as bench_worker
 import simplifile
 
-// -- profile: item 11, statistical coordinator profiling -------------------
-
 type FunctionSample {
   FunctionSample(module: String, function: String, arity: Int)
 }
