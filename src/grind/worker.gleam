@@ -48,6 +48,17 @@
 //// connection) and returns a `Response`
 //// that may also snooze, discard, cancel or report an uncertain effect.
 ////
+//// A handler runs in its own process. Grind kills that process, without a
+//// message it could act on, when the handler exceeds its timeout, when its
+//// attempt loses its lease, when the queue's shutdown grace expires and when
+//// the queue's process crashes. Trapping exits does not prevent this, so
+//// cleanup that must happen has to finish within the grace or live in
+//// another process. Processes the handler starts without a link are the
+//// application's to stop, and so are linked ones that trap exits. One gap
+//// remains: if the attempt process that owns a handler is itself killed, a
+//// handler that traps exits keeps running, and its job may start again
+//// beside it once the lease expires.
+////
 //// | Policy             | Default                                   | Setter                      |
 //// | ------------------ | ----------------------------------------- | --------------------------- |
 //// | queue              | `"default"`                               | `with_queue`                |

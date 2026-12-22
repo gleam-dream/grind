@@ -6,6 +6,10 @@
 
 - `telemetry.parking_failed` is a new diagnostic event, `[grind, diagnostic, parking_failed]`. It reports a claimed job whose stored codec version no longer matches its worker when the write that would mark it `contract_mismatch` fails. It carries the job, the attempt, both codec versions and the kind of failure. Previously nothing said why such a job later turned uncertain although its handler never ran.
 
+### Changed
+
+- A handler that traps exits is now killed, without a message, once its queue's shutdown grace expires or its queue's process crashes. It used to receive the shutdown signal as a message and keep running, so lease recovery could start a second attempt beside it. Cleanup that must happen has to finish within the grace or live in another process. Handlers that do not trap exits end as before.
+
 ### Fixed
 
 - `grind.stop` waits one shutdown grace for a job that outlives it, then returns `StoppedWithActiveWork`. It used to wait a second grace, and with the default grace it returned `StopTimedOut` after 21 seconds.
