@@ -49,16 +49,20 @@ pub type Try(a) =
 /// connection could stop between them, and the row then waited for its next
 /// time although nothing had refused it.
 ///
-/// It waits for the connection for at most `within` milliseconds, and the try
-/// then has `within` of its own and one second to end. So the wait takes nothing
-/// from the function's time, which would postpone the row for nothing too.
+/// The wait for the connection and the take share `within` milliseconds, and the
+/// try then has `within` of its own. The caller gives each one second more to
+/// answer. So the wait takes nothing from the function's time, which would
+/// postpone the row for nothing too.
+///
+/// The server ends a take that needs longer than what is left for it. If only
+/// the caller gave up, the take could still commit, and the row waited for its
+/// next time without a word.
 ///
 /// Both run in a process that is killed when the caller ends or when the try is
-/// too late. The function can start linked processes,
-/// and a crash of one of them must end only this try: no link leads from it to
-/// the caller, which also runs the tries of other jobs. The process gets the
-/// application's function only when there is a row for it, so a poll that finds
-/// nothing copies no worker.
+/// too late. The function can start linked processes, and a crash of one of them
+/// must end only this try: no link leads from it to the caller, which also runs
+/// the tries of other jobs. The process gets the application's function only
+/// when there is a row for it, so a poll that finds nothing copies no worker.
 pub fn take_and_try(
   connection: pog.Connection,
   within within: Int,
@@ -79,7 +83,7 @@ pub fn take_and_try(
     |> process.select_specific_monitor(monitor, fn(_) { Gone })
   let next = gone |> process.select(steps)
   // The wait for the connection, and the take.
-  let outcome = case process.selector_receive(next, within: 2 * within) {
+  let outcome = case process.selector_receive(next, within: within + 1000) {
     Ok(Took(Ok(Some(#(taken, waiting))))) -> {
       process.send(waiting, choose(taken))
       let result = case process.selector_receive(next, within: within + 1000) {
@@ -116,16 +120,16 @@ fn serve(
 ) -> Nil {
   let started = monotonic_ms()
   let served = {
-    // The caller waits twice as long, so a take that starts here is not cut.
-    // It also ends this process before the session's own deadline does.
-    let deadline_ms = 4 * within + 1000
+    // The caller ends this process before the session's own deadline does.
+    let deadline_ms = 3 * within + 2000
     use session <- store.session_safely(connection, deadline_ms)
     let served = {
-      use Nil <- result.try(case monotonic_ms() - started > within {
-        True -> Error(pog.ConnectionUnavailable)
-        False -> Ok(Nil)
+      let left = within - { monotonic_ms() - started }
+      use Nil <- result.try(case left > 0 {
+        True -> Ok(Nil)
+        False -> Error(pog.ConnectionUnavailable)
       })
-      use returned <- result.map(store.execute_safely(take, on: session))
+      use returned <- result.map(take_within(session, left, take))
       case returned.rows {
         [taken, ..] -> {
           let waiting = process.new_subject()
@@ -142,6 +146,41 @@ fn serve(
     Ok(Some(result)) -> Finished(result)
     Ok(None) -> Took(Ok(None))
     Error(error) -> Took(Error(error))
+  })
+}
+
+fn take_within(
+  session: pog.Connection,
+  milliseconds: Int,
+  take: pog.Query(taken),
+) -> Result(pog.Returned(taken), pog.QueryError) {
+  let taken = {
+    use transaction <- store.transaction_safely(session)
+    use _ <- result.try(limit_statements(transaction, milliseconds))
+    store.execute_safely(take, on: transaction)
+  }
+  use error <- result.map_error(taken)
+  case error {
+    pog.TransactionRolledBack(error) | pog.TransactionQueryError(error) -> error
+  }
+}
+
+/// Lets the server end each later statement of the transaction that runs longer
+/// than `milliseconds`, and returns the transaction's ID. A stricter limit that
+/// the session already has stays.
+fn limit_statements(
+  transaction: pog.Connection,
+  milliseconds: Int,
+) -> Result(String, pog.QueryError) {
+  pog.query(
+    "SELECT pg_current_xact_id()::text, set_config('statement_timeout', LEAST(COALESCE(NULLIF(extract(epoch FROM current_setting('statement_timeout')::interval) * 1000, 0), $1::int), $1::int)::int::text, true)",
+  )
+  |> pog.parameter(pog.int(milliseconds))
+  |> pog.returning(decode.field(0, decode.string, decode.success))
+  |> store.execute_safely(on: transaction)
+  |> result.map(fn(returned) {
+    let assert [id] = returned.rows
+    id
   })
 }
 
@@ -186,23 +225,14 @@ pub opaque type Open {
 ///
 /// It also lets the server end a statement that runs longer than the storage
 /// deadline. Killing the try ends only the client: the statement would go on
-/// and keep the job's row locked for every node. A stricter limit that the
-/// session already has stays.
+/// and keep the job's row locked for every node.
 pub fn open(
   transaction: pog.Connection,
   deadline_ms: Int,
 ) -> Result(Open, pog.QueryError) {
   use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
-  pog.query(
-    "SELECT pg_current_xact_id()::text, set_config('statement_timeout', LEAST(COALESCE(NULLIF(extract(epoch FROM current_setting('statement_timeout')::interval) * 1000, 0), $1::int), $1::int)::int::text, true)",
-  )
-  |> pog.parameter(pog.int(deadline_ms))
-  |> pog.returning(decode.field(0, decode.string, decode.success))
-  |> store.execute_safely(on: transaction)
-  |> result.map(fn(returned) {
-    let assert [id] = returned.rows
-    Open(transaction:, id:, deadline_ms:)
-  })
+  limit_statements(transaction, deadline_ms)
+  |> result.map(Open(transaction:, id: _, deadline_ms:))
 }
 
 /// Why the transaction of a `call` must roll back. `timed_out` says that the

@@ -846,6 +846,29 @@ pub fn a_statement_past_the_deadline_frees_the_job_test() {
   Nil
 }
 
+/// The server ends a take that is too slow. If only the caller gave up, the
+/// take could still commit, and the job waited a lease without a word.
+pub fn a_take_past_the_deadline_takes_nothing_test() {
+  use starved <- with_one_connection
+  let remove =
+    trigger.install_trigger(
+      postgres.connection(starved.reader),
+      "settler_slower_take",
+      when: "BEFORE UPDATE",
+      on: "grind_jobs",
+      run: "IF NEW.id = "
+        <> int.to_string(starved.job_id)
+        <> " THEN PERFORM pg_sleep(4); END IF;",
+    )
+  use <- exception.defer(remove)
+
+  let assert Error(_) = starved.next()
+
+  // Longer than the statement would still run by itself.
+  process.sleep(4000)
+  is_due_again(starved) |> should.be_true
+}
+
 /// A stricter limit of the host stays, and what it cuts is the function's own
 /// failure. A looser one is cut to the deadline.
 pub fn a_stricter_statement_timeout_stays_test() {

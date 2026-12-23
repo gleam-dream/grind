@@ -542,8 +542,9 @@ pub fn with_settlement(
 /// The attempt makes the first try and keeps its concurrency slot until that try
 /// ends, at most one second after the storage deadline. Each try holds one
 /// connection of the main pool while `write` runs. Without a free one it waits up
-/// to one more deadline, and then leaves the job to the next try, which can start
-/// at once. So give the pool a connection for each ending that may run at the same
+/// to one more deadline and one second, and then leaves the job to the next try,
+/// which can start at once. So a slot is held for at most two deadlines and two
+/// seconds, 10 seconds by default. So give the pool a connection for each ending that may run at the same
 /// time. Later tries, and the endings of
 /// settled jobs, run one at a time for each queue and node.
 ///
