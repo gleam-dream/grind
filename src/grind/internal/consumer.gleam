@@ -806,7 +806,7 @@ fn handle_message(
   case message {
     Poll -> {
       // This message is the one outstanding timer `poll_scheduled` was
-      // tracking (or the initial kick `start_polling` sent) — clear it
+      // tracking (or the first `Poll`, sent when the queue starts) — clear it
       // before anything else so `continue_if_idle` is free to arm the next
       // one, on this round or a later one, regardless of which branch below
       // is taken. Filling itself is unconditional (Oban-like): try to claim

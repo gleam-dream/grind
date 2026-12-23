@@ -29,7 +29,7 @@
 
 ### Fixed
 
-- A declared settlement works when the session's default isolation is not `READ COMMITTED`, for example behind a pooler that drops Grind's startup parameters. A try whose function returned a decision used to fail with `SettlementTransactionEnded`, so the job stayed uncertain, and `grind.submit_in` refused the transaction inside the function.
+- A declared settlement works when the session's default isolation is not `READ COMMITTED`, for example behind a pooler that drops Grind's startup parameters. A try whose function returned a decision used to fail with `SettlementTransactionEnded`, so the job stayed uncertain, and `grind.submit_in` refused the transaction inside the function. `SettlementTransactionEnded` now means only that the function ended or replaced its transaction; if a check of Grind's own fails after the function, the event says `SettlementStorageFailed`. Review alerts that read these names.
 - `grind.stop` waits one shutdown grace for a job that outlives it, then returns `StoppedWithActiveWork`. It used to wait a second grace, and with the default grace it returned `StopTimedOut` after 21 seconds.
 - `grind.stop` returns `StopTimedOut` when a queue cannot report whether its jobs have finished, because its process is blocked or absent. Such a queue used to count as having no running jobs, so `stop` could return `StoppedCleanly` while a job was still running. The result can now be `StopTimedOut` even though every process has stopped.
 - `grind.stop` counts the running jobs of every queue when queues have different graces. It could miss a queue with a long grace when one with a short grace answered first.

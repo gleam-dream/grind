@@ -542,7 +542,8 @@ pub fn a_later_shutdown_request_keeps_the_first_deadline_test() {
   process.sleep(2000)
   let assert Ok(Nil) = queue.begin_shutdown_for_test(consumer, later)
 
-  process.receive(first, within: 3500)
+  // A second grace would end 4000 ms after the later request.
+  process.receive(first, within: 3900)
   |> should.equal(Ok(queue.ShutdownForced(1)))
   // Both answers come from one timer, so the later one is already here.
   process.receive(later, within: 500)

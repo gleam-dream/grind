@@ -67,16 +67,15 @@ fn sent(committing: process.Subject(Nil)) -> Bool {
 /// A transaction pinned to `READ COMMITTED`, the only kind `call` runs a
 /// function in.
 pub opaque type Open {
-  Open(transaction: pog.Connection, id: String)
+  Open(transaction: pog.Connection)
 }
 
 /// Pins the transaction to `READ COMMITTED`, which the function may rely on
 /// and `grind.submit_in` requires, even where a pooler dropped the startup
 /// parameter that pins the session. Must be the transaction's first call.
 pub fn open(transaction: pog.Connection) -> Result(Open, pog.QueryError) {
-  use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
-  use id <- result.map(transaction_id(transaction))
-  Open(transaction:, id:)
+  store.call_safely(transaction, sql.pin_read_committed)
+  |> result.replace(Open(transaction:))
 }
 
 /// Why the transaction of a `call` must roll back.
@@ -92,7 +91,7 @@ pub type CallError(error) {
 }
 
 /// Runs `function` under the application's `search_path`, checks that the
-/// transaction is still the one `open` pinned, and scopes it to Grind again.
+/// transaction is still the same one, and scopes it to Grind again.
 /// An error the function returns wins over what it did to the transaction.
 pub fn call(
   open: Open,
@@ -100,7 +99,11 @@ pub fn call(
   deadline_ms: Int,
   function: fn(pog.Connection) -> Result(a, error),
 ) -> Result(a, CallError(error)) {
-  let Open(transaction:, id:) = open
+  let Open(transaction:) = open
+  use id <- result.try(
+    transaction_id(transaction)
+    |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
+  )
   use Nil <- result.try(
     enter_application(transaction)
     |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
