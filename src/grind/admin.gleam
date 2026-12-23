@@ -540,8 +540,11 @@ pub type StagedResolution {
 /// Grind scopes search_path to its schema and bounds lock_timeout and
 /// statement_timeout by with_statement_deadline, preserving stricter caller
 /// limits. Successful statements restore these settings before returning.
-/// A database statement error may abort the transaction; propagate every error
-/// to its owner so all staged writes roll back. There is no nested transaction.
+/// There is no nested transaction: return every database error from the
+/// transaction's callback, your own statements' included, or run a statement
+/// that may fail inside a savepoint. After a failed statement PostgreSQL rolls
+/// the whole transaction back, and pog 4.1 still returns `Ok` if the callback
+/// does: the job is then still uncertain although you got `Ok`.
 ///
 /// Keep investigation and external calls outside the transaction: row locks
 /// remain held until the caller finishes it. No committed resolved event is
@@ -566,7 +569,8 @@ pub fn resolve_uncertain_in(
 }
 
 /// Ends a job whose stored answer no node can end any more, in the caller's
-/// transaction and without its worker's ending.
+/// transaction and without its worker's ending. As with `resolve_uncertain_in`,
+/// return every database error from the transaction's callback.
 pub fn end_answered_in(
   _grind: Grind,
   _transaction: pog.Connection,

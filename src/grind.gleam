@@ -975,6 +975,11 @@ pub fn submit_many(
 /// transaction's business writes committed. Retry job admission under the same
 /// id (`job.with_id`) only as part of that application recovery protocol.
 ///
+/// Return every database error from the transaction's callback, or run a
+/// statement that may fail inside a savepoint. After a failed statement
+/// PostgreSQL rolls the whole transaction back, and pog 4.1 still returns
+/// `Ok` if the callback does: the job is then missing although you got `Ok`.
+///
 /// ```gleam
 /// pog.transaction(grind.connection(jobs), fn(tx) {
 ///   use _ <- result.try(orders.confirm(tx, order))
