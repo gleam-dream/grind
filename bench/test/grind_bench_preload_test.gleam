@@ -9,48 +9,15 @@
 //// `ALTER TABLE grind_jobs` directly -- a real schema mutation, not safe to
 //// interleave with other tests reading that same table concurrently.
 
-import exception
+import bench_harness.{database_url, mark, schema_drift_url, with_harness}
 import gleam/dynamic/decode
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/worker
-import grind_bench
 import grind_bench/preload
 import grind_bench/worker as bench_worker
 import pog
-
-@external(erlang, "bench_test_env", "database_url")
-fn database_url() -> Result(String, Nil)
-
-@external(erlang, "bench_test_env", "schema_drift_url")
-fn schema_drift_url() -> Result(String, Nil)
-
-@external(erlang, "bench_test_env", "mark")
-fn mark(name: String) -> Nil
-
-/// Every call site closes `database` via `exception.defer` so pools do not
-/// accumulate across this module's own tests and exhaust the disposable
-/// cluster's `max_connections`, and drops its own fresh schema (item 1) so
-/// repeated `gleam test` runs never accumulate `bench_jobs_*` schemas.
-fn setup_database(url: String) -> postgres.Database {
-  let config =
-    grind_bench.default_config(url) |> grind_bench.with_grind_pool_size(2)
-  let assert Ok(settings) =
-    grind_bench.grind_settings(config) |> postgres.validate
-  let assert Ok(database) = postgres.start(settings)
-  let assert Ok(Nil) = postgres.migrate(database)
-  database
-}
-
-fn teardown(database: postgres.Database, url: String) -> Nil {
-  let schema = job.installation_schema(postgres.installation(database))
-  let _ = postgres.close(database)
-  let config = grind_bench.default_config(url)
-  let assert Ok(ledger) = grind_bench.start_ledger_pool(config)
-  let assert Ok(Nil) = grind_bench.drop_schema(ledger, schema)
-  Nil
-}
 
 fn raw_exec(database: postgres.Database, sql: String) -> Nil {
   let connection = postgres.connection(database)
@@ -59,30 +26,16 @@ fn raw_exec(database: postgres.Database, sql: String) -> Nil {
 }
 
 pub fn schema_matches_freshly_migrated_schema_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let database = setup_database(url)
-      use <- exception.defer(fn() { teardown(database, url) })
-      preload.check_schema_matches(database) |> should.equal(Ok(Nil))
-      mark("bench-preload-schema-matches-clean-passed")
-    }
-  }
+  use database, _ledger <- with_harness(database_url())
+  preload.check_schema_matches(database) |> should.equal(Ok(Nil))
+  mark("bench-preload-schema-matches-clean-passed")
 }
 
 /// Red: renaming a column this preload's `INSERT` references makes the
 /// guard report `ColumnMissing`. Green: renaming it back makes the guard
 /// pass again.
 pub fn column_missing_red_then_green_test() {
-  case schema_drift_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_column_missing(url)
-  }
-}
-
-fn run_column_missing(url: String) -> Nil {
-  let database = setup_database(url)
-  use <- exception.defer(fn() { teardown(database, url) })
+  use database, _ledger <- with_harness(schema_drift_url())
   raw_exec(
     database,
     "ALTER TABLE grind_jobs RENAME COLUMN output_version TO output_version_renamed",
@@ -105,15 +58,7 @@ fn run_column_missing(url: String) -> Nil {
 /// preload's own `INSERT` was never updated to supply it. Green: dropping
 /// the column again makes the guard pass.
 pub fn unmirrored_required_column_red_then_green_test() {
-  case schema_drift_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_unmirrored_required_column(url)
-  }
-}
-
-fn run_unmirrored_required_column(url: String) -> Nil {
-  let database = setup_database(url)
-  use <- exception.defer(fn() { teardown(database, url) })
+  use database, _ledger <- with_harness(schema_drift_url())
   raw_exec(
     database,
     "ALTER TABLE grind_jobs ADD COLUMN bench_guard_required text NOT NULL DEFAULT 'x'",
@@ -166,17 +111,7 @@ fn preload_encode_input(
 /// that adds or renames columns neither this preload nor `postgres.submit`
 /// itself needs to change for.
 pub fn preloaded_row_equals_submitted_row_column_by_column_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_column_by_column_comparison(url)
-  }
-}
-
-fn run_column_by_column_comparison(url: String) -> Nil {
-  let database = setup_database(url)
-  use <- exception.defer(fn() { teardown(database, url) })
-  let config = grind_bench.default_config(url)
-  let assert Ok(ledger) = grind_bench.start_ledger_pool(config)
+  use database, ledger <- with_harness(database_url())
   let assert Ok(worker_def) =
     bench_worker.build(ledger, "bench-preload-column-compare")
   // Not the default, so a hardcoded attempt limit would show.

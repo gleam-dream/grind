@@ -63,7 +63,7 @@ pub fn run_smoke(job_count: Int) -> Nil {
       runtime.halt(1)
     }
     Ok(Nil) -> {
-      let elapsed_ms = case report.timestamps_ms(ledger, grind_schema) {
+      let elapsed_ms = case report.timestamps_ms(ledger) {
         Ok(#(t0, t_end)) -> t_end - t0
         Error(Nil) -> -1
       }
@@ -176,7 +176,7 @@ pub fn run_l1(
       runtime.halt(1)
     }
     Ok(Nil) -> {
-      let elapsed_ms = case report.timestamps_ms(ledger, grind_schema) {
+      let elapsed_ms = case report.timestamps_ms(ledger) {
         Ok(#(t0, t_end)) -> t_end - t0
         Error(Nil) -> -1
       }
@@ -312,7 +312,6 @@ pub fn run_l7(
     <> "-r"
     <> int.to_string(repeat)
     <> ".jsonl"
-  let grind_schema = context.schema_of(database)
   let drained =
     drain_measurement.run(
       harness,
@@ -344,7 +343,7 @@ pub fn run_l7(
       runtime.halt(1)
     }
     Ok(Nil) -> {
-      let elapsed_ms = case report.timestamps_ms(ledger, grind_schema) {
+      let elapsed_ms = case report.timestamps_ms(ledger) {
         Ok(#(t0, t_end)) -> t_end - t0
         Error(Nil) -> -1
       }
