@@ -6,8 +6,10 @@
 //// one direction, or forwarded and then blackholed, but never closed.
 //// `fault_proxy_pass_through_test` proves that the relay is transparent.
 ////
-//// The timed tests print how long the affected call took and assert that it
-//// stays under twice the configured statement deadline.
+//// The timed tests print how long the affected call took. A single blocked
+//// call must stay under twice the configured statement deadline. When one of
+//// two acknowledgements is blocked, the other must finish within one deadline,
+//// and the blocked one gets a longer limit that includes its retries.
 
 import exception
 import fault_proxy

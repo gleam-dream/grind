@@ -28,6 +28,38 @@ start_cluster() {
   cluster_started=1
 }
 
+# start_bench_cluster <root> <port>
+#
+# The cluster the bench tests and every bench run use. The samplers and audits
+# read `pg_stat_statements`, the lock-wait log and I/O timing.
+# `max_connections` holds the largest matrix point (8 consumers x 50) plus the
+# harness's own connections. The two superuser roles let `pg_stat_activity`
+# and `pg_stat_statements` tell Grind's load (`grind_a`) from the harness's
+# (`grind_ctl`).
+start_bench_cluster() {
+  start_cluster "$1" "$2" \
+    shared_preload_libraries=pg_stat_statements \
+    log_lock_waits=on \
+    deadlock_timeout=100 \
+    track_io_timing=on \
+    max_connections=600 \
+    synchronous_standby_names=grind_bench_never_standby \
+    synchronous_commit=local
+  local role
+  for role in grind_a grind_ctl; do
+    createuser -h 127.0.0.1 -p "$2" -U grind --superuser "$role"
+  done
+}
+
+# create_bench_databases <database ...>
+create_bench_databases() {
+  create_databases "$@"
+  local database
+  for database in "$@"; do
+    run_sql "$database" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+  done
+}
+
 # Stops the cluster if it was started, and fails if it cannot.
 stop_cluster() {
   [[ "$cluster_started" == 0 ]] ||

@@ -438,11 +438,12 @@
 
   #section(title: "Verification method", lead: [Each verification family states the question it answers and the limits of its evidence; the commands live in AGENTS.md.], body: [
     #subsection(title: "Validation profiles")[
-      #points([The fast profile runs compilation and unit tests, and the full profile adds database, consumer, fault and oracle integration tests. Local documentation checks, gate self-tests, source inventories and evidence acceptance checks are removed under #adr(20). Shared treefmt and design-layer validation run directly in CI. Neither profile repairs source files. CI_ARTIFACT_DIR selects a fresh evidence parent, and the default is an ignored results directory per run.])
+      #points([The fast profile runs compilation and unit tests, and the full profile adds database, consumer, fault, benchmark-harness and oracle integration tests. Local documentation checks, gate self-tests, source inventories and evidence acceptance checks are removed under #adr(20). Shared treefmt and design-layer validation run directly in CI. Neither profile repairs source files. CI_ARTIFACT_DIR selects a fresh evidence parent, and the default is an ignored results directory per run.])
       #md-table(4, ([Obligation], [Check], [Profile and enforcement], [Evidence],
         [Canonical formatting], [treefmt through the flake check], [Full CI, mechanism], [Formatter diagnostics],
         [Authored code compiles without warnings], [All four Gleam projects, Erlang with warnings as errors, the ordinary Mix oracle build], [Fast and full, mechanism], [Compiler diagnostics],
         [Job, migration, consumer and scoped oracle contracts], [The PostgreSQL gate], [Full, mechanism for executed contracts], [Core pair provenance, outputs and PostgreSQL logs including early failures],
+        [Benchmark audits reject a broken run], [The benchmark-harness tests on their own disposable cluster; no benchmark runs], [Full, mechanism], [Test output, and the PostgreSQL log on failure],
         [Harness correctness and fault boundaries], [Fourteen Grind fault cases, Oban fault runs and the independent comparison], [Full, bounded mechanism], [Audit inputs, VM logs, snapshots, scenario completeness and comparison],
         [Renewal and load audit contracts], [The matrix profile], [Weekly or manual, bounded mechanism], [Warm-up plus three repeats, CSV, raw and drain evidence, and provenance],
         [Mixed-fault endurance observations], [The soak profile], [Optional weekly or manual run], [Resource assertions, observed faults and elapsed soak],

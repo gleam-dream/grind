@@ -1,31 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Disposable PostgreSQL cluster for the bench harness, modeled on
-# scripts/test-postgres.sh's own shape but carrying the extra GUCs the bench
-# planning notes call for (pg_stat_statements, lock-wait/deadlock logging,
-# I/O timing) and BENCH_KEEP=1 to leave the cluster running for interactive
-# follow-up (`psql`, another `gleam run -m grind_bench/load -- ...` call,
-# re-reading `bench/results/*/raw/*.jsonl`) instead of tearing it down on
-# exit.
+# The short benchmark run: the harness tests (scripts/test-bench.sh), then the
+# 1k-job smoke scenario, which exits non-zero (via `grind_bench_ffi:halt/1`) if
+# the audit fails, then the activation checks. The tests also run in
+# `scripts/ci.sh full`; the runs below do not, because they depend on the host.
 #
-# Item 10 (roles): two superuser roles beyond the cluster's own bootstrap
-# user -- `grind_a` (Grind's own installation pool) and `grind_ctl` (the
-# harness's own ledger/drain-poll/samplers pool) -- so `pg_stat_activity`/
-# `pg_stat_statements` can attribute load to one side or the other.
-# `max_connections` is raised well past the largest matrix point
-# `scripts/bench-matrix.sh` drives (consumers x concurrency, e.g. 8x50=400)
-# plus headroom for the ctl/ledger/drain/sampler connections.
-#
-# Runs: bench/'s own `gleam test` (the audit-checker and preload-guard
-# mutation-discipline proofs -- see bench/test/grind_bench_audit_test.gleam
-# and bench/test/grind_bench_preload_test.gleam), then the 1k-job smoke
-# scenario (`gleam run -m grind_bench/load -- smoke 1000`), which is this
-# script's own gate: it exits non-zero (via `grind_bench_ffi:halt/1`) if the
-# audit fails. Deliberately separate from scripts/test-postgres.sh (per the
-# plan's own decision) -- never wired into the root gate, and the bench
-# project is never picked up by the root `gleam test` (a separate
-# `gleam.toml`, exactly like `consumer/`).
+# BENCH_KEEP=1 leaves the cluster running for interactive follow-up (`psql`,
+# another `gleam run -m grind_bench/load -- ...` call, re-reading
+# `bench/results/*/raw/*.jsonl`).
 
 port=${GRIND_BENCH_PGPORT:-$((20000 + RANDOM % 20000))}
 root="$(mktemp -d "${TMPDIR:-/tmp}/grind-bench-postgres.XXXXXX")"
@@ -50,80 +33,16 @@ cleanup() {
   return "$status"
 }
 trap cleanup EXIT
-python3 -B -m unittest discover -s "$bench_root/test" -p 'test_*.py'
 
-start_cluster "$root" "$port" \
-  shared_preload_libraries=pg_stat_statements \
-  log_lock_waits=on \
-  deadlock_timeout=100 \
-  track_io_timing=on \
-  max_connections=600 \
-  synchronous_standby_names=grind_bench_never_standby \
-  synchronous_commit=local
+bash "$repo_root/scripts/test-bench.sh"
 
-createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_a
-createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_ctl
+start_bench_cluster "$root" "$port"
+create_bench_databases grind_bench
 
-create_databases grind_bench grind_bench_test grind_bench_schema_drift
-
-for db in grind_bench grind_bench_test grind_bench_schema_drift; do
-  run_sql "$db" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
-done
-
-printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (bench databases, roles grind_a/grind_ctl)\n' "$(postgres --version | awk '{print $3}')" "$port"
+printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (bench database, roles grind_a/grind_ctl)\n' "$(postgres --version | awk '{print $3}')" "$port"
 
 bench_database_url="$(database_url grind_bench grind_a)"
 bench_ctl_database_url="$(database_url grind_bench grind_ctl)"
-bench_test_database_url="$(database_url grind_bench_test)"
-bench_schema_drift_url="$(database_url grind_bench_schema_drift)"
-
-python3 "$repo_root/scripts/prepare-dependencies.py" --clean "$bench_root"
-
-marker="$root/bench-test-ran"
-: >"$marker"
-(
-  cd "$bench_root"
-  GRIND_BENCH_TEST_DATABASE_URL="$bench_test_database_url" \
-  GRIND_BENCH_TEST_SCHEMA_DRIFT_URL="$bench_schema_drift_url" \
-  GRIND_BENCH_TEST_MARKER="$marker" \
-    gleam test
-)
-for contract in \
-  bench-audit-i1a-red-then-green-passed \
-  bench-audit-extra-job-rows-red-then-green-passed \
-  bench-audit-submission-count-red-then-green-passed \
-  bench-audit-i1b-red-then-green-passed \
-  bench-audit-i2-red-then-green-passed \
-  bench-audit-i2-duplicate-effects-red-then-green-passed \
-  bench-audit-i2-authorized-replay-red-then-green-passed \
-  bench-audit-i3-red-then-green-passed \
-  bench-audit-i3-quarantine-red-then-green-passed \
-  bench-audit-i4-red-then-green-passed \
-  bench-audit-i5-missing-ack-red-then-green-passed \
-  bench-audit-i5-ack-without-terminal-red-then-green-passed \
-  bench-audit-i5-duplicate-ack-red-then-green-passed \
-  bench-audit-i5-state-mismatch-red-then-green-passed \
-  bench-audit-i6-red-then-green-passed \
-  bench-audit-i6-log-scan-red-then-green-passed \
-  bench-audit-i7-red-then-green-passed \
-  bench-audit-quarantine-real-wiring-passed \
-  bench-audit-forwarder-dropped-real-wiring-passed \
-  bench-preload-schema-matches-clean-passed \
-  bench-preload-column-missing-red-then-green-passed \
-  bench-preload-unmirrored-required-column-red-then-green-passed \
-  bench-preload-column-by-column-passed \
-  bench-instrumentation-lease-log-red-then-green-passed \
-  bench-instrumentation-real-ack-delay-passed \
-  bench-instrumentation-per-target-activation-passed \
-  bench-instrumentation-unrenewed-expiry-visible-passed \
-  bench-audit-t2-final-classification-passed; do
-  if ! grep -q "$contract" "$marker"; then
-    echo "bench contract did not execute: $contract" >&2
-    exit 1
-  fi
-done
-
-echo "bench: audit checker and preload guard mutation tests passed"
 
 GRIND_BENCH_COMMIT="$(git -C "$repo_root" rev-parse HEAD)"
 export GRIND_BENCH_COMMIT
