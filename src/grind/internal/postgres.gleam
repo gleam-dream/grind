@@ -1428,11 +1428,7 @@ pub type JobReadError {
   /// decode is attempted — `bind_handle` never reads a codec'd value, only
   /// checks that a future read through the returned handle would be
   /// compatible.
-  CodecContractMismatch(
-    kind: worker.CodecKind,
-    registered: String,
-    stored: String,
-  )
+  CodecContractMismatch(worker.CodecMismatch)
   /// A codec'd value's own version matched, but its stored JSON failed to
   /// decode under it — or its version did not match after all (see
   /// `worker.StoredCodecError`).
@@ -1489,8 +1485,8 @@ fn job_read_error(error: postgres_job_reads.JobReadError) -> JobReadError {
         stored_id:,
         stored_version:,
       )
-    postgres_job_reads.CodecContractMismatch(kind:, registered:, stored:) ->
-      CodecContractMismatch(kind:, registered:, stored:)
+    postgres_job_reads.CodecContractMismatch(mismatch) ->
+      CodecContractMismatch(mismatch)
     postgres_job_reads.CodecFailed(reason) -> CodecFailed(reason)
     postgres_job_reads.InvalidStoredState(state) -> InvalidStoredState(state)
     postgres_job_reads.SucceededOutputMissing -> SucceededOutputMissing
@@ -1802,11 +1798,7 @@ pub type QueueRunError {
   /// storage-layer contract this module itself relies on being violated.
   QueueStorageInvariantViolated
   QueueAckCommandConflict
-  QueueAckProposalCodecMismatch(
-    kind: worker.CodecKind,
-    stored: String,
-    registered: String,
-  )
+  QueueAckProposalCodecMismatch(worker.CodecMismatch)
 }
 
 pub type AckRejection {

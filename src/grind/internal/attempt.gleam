@@ -549,11 +549,12 @@ fn acknowledge_once(
             output_version,
           )
         False ->
-          Error(postgres.QueueAckProposalCodecMismatch(
-            kind: worker.OutputCodec,
-            stored: output_version,
-            registered: registered_version,
-          ))
+          Error(
+            postgres.QueueAckProposalCodecMismatch(worker.OutputCodecMismatch(
+              registered: registered_version,
+              stored: output_version,
+            )),
+          )
       }
     worker.ExecutedBusinessFailure(registered_version, _, _, _) ->
       case registered_version == error_version {
@@ -567,11 +568,12 @@ fn acknowledge_once(
             output_version,
           )
         False ->
-          Error(postgres.QueueAckProposalCodecMismatch(
-            kind: worker.ErrorCodec,
-            stored: option_version(error_version),
-            registered: option_version(registered_version),
-          ))
+          Error(
+            postgres.QueueAckProposalCodecMismatch(worker.ErrorCodecMismatch(
+              registered: registered_version,
+              stored: error_version,
+            )),
+          )
       }
     worker.ExecutedRetryable(registered_version, _, _, _) ->
       case registered_version == error_version {
@@ -585,11 +587,12 @@ fn acknowledge_once(
             output_version,
           )
         False ->
-          Error(postgres.QueueAckProposalCodecMismatch(
-            kind: worker.ErrorCodec,
-            stored: option_version(error_version),
-            registered: option_version(registered_version),
-          ))
+          Error(
+            postgres.QueueAckProposalCodecMismatch(worker.ErrorCodecMismatch(
+              registered: registered_version,
+              stored: error_version,
+            )),
+          )
       }
     worker.ExecutedInvalidInput(_) | worker.ExecutedUnencodable(_, _) ->
       run_acknowledgement(
@@ -860,13 +863,6 @@ fn emit_claimed(
       ),
     )
   Nil
-}
-
-fn option_version(version: Option(String)) -> String {
-  case version {
-    Some(version) -> version
-    None -> "none"
-  }
 }
 
 fn run_acknowledgement(

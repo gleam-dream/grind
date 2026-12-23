@@ -22,11 +22,7 @@ pub type JobReadError {
     stored_id: String,
     stored_version: String,
   )
-  CodecContractMismatch(
-    kind: worker.CodecKind,
-    registered: String,
-    stored: String,
-  )
+  CodecContractMismatch(worker.CodecMismatch)
   CodecFailed(worker.StoredCodecError)
   InvalidStoredState(String)
   SucceededOutputMissing
@@ -93,27 +89,30 @@ pub fn bind_handle(
             True ->
               case stored_input_version == expected_input_version {
                 False ->
-                  Error(CodecContractMismatch(
-                    kind: worker.InputCodec,
-                    registered: expected_input_version,
-                    stored: stored_input_version,
-                  ))
+                  Error(
+                    CodecContractMismatch(worker.InputCodecMismatch(
+                      registered: expected_input_version,
+                      stored: stored_input_version,
+                    )),
+                  )
                 True ->
                   case stored_output_version == expected_output_version {
                     False ->
-                      Error(CodecContractMismatch(
-                        kind: worker.OutputCodec,
-                        registered: expected_output_version,
-                        stored: stored_output_version,
-                      ))
+                      Error(
+                        CodecContractMismatch(worker.OutputCodecMismatch(
+                          registered: expected_output_version,
+                          stored: stored_output_version,
+                        )),
+                      )
                     True ->
                       case stored_error_version == expected_error_version {
                         False ->
-                          Error(CodecContractMismatch(
-                            kind: worker.ErrorCodec,
-                            registered: unwrap(expected_error_version, "none"),
-                            stored: unwrap(stored_error_version, "none"),
-                          ))
+                          Error(
+                            CodecContractMismatch(worker.ErrorCodecMismatch(
+                              registered: expected_error_version,
+                              stored: stored_error_version,
+                            )),
+                          )
                         True ->
                           Ok(job.new_handle(id, installation, queue, worker))
                       }

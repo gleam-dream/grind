@@ -492,14 +492,12 @@ pub fn resolve_response(
   }
 }
 
-/// Which of a worker's three codec contracts (input, output, error)
-/// disagreed with what was stored, or with a registered worker's declared
-/// version, when a claimed row's worker identity was resolved against the
-/// running registry.
-pub type CodecKind {
-  InputCodec
-  OutputCodec
-  ErrorCodec
+/// A stored codec version that differs from the registered worker's. Only the
+/// error codec may be missing.
+pub type CodecMismatch {
+  InputCodecMismatch(registered: String, stored: String)
+  OutputCodecMismatch(registered: String, stored: String)
+  ErrorCodecMismatch(registered: Option(String), stored: Option(String))
 }
 
 /// The persistence metadata bound to a worker definition.

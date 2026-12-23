@@ -2,6 +2,7 @@
 //// both versions: `stored` is what the job holds, `registered` what the worker
 //// declares. The handle of its submission still cancels it.
 
+import gleam/option.{None, Some}
 import gleam/time/duration
 import gleeunit/should
 import grind
@@ -42,13 +43,44 @@ pub fn postgres_a_job_with_an_old_codec_waits_and_can_be_cancelled_test() {
 
   let assert Error(error) = grind.bind(jobs, deployed("new"), job.id(handle))
   error
-  |> should.equal(grind.CodecMismatch(
-    kind: job.OutputCodec,
-    registered: "new",
-    stored: "old",
-  ))
+  |> should.equal(
+    grind.CodecMismatch(job.OutputCodecMismatch(
+      registered: "new",
+      stored: "old",
+    )),
+  )
   grind.describe_read_error(error)
   |> should.equal("grind: the stored output codec version is old, not new")
 
   grind.cancel(jobs, handle) |> should.equal(Ok(grind.CancelledBeforeRun))
+}
+
+/// A worker that gets an error codec reads a job stored without one. The
+/// missing version is `None`, so it is never taken for a version of that name.
+pub fn postgres_a_missing_error_codec_is_not_a_version_test() {
+  use url <- with_url(queue_database_url())
+  let id = unique("contract.error")
+  let queue = unique("contract-error")
+  let plain =
+    worker.new(id, input: int_codec(), output: int_codec(), perform: fn(n) {
+      Ok(n)
+    })
+    |> worker.with_queue(queue)
+  let with_error =
+    plain
+    |> worker.with_error_codec(int_codec() |> worker.with_codec_version("none"))
+  use jobs <- with_runtime(url, fn(config) {
+    config |> grind.with_worker(plain) |> grind.without_consumers
+  })
+  let assert Ok(grind.Inserted(handle)) = grind.submit(jobs, job.new(plain, 1))
+  let assert Error(error) = grind.bind(jobs, with_error, job.id(handle))
+  error
+  |> should.equal(
+    grind.CodecMismatch(job.ErrorCodecMismatch(
+      registered: Some("none"),
+      stored: None,
+    )),
+  )
+  grind.describe_read_error(error)
+  |> should.equal("grind: the stored error codec version is missing, not none")
 }

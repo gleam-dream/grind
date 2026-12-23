@@ -1193,9 +1193,8 @@ pub type ReadError {
     stored_version: String,
   )
   /// A stored codec version differs from the one the worker you read with
-  /// declares, `registered`. The events of `grind/telemetry` use the same
-  /// two words.
-  CodecMismatch(kind: job.CodecKind, registered: String, stored: String)
+  /// declares.
+  CodecMismatch(job.CodecMismatch)
   /// A stored value did not decode with its codec.
   UndecodableValue(reason: String)
   /// A stored column holds a value Grind does not recognize.
@@ -1346,8 +1345,8 @@ fn read_error(error: postgres.JobReadError) -> ReadError {
         stored_id:,
         stored_version:,
       )
-    postgres.CodecContractMismatch(kind:, registered:, stored:) ->
-      CodecMismatch(kind: convert.codec_kind(kind), registered:, stored:)
+    postgres.CodecContractMismatch(mismatch) ->
+      CodecMismatch(convert.codec_mismatch(mismatch))
     postgres.CodecFailed(definition.CodecVersionMismatch(registered:, stored:)) ->
       UndecodableValue(
         "stored codec version "
@@ -1634,13 +1633,21 @@ pub fn describe_read_error(error: ReadError) -> String {
       <> registered_id
       <> " "
       <> registered_version
-    CodecMismatch(kind:, registered:, stored:) ->
-      "grind: the stored "
-      <> codec_kind_name(kind)
-      <> " codec version is "
+    CodecMismatch(job.InputCodecMismatch(registered:, stored:)) ->
+      "grind: the stored input codec version is "
       <> stored
       <> ", not "
       <> registered
+    CodecMismatch(job.OutputCodecMismatch(registered:, stored:)) ->
+      "grind: the stored output codec version is "
+      <> stored
+      <> ", not "
+      <> registered
+    CodecMismatch(job.ErrorCodecMismatch(registered:, stored:)) ->
+      "grind: the stored error codec version is "
+      <> option.unwrap(stored, "missing")
+      <> ", not "
+      <> option.unwrap(registered, "missing")
     UndecodableValue(reason:) ->
       "grind: a stored value did not decode: " <> reason
     CorruptRecord(value:) -> "grind: unrecognized stored value " <> value
@@ -1663,13 +1670,5 @@ pub fn describe_cancel_error(error: CancelError) -> String {
     CancelFromAnotherDatabase ->
       "grind: the handle belongs to another database or schema"
     CancelNotRunning -> "grind: no runtime is running under this name"
-  }
-}
-
-fn codec_kind_name(kind: job.CodecKind) -> String {
-  case kind {
-    job.InputCodec -> "input"
-    job.OutputCodec -> "output"
-    job.ErrorCodec -> "error"
   }
 }

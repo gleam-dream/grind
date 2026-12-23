@@ -5,18 +5,27 @@
 ### Breaking
 
 - A handler that traps exits is now killed, without a message, once its queue's shutdown grace expires or its queue's process crashes. It used to receive the shutdown signal as a message and keep running, so lease recovery could start a second attempt beside it. Cleanup that must happen has to finish within the grace or live in another process. Handlers that do not trap exits end as before.
-- Read errors name codec and worker versions by what they are. `registered` is what your worker declares, `stored` is what the job holds. Do not search and replace `expected` and `actual`: in 0.4 `grind.ReadError` and the event `contract_mismatch_recorded` used them for opposite sides. The text of `grind.describe_read_error` is unchanged. `grind.QueueMismatch` keeps its fields.
+- Read errors name codec and worker versions by what they are. `registered` is what your worker declares, `stored` is what the job holds. Do not search and replace `expected` and `actual`: in 0.4 `grind.ReadError` and the event `contract_mismatch_recorded` used them for opposite sides. `grind.QueueMismatch` keeps its fields.
 
   | In                     | Before             | Now                  |
   | ---------------------- | ------------------ | -------------------- |
-  | `grind.CodecMismatch`  | `expected`         | `registered`         |
-  | `grind.CodecMismatch`  | `actual`           | `stored`             |
   | `grind.WorkerMismatch` | `expected_id`      | `registered_id`      |
   | `grind.WorkerMismatch` | `expected_version` | `registered_version` |
   | `grind.WorkerMismatch` | `actual_id`        | `stored_id`          |
   | `grind.WorkerMismatch` | `actual_version`   | `stored_version`     |
 
-  The compiler finds every Gleam use of an old label. A pattern without labels, such as `CodecMismatch(kind, a, b)`, still means the same, because the order is unchanged.
+  The compiler finds every Gleam use of an old label. A pattern without labels, such as `WorkerMismatch(a, b, c, d)`, still means the same, because the order is unchanged.
+
+- `grind.CodecMismatch` holds one value, `job.CodecMismatch`, which replaces `job.CodecKind`. It says which codec differs, and both versions of an error codec are an `Option`: a job or worker without an error codec used to show the version `"none"`, which a codec can also be called.
+
+  ```gleam
+  // Before
+  Error(grind.CodecMismatch(job.OutputCodec, expected, actual)) -> ..
+  // After
+  Error(grind.CodecMismatch(job.OutputCodecMismatch(registered:, stored:))) -> ..
+  ```
+
+  `grind.describe_read_error` now says `missing` where it said `none`. A match on `grind.CodecMismatch(..)` still compiles.
 
 - A server takes only jobs whose worker, version **and codec versions** it registers. It used to take a job with other codec versions and end it as `contract_mismatch`, although another server could have run it, for example during a rolling deploy. Such a job now stays queued, spends no attempt and keeps its unique key. See ADR-0027.
   - Let the jobs of an old codec version finish before you remove it from your code. To give one up, cancel it with the handle of its submission.
