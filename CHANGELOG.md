@@ -36,7 +36,7 @@
 ### Changed
 
 - The description of a job that snoozed too often reads "snooze limit reached after 7 snoozes: ...". It used to name the worker's limit, which a deploy may have changed since. Review anything that searches for "snooze limit of".
-- Every consumer that polls on its own runs a settler process, also when no worker declares a settlement or an ending. It then runs one short query a minute, for `telemetry.unrunnable_jobs`, and a second one when a worker declares a settlement.
+- Every consumer that polls on its own runs a settler process, also when no worker declares a settlement or an ending. It then runs two short queries a minute, for `telemetry.unrunnable_jobs`, and a third one when a worker declares a settlement.
 
 ### Fixed
 
