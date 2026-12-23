@@ -1,8 +1,10 @@
 //// Reads and decodes jobs and acknowledgement receipts.
 //// Every handle-based read checks its installation before querying storage.
 
+import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some, unwrap}
 import gleam/result
+import grind/internal/answer
 import grind/internal/job.{type JobHandle, type State, Queued, Scheduled}
 import grind/internal/sql
 import grind/internal/store
@@ -318,17 +320,13 @@ pub fn reconcile_acknowledgement(
   case job.same_installation(handle_installation, database_installation) {
     False -> Error(HandleFromAnotherInstallation)
     True ->
-      case
-        store.call_safely(connection, fn(connection) {
-          sql.reconcile_acknowledgement(connection, command_id)
-        })
-      {
+      case read_receipt(connection, command_id) {
         Error(error) -> Error(JobReadQueryFailed(error))
         Ok(returned) ->
           case returned.rows {
             [] -> Error(ReceiptNotFound)
             [receipt] -> {
-              let sql.ReconcileAcknowledgementRow(
+              let ReceiptRow(
                 queue: stored_queue,
                 job_id: stored_id,
                 worker_id: stored_worker,
@@ -385,6 +383,57 @@ pub fn reconcile_acknowledgement(
           }
       }
   }
+}
+
+type ReceiptRow {
+  ReceiptRow(
+    queue: String,
+    job_id: Int,
+    worker_id: String,
+    worker_version: String,
+    attempt_id: Int,
+    attempt_epoch: Int,
+    committed_state: String,
+    failure_cause: Option(String),
+    committed_at_unix_ms: Int,
+  )
+}
+
+fn read_receipt(
+  connection: pog.Connection,
+  command_id: String,
+) -> Result(pog.Returned(ReceiptRow), pog.QueryError) {
+  pog.query(
+    "SELECT receipt.queue, receipt.job_id, receipt.worker_id, receipt.worker_version, receipt.attempt_id, receipt.attempt_epoch, (extract(epoch FROM receipt.committed_at) * 1000)::bigint, "
+    <> answer.receipt_state
+    <> " FROM "
+    <> answer.receipts
+    <> " WHERE receipt.command_id = $1",
+  )
+  |> pog.parameter(pog.text(command_id))
+  |> pog.returning({
+    use queue <- decode.field(0, decode.string)
+    use job_id <- decode.field(1, decode.int)
+    use worker_id <- decode.field(2, decode.string)
+    use worker_version <- decode.field(3, decode.string)
+    use attempt_id <- decode.field(4, decode.int)
+    use attempt_epoch <- decode.field(5, decode.int)
+    use committed_at_unix_ms <- decode.field(6, decode.int)
+    use committed_state <- decode.field(7, decode.string)
+    use failure_cause <- decode.field(8, decode.optional(decode.string))
+    decode.success(ReceiptRow(
+      queue:,
+      job_id:,
+      worker_id:,
+      worker_version:,
+      attempt_id:,
+      attempt_epoch:,
+      committed_state:,
+      failure_cause:,
+      committed_at_unix_ms:,
+    ))
+  })
+  |> store.execute_safely(on: connection)
 }
 
 fn acknowledgement_state(state: String) -> Result(job.State, JobReadError) {

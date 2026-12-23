@@ -25,7 +25,7 @@
 
 import gleam/erlang/process
 import gleam/int
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
@@ -180,7 +180,9 @@ type DrainMessage {
 }
 
 /// Claims and runs up to `limit` due jobs from `queue`, one at a time, and
-/// returns how many ran. Stops early when no job is due. Fails with
+/// returns how many ran. The ending of a job (`grind/worker.with_ending`) runs
+/// before the next job is claimed, so a job that the ending submits is drained
+/// too. An ending that refuses waits for `settle_due`. Stops early when no job is due. Fails with
 /// `DrainTimedOut` when `within` elapses first. The jobs run in a process
 /// the drain starts, which receives the queue's workers; the calling
 /// process receives none.
@@ -379,32 +381,18 @@ pub fn with_correlation(
 
 /// An ending for testing a function given to `worker.with_ending` directly:
 /// call the function with it and a transaction. Its correlation is the one
-/// Grind derives from the job id. Grind sets an `error` only for a failure
-/// of a worker with an error codec.
+/// Grind derives from the job id.
 pub fn ended(
   job_id job_id: Int,
   input input: input,
   attempt attempt: Int,
-  cause cause: ended.Cause,
-  error error: Option(error),
-  reason reason: String,
-  description description: String,
+  cause cause: ended.Cause(error),
 ) -> Ended(input, error) {
-  ended.from_definition(definition.Ended(
+  ended.new(
     job_id:,
     input:,
     attempt:,
-    cause: case cause {
-      ended.BudgetExhausted -> definition.EndedBudgetExhausted
-      ended.RetryDeclined -> definition.EndedRetryDeclined
-      ended.SnoozeLimitReached -> definition.EndedSnoozeLimitReached
-      ended.ResultRefused -> definition.EndedResultRefused
-      ended.Discarded -> definition.EndedDiscarded
-      ended.Cancelled -> definition.EndedCancelled
-    },
-    error:,
-    reason:,
-    description:,
+    cause:,
     correlation: correlation.from_key("grind-job-" <> int.to_string(job_id)),
-  ))
+  )
 }

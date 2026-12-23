@@ -54,7 +54,7 @@ pub fn facade_snooze_limit_ends_the_job_test() {
     Ok(grind.Failed(
       grind.BusinessUnrecorded,
       Some(job.SnoozeLimitReached),
-      "snooze limit of 2 reached: 429",
+      "snooze limit reached after 2 snoozes: 429",
     )),
   )
 }

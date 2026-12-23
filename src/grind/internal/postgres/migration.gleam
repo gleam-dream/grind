@@ -208,37 +208,33 @@ fn build_concurrent_indexes(
     indexes -> {
       let give_up_at = monotonic_ms() + migration_deadline_ms
       let built =
-        store.migration_session_safely(
-          connection,
-          migration_deadline_ms,
-          fn(session) {
-            case take_session_lock(session, give_up_at) {
-              // The server may have granted the lock before it reported the
-              // error: the session is retired, which drops it.
-              Error(error) -> #(store.RetireSession, Ok(Error(error)))
-              Ok(False) -> #(
-                store.ReturnSession,
-                Ok(Error(MigrationLockUnavailable(step.version))),
-              )
-              Ok(True) -> {
-                let built = build_under_lock(session, steps, step, indexes)
-                // Only a confirmed unlock lets the session return to the
-                // pool; otherwise it is retired with the lock.
-                case release_session_lock(session), built {
-                  Ok(Nil), built -> #(store.ReturnSession, Ok(built))
-                  Error(_), Error(error) -> #(
-                    store.RetireSession,
-                    Ok(Error(error)),
-                  )
-                  Error(error), Ok(Nil) -> #(
-                    store.RetireSession,
-                    Ok(Error(error)),
-                  )
-                }
+        store.session_safely(connection, migration_deadline_ms, fn(session) {
+          case take_session_lock(session, give_up_at) {
+            // The server may have granted the lock before it reported the
+            // error: the session is retired, which drops it.
+            Error(error) -> #(store.RetireSession, Ok(Error(error)))
+            Ok(False) -> #(
+              store.ReturnSession,
+              Ok(Error(MigrationLockUnavailable(step.version))),
+            )
+            Ok(True) -> {
+              let built = build_under_lock(session, steps, step, indexes)
+              // Only a confirmed unlock lets the session return to the
+              // pool; otherwise it is retired with the lock.
+              case release_session_lock(session), built {
+                Ok(Nil), built -> #(store.ReturnSession, Ok(built))
+                Error(_), Error(error) -> #(
+                  store.RetireSession,
+                  Ok(Error(error)),
+                )
+                Error(error), Ok(Nil) -> #(
+                  store.RetireSession,
+                  Ok(Error(error)),
+                )
               }
             }
-          },
-        )
+          }
+        })
       case built {
         Ok(outcome) -> outcome
         Error(error) -> Error(MigrationQueryFailed(error))

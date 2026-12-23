@@ -145,10 +145,22 @@ pub fn new(pool: pog.Config) -> Config {
 
 /// Registers a worker. Its queue runs on this node unless consumers are
 /// off; a submit-only node registers no workers.
+///
+/// Panics for a worker with an ending (`worker.with_ending`) and no error codec:
+/// the ending reads the job's stored error.
 pub fn with_worker(
   config: Config,
   worker: Worker(input, output, error),
 ) -> Config {
+  case worker.ending, worker.error {
+    Some(_), None ->
+      panic as {
+        "grind: worker "
+        <> worker.id
+        <> " has an ending and no error codec; add worker.with_error_codec"
+      }
+    _, _ -> Nil
+  }
   let registration =
     Registration(
       id: worker.id,
@@ -975,6 +987,11 @@ pub fn submit_many(
 /// transaction's business writes committed. Retry job admission under the same
 /// id (`job.with_id`) only as part of that application recovery protocol.
 ///
+/// Return every database error from the transaction's callback, or run a
+/// statement that may fail inside a savepoint. After a failed statement
+/// PostgreSQL rolls the whole transaction back, and pog 4.1 still returns
+/// `Ok` if the callback does: the job is then missing although you got `Ok`.
+///
 /// ```gleam
 /// pog.transaction(grind.connection(jobs), fn(tx) {
 ///   use _ <- result.try(orders.confirm(tx, order))
@@ -1370,8 +1387,10 @@ fn describe_decode_error(error: json.DecodeError) -> String {
 pub type CancelResult {
   /// The job had not started; it is cancelled.
   CancelledBeforeRun
-  /// The job is running. Its handler's `worker.cancellation` fires at the
-  /// attempt's next lease renewal. If the handler still returns
+  /// The job is running, or its answer waits for its ending
+  /// (`worker.with_ending`). An answer that is stored stays: nothing changes,
+  /// and the job ends with that answer. A running handler's
+  /// `worker.cancellation` fires at the attempt's next lease renewal. If the handler still returns
   /// `Succeeded`, or Grind refuses the result it returned (`Failed` with
   /// `RuntimeFailure`), that outcome commits and the request lapses: the
   /// handler ran to its end, and cancelling cannot undo it. A handler that
@@ -1401,6 +1420,12 @@ pub type CancelError {
 /// running job's handler is told through `worker.cancellation`. An uncertain
 /// job retains its evidence and records intent, including on repeated calls.
 /// Cancellation does not prove that an external effect was prevented.
+///
+/// Cancelling a job that waits runs no ending function
+/// (`worker.with_ending`), so a row of yours still says that the work is
+/// pending. Write it after this returns `CancelledBeforeRun` or
+/// `AlreadyCancelled`. If your process can stop in between, call `cancel`
+/// again and then write it.
 pub fn cancel(
   grind: Grind,
   handle: JobHandle(input, output, error),

@@ -233,16 +233,13 @@ pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-pub fn a_returning_handler_hands_back_only_its_ending_test() {
-  let captured = flat_bytes(built_catalogue())
-  let plain = capturing_worker("copy.returned")
-  let small = worker.with_ending(plain, fn(_, _) { Ok(Nil) })
-  let large = ending_with_entries(plain, built_catalogue())
+/// The handler process returns the ending beside the result, and nothing else
+/// of its worker.
+pub fn a_result_carries_nothing_of_its_worker_test() {
+  let worker =
+    capturing_worker("copy.returned") |> ending_with_entries(built_catalogue())
 
-  should.be_true(flat_bytes(executed(plain)) < 1024)
-  should.be_true(flat_bytes(executed(small)) < 2048)
-  should.be_true(flat_bytes(executed(large)) > captured)
-  should.be_true(flat_bytes(executed(large)) < captured + 2048)
+  should.be_true(flat_bytes(executed(worker)) < 1024)
 }
 
 fn ending_with_entries(
@@ -257,7 +254,9 @@ fn ending_with_entries(
   })
 }
 
-fn executed(worker: worker.Worker(String, String, Nil)) -> definition.Executed {
+fn executed(
+  worker: worker.Worker(String, String, Nil),
+) -> definition.Execution {
   definition.execute_encoded(
     worker,
     definition.codec_version(worker.input),
@@ -351,6 +350,7 @@ fn run_attempt_on(
       owner:,
       renewer: renewals,
       retry_interval_ms: 1000,
+      lease_ms: 30_000,
       automatic: True,
     )
   let assert Ok(attempt_actor) = actor.start(queue_worker.worker_actor(request))

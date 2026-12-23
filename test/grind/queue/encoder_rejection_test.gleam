@@ -328,12 +328,10 @@ pub fn postgres_nul_output_ends_runtime_failed_without_retry_test() {
   postgres.state(database, handle) |> should.equal(Ok(job.RuntimeFailed))
   postgres.outcome(database, handle)
   |> should.equal(
-    Ok(
-      job.RuntimeFailedWith(worker.unencodable_description(
-        worker.OutputCodec,
-        worker.jsonb_unstorable_reason,
-      )),
-    ),
+    Ok(job.RuntimeFailedWith(
+      "output codec rejected the handler's output: "
+      <> worker.jsonb_unstorable_reason,
+    )),
   )
   lease_queries.attempt_count_for(
     postgres.connection(database),

@@ -621,20 +621,20 @@ fn consumer_supervisor(
       postgres.statement_deadline_ms(database),
     ))
     |> static_supervisor.add(child)
-  // Only a consumer that polls on its own and declares a settlement runs a
-  // settler (docs/design/design.typ, "Settler").
-  case polling, registry.settlements(workers) {
-    PollEvery(interval_ms), [_, ..] ->
+  // Only a consumer that polls on its own runs a settler
+  // (docs/design/design.typ, "Settler").
+  case polling {
+    PollEvery(interval_ms) ->
       static_supervisor.add(
         supervisor,
         queue_settler.supervised(
           database,
-          workers,
+          registry.duties(workers),
           lease_duration_ms,
           interval_ms,
         ),
       )
-    _, _ -> supervisor
+    Manual -> supervisor
   }
 }
 
@@ -806,7 +806,7 @@ fn handle_message(
   case message {
     Poll -> {
       // This message is the one outstanding timer `poll_scheduled` was
-      // tracking (or the initial kick `start_polling` sent) — clear it
+      // tracking (or the first `Poll`, sent when the queue starts) — clear it
       // before anything else so `continue_if_idle` is free to arm the next
       // one, on this round or a later one, regardless of which branch below
       // is taken. Filling itself is unconditional (Oban-like): try to claim
@@ -1021,6 +1021,7 @@ fn activate_claim(
       owner: attempt_owner,
       renewer: state.renewer,
       retry_interval_ms: renewal_interval_ms,
+      lease_ms: state.lease_duration_ms,
       automatic: case completion {
         Automatic -> True
         ManualCompletion(_) -> False

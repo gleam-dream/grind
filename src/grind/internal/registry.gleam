@@ -7,7 +7,9 @@
 //// are registered; there is no fallback to another version.
 
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option}
+import grind/internal/due.{type Contract, Contract}
+import grind/internal/ending
 import grind/internal/settlement/declared
 import grind/internal/worker.{type Worker}
 
@@ -23,10 +25,11 @@ type Selection {
     input_version: String,
     output_version: String,
     error_version: Option(String),
-    run: fn(String, String, worker.Context, Int) -> worker.Executed,
+    run: fn(String, String, worker.Context, Int) -> worker.Execution,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
     settle: Option(declared.Settle),
+    end: Option(ending.End),
   )
 }
 
@@ -38,10 +41,11 @@ pub type Selected {
     input_version: String,
     output_version: String,
     error_version: Option(String),
-    run: fn(String, String, worker.Context, Int) -> worker.Executed,
+    run: fn(String, String, worker.Context, Int) -> worker.Execution,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
-    settle: Option(declared.Settle),
+    /// The worker's ending, `None` when it declares none.
+    end: Option(ending.End),
   )
 }
 
@@ -101,6 +105,7 @@ pub fn register(
             timeout_ms: definition.timeout_ms,
             abandonment: definition.abandonment,
             settle: declared.erase(definition),
+            end: ending.erase(definition),
           ),
           ..workers
         ]),
@@ -122,19 +127,41 @@ pub fn identities(registry: Registry) -> List(#(String, String)) {
   })
 }
 
-/// The worker identities and versions whose definitions declare a
-/// settlement, with their erased settlement.
-pub fn settlements(
-  registry: Registry,
-) -> List(#(String, String, declared.Settle)) {
-  let Registry(workers:, ..) = registry
-  list.filter_map(workers, fn(selection) {
-    let Selection(id:, version:, settle:, ..) = selection
-    case settle {
-      Some(settle) -> Ok(#(id, version, settle))
-      None -> Error(Nil)
-    }
-  })
+/// What a queue's settler does (docs/design/design.typ, "Settler"): the erased
+/// settlement and the erased ending of each worker that declares one, under
+/// the contract its jobs were admitted with.
+pub type Duties {
+  Duties(
+    queue: String,
+    settlements: List(#(Contract, declared.Settle)),
+    endings: List(#(Contract, ending.End)),
+  )
+}
+
+pub fn duties(registry: Registry) -> Duties {
+  let Registry(queue:, workers:) = registry
+  let declaring = fn(declared: fn(Selection) -> Option(a)) {
+    list.filter_map(workers, fn(selection) {
+      declared(selection)
+      |> option.map(fn(function) { #(contract(selection), function) })
+      |> option.to_result(Nil)
+    })
+  }
+  Duties(
+    queue:,
+    settlements: declaring(fn(selection) { selection.settle }),
+    endings: declaring(fn(selection) { selection.end }),
+  )
+}
+
+fn contract(selection: Selection) -> Contract {
+  Contract(
+    worker_id: selection.id,
+    worker_version: selection.version,
+    input_version: selection.input_version,
+    output_version: selection.output_version,
+    error_version: selection.error_version,
+  )
 }
 
 pub type SelectionError {
@@ -167,7 +194,7 @@ pub fn select(
           run:,
           timeout_ms:,
           abandonment:,
-          settle:,
+          end:,
           ..,
         )) ->
           Ok(Selected(
@@ -177,7 +204,7 @@ pub fn select(
             run:,
             timeout_ms:,
             abandonment:,
-            settle:,
+            end:,
           ))
         Error(Nil) -> Error(WorkerNotRegistered(id:, version:))
       }

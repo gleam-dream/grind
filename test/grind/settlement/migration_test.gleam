@@ -12,8 +12,8 @@ import gleeunit/should
 import grind/internal/job
 import grind/internal/migrations
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/registry
-import grind/internal/settlement
 import grind/internal/worker
 import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import pog
@@ -77,7 +77,8 @@ pub fn postgres_v14_marks_jobs_held_uncertain_by_lease_expiry_test() {
           )
         },
     )
-  settlement.recognise_unmarked(database, workers) |> should.equal(Ok(1))
+  settler.recognise_unmarked(database, registry.duties(workers))
+  |> should.equal(Ok(1))
   mark(connection, expired)
   |> should.equal(Some(attempt_id(connection, expired)))
   mark(connection, reported) |> should.equal(None)

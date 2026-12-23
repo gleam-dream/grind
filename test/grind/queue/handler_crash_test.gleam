@@ -10,6 +10,7 @@ import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker
@@ -88,7 +89,7 @@ fn run_handler_crash_test(database_url: String) -> Nil {
   string.contains(recorded, "card-4111-secret") |> should.be_false()
 
   let assert Ok(settlement.Declined(_)) =
-    settlement.settle_next(database, workers, 30_000)
+    settler.settle_one(database, registry.duties(workers), 30_000, [])
   process.receive(causes, within: 0)
   |> should.equal(Ok(worker.HandlerCrashed))
 }

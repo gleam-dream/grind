@@ -123,39 +123,6 @@ pub fn bind_handle(
   |> pog.execute(db)
 }
 
-/// A row you get from running the `cancel_before_run` query
-/// defined in `./src/grind/internal/sql/cancel_before_run.sql`.
-///
-/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
-/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
-///
-pub type CancelBeforeRunRow {
-  CancelBeforeRunRow(id: Int)
-}
-
-/// Runs the `cancel_before_run` query
-/// defined in `./src/grind/internal/sql/cancel_before_run.sql`.
-///
-/// > 🐿️ This function was generated automatically using v4.7.0 of
-/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
-///
-pub fn cancel_before_run(
-  db: pog.Connection,
-  id: Int,
-) -> Result(pog.Returned(CancelBeforeRunRow), pog.QueryError) {
-  let decoder = {
-    use id <- decode.field(0, decode.int)
-    decode.success(CancelBeforeRunRow(id:))
-  }
-
-  "UPDATE grind_jobs SET state = 'cancelled', output = NULL, error = NULL, failure_description = 'cancelled by caller', failure_cause = NULL, uncertain_at = NULL, cancel_requested_at = NULL, finished_at = clock_timestamp() WHERE id = $1 AND state IN ('queued', 'scheduled', 'retryable') RETURNING id
-"
-  |> pog.query
-  |> pog.parameter(pog.int(id))
-  |> pog.returning(decoder)
-  |> pog.execute(db)
-}
-
 /// A row you get from running the `cancel_executing` query
 /// defined in `./src/grind/internal/sql/cancel_executing.sql`.
 ///
@@ -201,6 +168,7 @@ pub type CancelLockRow {
     worker_id: String,
     worker_version: String,
     state: String,
+    answered: Bool,
   )
 }
 
@@ -219,10 +187,17 @@ pub fn cancel_lock(
     use worker_id <- decode.field(1, decode.string)
     use worker_version <- decode.field(2, decode.string)
     use state <- decode.field(3, decode.string)
-    decode.success(CancelLockRow(queue:, worker_id:, worker_version:, state:))
+    use answered <- decode.field(4, decode.bool)
+    decode.success(CancelLockRow(
+      queue:,
+      worker_id:,
+      worker_version:,
+      state:,
+      answered:,
+    ))
   }
 
-  "SELECT queue, worker_id, worker_version, state FROM grind_jobs WHERE id = $1 FOR NO KEY UPDATE
+  "SELECT queue, worker_id, worker_version, state, attempt_owner IS NULL AS \"answered!\" FROM grind_jobs WHERE id = $1 FOR NO KEY UPDATE
 "
   |> pog.query
   |> pog.parameter(pog.int(id))
@@ -574,67 +549,6 @@ ORDER BY state_names.state;
 "
   |> pog.query
   |> pog.parameter(pog.text(queue))
-  |> pog.returning(decoder)
-  |> pog.execute(db)
-}
-
-/// A row you get from running the `reconcile_acknowledgement` query
-/// defined in `./src/grind/internal/sql/reconcile_acknowledgement.sql`.
-///
-/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
-/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
-///
-pub type ReconcileAcknowledgementRow {
-  ReconcileAcknowledgementRow(
-    queue: String,
-    job_id: Int,
-    worker_id: String,
-    worker_version: String,
-    attempt_id: Int,
-    attempt_epoch: Int,
-    committed_state: String,
-    failure_cause: Option(String),
-    committed_at_unix_ms: Int,
-  )
-}
-
-/// Runs the `reconcile_acknowledgement` query
-/// defined in `./src/grind/internal/sql/reconcile_acknowledgement.sql`.
-///
-/// > 🐿️ This function was generated automatically using v4.7.0 of
-/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
-///
-pub fn reconcile_acknowledgement(
-  db: pog.Connection,
-  command_id: String,
-) -> Result(pog.Returned(ReconcileAcknowledgementRow), pog.QueryError) {
-  let decoder = {
-    use queue <- decode.field(0, decode.string)
-    use job_id <- decode.field(1, decode.int)
-    use worker_id <- decode.field(2, decode.string)
-    use worker_version <- decode.field(3, decode.string)
-    use attempt_id <- decode.field(4, decode.int)
-    use attempt_epoch <- decode.field(5, decode.int)
-    use committed_state <- decode.field(6, decode.string)
-    use failure_cause <- decode.field(7, decode.optional(decode.string))
-    use committed_at_unix_ms <- decode.field(8, decode.int)
-    decode.success(ReconcileAcknowledgementRow(
-      queue:,
-      job_id:,
-      worker_id:,
-      worker_version:,
-      attempt_id:,
-      attempt_epoch:,
-      committed_state:,
-      failure_cause:,
-      committed_at_unix_ms:,
-    ))
-  }
-
-  "SELECT queue, job_id, worker_id, worker_version, attempt_id, attempt_epoch, committed_state, failure_cause, (extract(epoch FROM committed_at) * 1000)::bigint AS committed_at_unix_ms FROM grind_job_acknowledgements WHERE command_id = $1
-"
-  |> pog.query
-  |> pog.parameter(pog.text(command_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

@@ -1,117 +1,104 @@
-//// How one attempt ended its job without success, as a worker's ending
-//// function receives it (see `grind/worker.with_ending`). Read it with the
-//// functions here; `grind/testing.ended` builds one for a test.
+//// How a job ended without success, as its worker's ending function receives
+//// it (see `grind/worker.with_ending`). Read it with the functions here;
+//// `grind/testing.ended` builds one for a test.
 ////
 //// ```gleam
 //// worker.with_ending(importer, fn(transaction, job) {
 ////   case ended.cause(job) {
-////     ended.Cancelled -> withdraw(transaction, ended.input(job))
-////     _ -> set_aside(transaction, ended.input(job), ended.reason(job))
+////     ended.Cancelled(_) -> withdraw(transaction, ended.input(job))
+////     ended.Discarded(reason) | ended.ResultRefused(reason) ->
+////       set_aside(transaction, ended.input(job), reason)
+////     ended.SnoozeLimitReached(reason:, ..) ->
+////       set_aside(transaction, ended.input(job), reason)
+////     ended.BudgetExhausted(error)
+////     | ended.RetryDeclined(error)
+////     | ended.SettledAsFailed(error:, ..) ->
+////       set_aside(transaction, ended.input(job), describe(error))
 ////   }
 //// })
 //// ```
 
-import gleam/option.{type Option}
-import grind/internal/worker as definition
 import sinal/correlation.{type Correlation}
 
-/// A job that is ending without success and the attempt that ends it.
-/// Opaque: read it with the functions below, and build one for a test with
-/// `grind/testing.ended`.
+/// A job that is ending without success. Opaque: read it with the functions
+/// below, and build one for a test with `grind/testing.ended`.
 pub opaque type Ended(input, error) {
-  Ended(definition.Ended(input, error))
+  Ended(
+    job_id: Int,
+    input: input,
+    attempt: Int,
+    cause: Cause(error),
+    correlation: Correlation,
+  )
 }
 
-/// Wraps Grind's own record. Not part of the public API.
+/// Not part of the public API.
 @internal
-pub fn from_definition(
-  ended: definition.Ended(input, error),
+pub fn new(
+  job_id job_id: Int,
+  input input: input,
+  attempt attempt: Int,
+  cause cause: Cause(error),
+  correlation correlation: Correlation,
 ) -> Ended(input, error) {
-  Ended(ended)
+  Ended(job_id:, input:, attempt:, cause:, correlation:)
 }
 
-/// Why the job ends without success.
-pub type Cause {
+/// Why the job ends without success, with what is known about it. An error is
+/// read back from storage with the worker's error codec.
+pub type Cause(error) {
   /// The handler failed on the last attempt.
-  BudgetExhausted
+  BudgetExhausted(error)
   /// The handler failed and the worker's retry policy declined to retry.
-  RetryDeclined
-  /// The handler snoozed more often than its worker allows.
-  SnoozeLimitReached
-  /// Grind refused the handler's output or error: its codec rejected it, it
-  /// exceeded the payload limit, or PostgreSQL cannot store it.
-  ResultRefused
-  /// The handler returned `Discarded`.
-  Discarded
-  /// The handler returned `Cancelled`, or it did not succeed while a
-  /// cancellation of its job was pending.
-  Cancelled
+  RetryDeclined(error)
+  /// An attempt was lost, and the worker's settlement decided
+  /// `ConfirmFailure`. `cancellation_requested` says whether a cancellation
+  /// of the job was pending when it did.
+  SettledAsFailed(error: error, cancellation_requested: Bool)
+  /// The handler snoozed more often than its worker allows. The job was
+  /// delivered again after `snoozes` earlier snoozes, and `reason` is what
+  /// the handler said the last time.
+  SnoozeLimitReached(snoozes: Int, reason: String)
+  /// Grind refused the handler's output or error: its codec rejected it or
+  /// cannot read it back, it exceeded the payload limit, or PostgreSQL cannot
+  /// store it. `reason` says which.
+  ResultRefused(reason: String)
+  /// The handler returned `Discarded` with this reason.
+  Discarded(reason: String)
+  /// The job was cancelled.
+  Cancelled(by: Canceller)
+}
+
+/// Who cancelled a job that ran.
+pub type Canceller {
+  /// The handler returned `Cancelled` with this reason.
+  ByHandler(reason: String)
+  /// A cancellation of the job was pending, and its handler did not succeed.
+  ByCaller
 }
 
 /// The job's id.
 pub fn job_id(ended: Ended(input, error)) -> Int {
-  let Ended(inner) = ended
-  inner.job_id
+  ended.job_id
 }
 
 /// The job's input, decoded with the worker's input codec.
 pub fn input(ended: Ended(input, error)) -> input {
-  let Ended(inner) = ended
-  inner.input
+  ended.input
 }
 
-/// The business attempt number of the attempt that ends the job, from 1.
+/// The business attempt number of the job's last attempt, from 1.
 pub fn attempt(ended: Ended(input, error)) -> Int {
-  let Ended(inner) = ended
-  inner.attempt
+  ended.attempt
 }
 
-/// Why the job ends. It follows the job's row as this transaction leaves
-/// it, so a pending cancellation already counts.
-pub fn cause(ended: Ended(input, error)) -> Cause {
-  let Ended(inner) = ended
-  case inner.cause {
-    definition.EndedBudgetExhausted -> BudgetExhausted
-    definition.EndedRetryDeclined -> RetryDeclined
-    definition.EndedSnoozeLimitReached -> SnoozeLimitReached
-    definition.EndedResultRefused -> ResultRefused
-    definition.EndedDiscarded -> Discarded
-    definition.EndedCancelled -> Cancelled
-  }
+/// Why the job ends. It is fixed when the answer is stored: a cancellation
+/// after that does not change it.
+pub fn cause(ended: Ended(input, error)) -> Cause(error) {
+  ended.cause
 }
 
-/// The error the handler returned, as it returned it: it is not read back
-/// through the worker's error codec. `None` when the worker has no error
-/// codec, and when the job ends without an error of its handler: discarded,
-/// cancelled, at the snooze limit, or with a result Grind refused.
-pub fn error(ended: Ended(input, error)) -> Option(error) {
-  let Ended(inner) = ended
-  inner.error
-}
-
-/// What the attempt itself said: the handler's text for a discard, a
-/// cancellation or its last snooze, as it wrote it; for a failure the
-/// description Grind gives it (read `error` for the handler's own value);
-/// and for a refused output or error why it was refused. A pending
-/// cancellation that decides the cause changes `description`, not this. A
-/// text PostgreSQL cannot store is replaced here too.
-pub fn reason(ended: Ended(input, error)) -> String {
-  let Ended(inner) = ended
-  inner.reason
-}
-
-/// The description the job stores. It equals `reason` for a discard and for
-/// the handler's own cancellation. At the snooze limit and for a refused
-/// result Grind puts its own words before the reason, and a pending
-/// cancellation stores "cancelled by caller" in its place. For logs and
-/// notices; branch on `cause`, not on this text.
-pub fn description(ended: Ended(input, error)) -> String {
-  let Ended(inner) = ended
-  inner.description
-}
-
-/// The job's correlation.
+/// The job's correlation. Pass it on to a job that the function submits.
 pub fn correlation(ended: Ended(input, error)) -> Correlation {
-  let Ended(inner) = ended
-  inner.correlation
+  ended.correlation
 }

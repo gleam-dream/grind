@@ -84,7 +84,7 @@ pub fn accepted_output_is_proposed_as_success_test() {
     "1",
     context(1, 3),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedSuccess("encoder-output-v1", "\"fine\""))
 }
 
@@ -95,9 +95,9 @@ pub fn rejected_output_is_proposed_as_unencodable_test() {
     "1",
     context(1, 3),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.OutputCodec,
+    worker.RefusedOutput,
     "longer than 4 bytes",
   ))
 }
@@ -109,9 +109,9 @@ pub fn rejected_error_with_retries_left_is_not_retried_test() {
     "1",
     context(1, 3),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.ErrorCodec,
+    worker.RefusedError,
     "account id must be at least 0",
   ))
 }
@@ -123,9 +123,9 @@ pub fn rejected_error_on_the_last_attempt_is_unencodable_test() {
     "1",
     context(3, 3),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.ErrorCodec,
+    worker.RefusedError,
     "account id must be at least 0",
   ))
 }
@@ -143,14 +143,7 @@ pub fn accepted_error_keeps_the_retry_disposition_test() {
       "1",
       context(1, 3),
       1_048_576,
-    ).execution
+    )
   error_version |> should.be_some
   encoded_error |> should.be_some
-}
-
-pub fn unencodable_descriptions_name_the_codec_test() {
-  worker.unencodable_description(worker.OutputCodec, "bad")
-  |> should.equal("output codec rejected the handler's output: bad")
-  worker.unencodable_description(worker.ErrorCodec, "bad")
-  |> should.equal("error codec rejected the handler's error: bad")
 }

@@ -124,11 +124,11 @@ fn retry_ack_until(
   claimed: attempt.ClaimedJob,
   execution: worker.Execution,
   remaining: Int,
-) -> Result(Bool, postgres.QueueRunError) {
+) -> Result(attempt.Acknowledged, postgres.QueueRunError) {
   let result =
     attempt.acknowledge(database, queue_name, attempt_owner, claimed, execution)
   case result, remaining > 0 {
-    Ok(True), _ -> result
+    Ok(attempt.Decided), _ -> result
     _, False -> result
     _, True -> {
       process.sleep(50)
@@ -204,7 +204,7 @@ pub fn fault_proxy_t1_drop_reply_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
@@ -237,7 +237,7 @@ pub fn fault_proxy_t1_drop_reply_test() {
   // Bounded by the checkout deadline armed at the ack's own `BEGIN`, not by
   // the outer wait here.
   case process.receive(reply, within: 20_000) {
-    Ok(Ok(True)) -> {
+    Ok(Ok(attempt.Decided)) -> {
       let elapsed = monotonic_ms() - start_ms
       io.println(
         "T1 drop_reply manual ack: bounded, acknowledge itself returned Ok(True) after "
@@ -316,7 +316,7 @@ pub fn fault_proxy_t2_drop_request_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
@@ -383,7 +383,7 @@ pub fn fault_proxy_t2_drop_request_test() {
     execution,
     60,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("t2-9")))
 }
@@ -504,7 +504,7 @@ pub fn fault_proxy_t5_begin_drop_reply_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
@@ -576,7 +576,7 @@ pub fn fault_proxy_t5_begin_drop_reply_test() {
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("t5-11")))
 }

@@ -29,8 +29,8 @@ import grind.{type Grind}
 import grind/internal/convert
 import grind/internal/job as stored_job
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/runtime
-import grind/internal/settlement
 import grind/job.{type JobHandle, type State}
 import pog
 import sinal/correlation.{type Correlation}
@@ -80,31 +80,35 @@ pub type JobSummary {
     description: Option(String),
     correlation: Option(Correlation),
     /// The settlement mark of a job an abandoned attempt left uncertain, or
-    /// `None` when no attempt of the job was ever held that way.
+    /// the same facts of a job whose stored answer waits for its worker's
+    /// ending. `None` when neither ever happened.
     settlement: Option(SettlementMark),
   )
 }
 
 /// The settlement mark of a job that an abandoned attempt left uncertain
-/// (see `grind/worker.with_settlement`). Read it with `mark_attempt_id`,
-/// `mark_due_at` and `mark_tries`.
+/// (see `grind/worker.with_settlement`), or the tries to end an `Executing` job
+/// whose answer is stored (see `grind/worker.with_ending`). Read it with
+/// `mark_attempt_id`, `mark_due_at` and `mark_tries`.
 pub opaque type SettlementMark {
   SettlementMark(attempt_id: Int, due_at: Option(Timestamp), tries: Int)
 }
 
-/// The abandoned attempt the mark names.
+/// The abandoned attempt the mark names, or the attempt that was answered.
 pub fn mark_attempt_id(mark: SettlementMark) -> Int {
   mark.attempt_id
 }
 
 /// When a settler next takes the job, or `None` once the mark ended: its
 /// decision committed, it declined the job, or the job left uncertainty. A
-/// mark only counts while the job is uncertain and still holds its attempt.
+/// mark only counts while the job is uncertain and still holds its attempt. For
+/// a stored answer it is when its ending is tried next, and the time of the
+/// call when it was never tried.
 pub fn mark_due_at(mark: SettlementMark) -> Option(Timestamp) {
   mark.due_at
 }
 
-/// How many settlement tries were taken for the attempt.
+/// How many settlement or ending tries were taken for the attempt.
 pub fn mark_tries(mark: SettlementMark) -> Int {
   mark.tries
 }
@@ -373,18 +377,17 @@ pub fn quarantine_expired(
   }
 }
 
-/// Runs the declared settlements of up to `limit` (at most 10,000) due jobs
-/// of `queue`, one try each and each job at most once, on this node, and
-/// returns how many tries ran. Each call copies the queue's workers that
-/// declare a settlement into this process to run their settlements; it
-/// copies no other worker.
+/// Runs up to `limit` (at most 10,000) tries on this node, and returns how many
+/// ran: first the declared settlements of the due jobs of `queue`, then the
+/// endings of the jobs whose stored answer is due. Each job is settled at most
+/// once and ended at most once. Each call copies the settlements and endings
+/// of the queue's workers into this process.
 /// A consumer that polls on its own does this once per poll interval; call
-/// it where consumers are polled by hand or not at all (`without_consumers`,
-/// `testing.drain`). It first marks the jobs of `queue` a node of the
+/// it where consumers are polled by hand or not at all (`without_consumers`). It first marks the jobs of `queue` a node of the
 /// previous release held uncertain without a mark. Read each job's outcome
 /// or `list` afterwards: a try can fail and leave the job due later. A queue
-/// with no worker on this node, or none that declares a settlement, runs no
-/// try.
+/// with no worker on this node, or none that declares a settlement or an ending,
+/// runs no try.
 pub fn settle_due(
   grind: Grind,
   queue queue: String,
@@ -398,47 +401,12 @@ pub fn settle_due(
     False, _ ->
       Error(InvalidLimit(limit:, maximum: postgres.list_limit_maximum))
     True, None -> Ok(0)
-    True, Some(plan) -> {
-      use _ <- result.try(
-        settlement.recognise_unmarked_of(database, queue, plan.settlements)
-        |> result.map_error(Unavailable),
-      )
-      settle_tries(database, plan, limit, [])
-    }
-  }
-}
-
-fn settle_tries(
-  database: postgres.Database,
-  plan: runtime.SettlePlan,
-  remaining: Int,
-  already: List(Int),
-) -> Result(Int, Error) {
-  case remaining {
-    0 -> Ok(list.length(already))
-    _ ->
-      case
-        settlement.settle_next_of(
-          database,
-          plan.queue,
-          plan.settlements,
-          plan.lease_ms,
-          already,
-        )
+    True, Some(runtime.SettlePlan(duties:, lease_ms:)) ->
       {
-        Error(error) -> Error(Unavailable(error))
-        Ok(settlement.NothingDue) -> Ok(list.length(already))
-        Ok(outcome) ->
-          settle_tries(
-            database,
-            plan,
-            remaining - 1,
-            list.append(
-              option.values([settlement.outcome_job_id(outcome)]),
-              already,
-            ),
-          )
+        use _ <- result.try(settler.recognise_unmarked(database, duties))
+        settler.run_due(database, duties, lease_ms, limit)
       }
+      |> result.map_error(Unavailable)
   }
 }
 
@@ -515,7 +483,9 @@ pub type Resolved {
   AlreadyApplied(State)
 }
 
-/// Applies an audited decision to an uncertain job.
+/// Applies an audited decision to an uncertain job. A confirmed failure ends
+/// the job without its worker's ending: write a row that must agree with the
+/// job yourself, in one transaction with `resolve_uncertain_in`.
 pub fn resolve_uncertain(
   grind: Grind,
   handle: JobHandle(input, output, error),
@@ -540,8 +510,11 @@ pub type StagedResolution {
 /// Grind scopes search_path to its schema and bounds lock_timeout and
 /// statement_timeout by with_statement_deadline, preserving stricter caller
 /// limits. Successful statements restore these settings before returning.
-/// A database statement error may abort the transaction; propagate every error
-/// to its owner so all staged writes roll back. There is no nested transaction.
+/// There is no nested transaction: return every database error from the
+/// transaction's callback, your own statements' included, or run a statement
+/// that may fail inside a savepoint. After a failed statement PostgreSQL rolls
+/// the whole transaction back, and pog 4.1 still returns `Ok` if the callback
+/// does: the job is then still uncertain although you got `Ok`.
 ///
 /// Keep investigation and external calls outside the transaction: row locks
 /// remain held until the caller finishes it. No committed resolved event is
@@ -561,6 +534,31 @@ pub fn resolve_uncertain_in(
     handle,
     resolution_request(resolution),
   )
+  |> resolution_result
+  |> result.map(Staged)
+}
+
+/// Ends a job with its stored answer, in the caller's transaction and without
+/// its worker's ending (`grind/worker.with_ending`). Use it when no node can
+/// run that ending any more, or when it refuses for good.
+///
+/// The answer is taken as it is, so callers read the reason that the handler or
+/// the settlement gave. Neither the worker nor its codecs are needed. A job
+/// without a stored answer returns `NotUncertain`: there is nothing to
+/// resolve. An answer of a newer Grind that this one does not know returns
+/// `Unavailable`, and nothing changes.
+///
+/// No ending runs, so your row still says what it said before. Write it in the
+/// same transaction, with who ended the job and why. No event is sent. As with
+/// `resolve_uncertain_in`, you own the commit: return every database error
+/// from the transaction's callback.
+pub fn end_answered_in(
+  grind: Grind,
+  transaction: pog.Connection,
+  job_id job_id: Int,
+) -> Result(StagedResolution, Error) {
+  use database <- result.try(database(grind))
+  postgres.end_answered_in(database, transaction, job_id)
   |> resolution_result
   |> result.map(Staged)
 }
@@ -633,7 +631,9 @@ pub type AcknowledgementReceipt {
 
 /// Reads the receipt of the acknowledgement `command_id`, from a
 /// `[grind, job, acknowledged]` event or a diagnostic, to settle whether it
-/// committed.
+/// committed. While the answer waits for its worker's ending
+/// (`grind/worker.with_ending`), `committed_state` is `Executing` without a
+/// cause, because the job is not over.
 pub fn reconcile_acknowledgement(
   grind: Grind,
   handle: JobHandle(input, output, error),
