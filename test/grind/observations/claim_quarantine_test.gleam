@@ -2,7 +2,6 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
@@ -13,7 +12,6 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/submission
 import grind/internal/unique_admission
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
@@ -22,7 +20,7 @@ import grind/support/env.{
 }
 import grind/support/observers.{detach}
 import grind/support/submissions.{
-  unique_test_worker, unique_test_worker_versioned,
+  int_string_worker, unique_test_worker, unique_test_worker_versioned,
 }
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/telemetry
@@ -37,26 +35,8 @@ import sinal/correlation
 pub fn postgres_claimed_observation_emission_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "claimed-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claimed-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "claimed.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("claimed.emission", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("claimed-emission")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -112,22 +92,8 @@ pub fn postgres_claimed_observation_emission_test() {
 pub fn postgres_claimed_observation_absent_when_nothing_due_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "claimed-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claimed-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("claimed.absent", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let definition =
+    int_string_worker("claimed.absent", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("claimed-absent")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -171,26 +137,10 @@ pub fn postgres_claimed_observation_absent_when_nothing_due_test() {
 pub fn postgres_quarantined_observation_emission_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("quarantined.emission", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("quarantined-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =
@@ -260,26 +210,10 @@ pub fn postgres_quarantined_observation_emission_test() {
 pub fn postgres_quarantined_observation_reports_a_replay_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-replay-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-replay-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.replay",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("quarantined.replay", fn(value) {
+      Ok(int.to_string(value))
+    })
   let queue_name = "quarantined-replay-" <> unique_test_suffix()
   let assert Ok(workers) = registry.new(queue_name)
   let assert Ok(workers) = registry.register(workers, definition)
@@ -368,26 +302,10 @@ pub fn postgres_quarantined_observation_reports_a_replay_test() {
 pub fn postgres_quarantined_observation_absent_when_nothing_expired_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.absent",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("quarantined.absent", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("quarantined-absent")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -444,22 +362,10 @@ type OrderingEvent {
 pub fn postgres_claimed_observation_precedes_acknowledged_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("ordering-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ordering-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "ordering.claimed.acknowledged",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("ordering.claimed.acknowledged", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("ordering-claimed-acknowledged")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(_) =

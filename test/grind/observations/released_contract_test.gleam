@@ -16,6 +16,7 @@ import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, with_url}
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
 import grind/telemetry
 import pog
 import sinal
@@ -26,26 +27,10 @@ import sinal
 pub fn postgres_released_observation_emission_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "released-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "released-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "released.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("released.emission", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("released-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -94,22 +79,8 @@ pub fn postgres_released_observation_emission_test() {
 pub fn postgres_released_observation_absent_when_not_unstarted_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "released-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "released-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("released.absent", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let definition =
+    int_string_worker("released.absent", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("released-absent")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(_) = postgres.submit(database, "released-absent", definition, 1)

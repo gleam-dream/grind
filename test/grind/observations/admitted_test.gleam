@@ -1,22 +1,21 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None, Some}
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{spawn_submit}
 import grind/support/database.{with_database}
 import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/observers.{detach}
 import grind/support/submission_helpers.{submit_with_id_immediately}
-import grind/support/submissions.{submit_keep_existing, unique_test_worker}
+import grind/support/submissions.{
+  int_string_worker, submit_keep_existing, unique_test_worker,
+}
 import grind/support/syncrep.{
   backend_pid_is_alive, install_syncrep_reply_trigger,
   require_syncrep_cluster_configured, terminate_backend, wait_for_backend_gone,
@@ -45,22 +44,8 @@ import sinal
 pub fn postgres_admitted_observation_plain_submit_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "admitted-plain-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "admitted-plain-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("admitted.plain", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let definition =
+    int_string_worker("admitted.plain", fn(value) { Ok(int.to_string(value)) })
   let signal = process.new_subject()
   let attachment =
     sinal.observe(telemetry.admitted(), fn(measurements, metadata) {

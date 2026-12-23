@@ -9,25 +9,14 @@ import grind/internal/worker
 import grind/support/queue_signals.{
   type RetryPolicyProbe, RetryPolicyInvoked, WorkerInvoked,
 }
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{type LookupFailure, AccountMissing}
 
 pub fn invocation_preserves_the_application_error_test() {
-  let assert Ok(input_codec) =
-    worker.codec("account-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "account-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(account_lookup) =
-    worker.define(
-      "accounts.lookup",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(account_id) { Error(AccountMissing(account_id)) },
-    )
+  let account_lookup =
+    int_string_worker("accounts.lookup", fn(account_id) {
+      Error(AccountMissing(account_id))
+    })
 
   worker.respond(account_lookup, context(), 42)
   |> should.equal(worker.WorkerFailed(AccountMissing(42)))
@@ -93,22 +82,8 @@ pub fn deterministic_default_retry_backoff_is_bounded_test() {
 }
 
 pub fn retry_settings_reject_invalid_values_before_resources_test() {
-  let assert Ok(input_codec) =
-    worker.codec(
-      "retry-validation-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "retry-validation-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("retry.validation", "v1", input_codec, output_codec, fn(v) {
-      Ok(int.to_string(v))
-    })
+  let definition =
+    int_string_worker("retry.validation", fn(v) { Ok(int.to_string(v)) })
 
   worker.with_max_attempts(definition, 0)
   |> should.equal(Error(worker.AttemptLimitMustBePositive))
@@ -224,18 +199,8 @@ fn resolver_test_worker(
   probe: process.Subject(RetryPolicyProbe),
   delay: worker.RetryDelay,
 ) -> worker.Worker(Int, String, LookupFailure) {
-  let assert Ok(input_codec) =
-    worker.codec("resolver-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolver-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(base) =
-    worker.define("worker.resolver", "v1", input_codec, output_codec, fn(_) {
-      Error(AccountMissing(0))
-    })
+  let base =
+    int_string_worker("worker.resolver", fn(_) { Error(AccountMissing(0)) })
   let assert Ok(limited) = worker.with_max_attempts(base, 2)
   let policy =
     worker.retry_policy(fn(failure, context) {
