@@ -453,8 +453,9 @@ fn current_ack_rejection(
   let query =
     pog.query(
       "SELECT state, attempt_id, attempt_epoch, attempt_owner, "
+      <> "COALESCE("
       <> lease.live_lease_predicate("clock_timestamp()")
-      <> " FROM grind_jobs WHERE id = $1 AND queue = $2",
+      <> ", FALSE) FROM grind_jobs WHERE id = $1 AND queue = $2",
     )
     |> pog.parameter(pog.int(id))
     |> pog.parameter(pog.text(queue))
