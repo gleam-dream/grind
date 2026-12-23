@@ -357,16 +357,11 @@ fn run_migration_step_transaction(
   }
 }
 
-/// Pins this transaction to `READ COMMITTED`, as its own literal first
-/// statement — reusing the same Squirrel-generated query and rationale as
-/// `grind/internal/unique_admission`'s own `pin_read_committed`. Not
-/// load-bearing the same way there (a migration step's later reads have no
-/// concurrent-commit-visibility requirement `READ COMMITTED` specifically
-/// satisfies), but kept as the same defence in depth against a role or
-/// database whose own `default_transaction_isolation` is not already
-/// `READ COMMITTED`, for consistency and because the pool-level pin
-/// (`postgres.validate`) — the two connections' first line of defence — can
-/// still be silently dropped by a pooler between Grind and PostgreSQL.
+/// Pins this transaction to `READ COMMITTED` as its first statement. A runner
+/// that waited for the migration lock must see what the previous holder
+/// committed; under `REPEATABLE READ` its snapshot could predate the wait. The
+/// pool already sets this level (`postgres.validate`), but a pooler between
+/// Grind and PostgreSQL can drop that setting.
 fn pin_read_committed(connection: pog.Connection) -> Result(Nil, RunnerError) {
   case
     store.call_safely(connection, fn(connection) {
