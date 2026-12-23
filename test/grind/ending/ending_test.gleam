@@ -139,7 +139,7 @@ pub fn postgres_an_output_the_database_refuses_commits_with_the_write_test() {
     claimed.claim,
     definition.ExecutedSuccess("1", "\"\\u0000\""),
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.WaitsForEnding))
   let assert ending.Ended(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.RuntimeFailed)
@@ -636,7 +636,7 @@ pub fn postgres_an_acknowledgement_sends_no_statement_too_many_test() {
   let #(result, statements, spawned) =
     finish_traced(claim(database, worker, input))
 
-  result |> should.equal(Ok(True))
+  should.be_ok(result)
   heads(statements, expected) |> should.equal(expected)
   spawned |> should.equal(0)
 }
@@ -843,7 +843,7 @@ fn description(claimed: Claimed) -> Option(String) {
 
 fn finish_traced(
   claimed: Claimed,
-) -> #(Result(Bool, postgres.QueueRunError), List(String), Int) {
+) -> #(Result(attempt.Acknowledged, postgres.QueueRunError), List(String), Int) {
   let executed = attempt.execute_claim_inline(claimed.claim)
   statements_and_spawns(fn() {
     attempt.acknowledge(

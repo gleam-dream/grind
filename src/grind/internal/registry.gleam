@@ -44,8 +44,8 @@ pub type Selected {
     run: fn(String, String, worker.Context, Int) -> worker.Execution,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
-    /// Whether the queue's settler ends the worker's jobs, with its ending.
-    has_ending: Bool,
+    /// The worker's ending, `None` when it declares none.
+    end: Option(ending.End),
   )
 }
 
@@ -204,7 +204,7 @@ pub fn select(
             run:,
             timeout_ms:,
             abandonment:,
-            has_ending: option.is_some(end),
+            end:,
           ))
         Error(Nil) -> Error(WorkerNotRegistered(id:, version:))
       }

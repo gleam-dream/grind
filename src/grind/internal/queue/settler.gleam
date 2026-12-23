@@ -114,20 +114,13 @@ pub fn run_due(
       |> result.map(settlement.outcome_job_id)
     }),
   )
-  use ended <- result.map(end_due(database, duties, lease_ms, limit - settled))
+  use ended <- result.map(
+    tries(limit - settled, [], fn(already) {
+      end_one(database, duties, lease_ms, already)
+      |> result.map(ending.outcome_job_id)
+    }),
+  )
   settled + ended
-}
-
-/// The second half of `run_due`.
-pub fn end_due(
-  database: Database,
-  duties: Duties,
-  lease_ms: Int,
-  limit: Int,
-) -> Result(Int, pog.QueryError) {
-  use already <- tries(limit, [])
-  end_one(database, duties, lease_ms, already)
-  |> result.map(ending.outcome_job_id)
 }
 
 /// One try of the next due settlement, never of a job in `already`.

@@ -34,8 +34,6 @@ import grind.{type Grind}
 import grind/abandoned.{type Abandoned}
 import grind/ended.{type Ended}
 import grind/internal/consumer
-import grind/internal/queue/settler
-import grind/internal/registry
 import grind/internal/runtime
 import grind/internal/worker as definition
 import grind/worker.{type Context, type Response, type Worker}
@@ -210,12 +208,7 @@ pub fn drain(
           case consumer.start(database, plan.workers, plan.manual) {
             Error(error) -> Error(string.inspect(error))
             Ok(started) -> {
-              let duties = registry.duties(plan.workers)
-              let lease_ms = consumer.lease_duration_ms(plan.policy)
-              let end = fn() {
-                settler.end_due(database, duties, lease_ms, limit)
-              }
-              let outcome = drain_loop(started, end, reply, limit)
+              let outcome = drain_loop(started, reply, limit)
               let _ = consumer.stop(started)
               outcome
             }
@@ -232,20 +225,16 @@ pub fn drain(
 
 fn drain_loop(
   started: consumer.Consumer,
-  end: fn() -> Result(Int, pog.QueryError),
   reply: process.Subject(DrainMessage),
   remaining: Int,
 ) -> Result(Nil, String) {
-  // The job that ran last ends before the next one is claimed, so a job that
-  // its ending submits is drained too.
-  use _ <- result.try(end() |> result.map_error(string.inspect))
   case remaining <= 0 {
     True -> Ok(Nil)
     False ->
       case consumer.process_one(started) {
         Ok(True) -> {
           process.send(reply, Processed)
-          drain_loop(started, end, reply, remaining - 1)
+          drain_loop(started, reply, remaining - 1)
         }
         Ok(False) -> Ok(Nil)
         Error(error) -> Error(string.inspect(error))

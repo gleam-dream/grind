@@ -1021,6 +1021,7 @@ fn activate_claim(
       owner: attempt_owner,
       renewer: state.renewer,
       retry_interval_ms: renewal_interval_ms,
+      lease_ms: state.lease_duration_ms,
       automatic: case completion {
         Automatic -> True
         ManualCompletion(_) -> False

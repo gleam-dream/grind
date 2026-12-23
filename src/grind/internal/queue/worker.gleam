@@ -1,5 +1,7 @@
 //// Executes a handler once and owns its acknowledgement/reconciliation.
 //// A finished proposal remains here until settled; it never invokes the handler again.
+//// When the proposal leaves an answer that waits for its worker's ending, this
+//// process runs the first try of that ending, and completes after it.
 ////
 //// The handler runs in its own linked process, so that the attempt process
 //// can bound it with the worker's timeout and deliver a committed
@@ -31,6 +33,7 @@ import gleam/time/timestamp
 import grind/internal/attempt
 import grind/internal/attempt/acknowledgement
 import grind/internal/diagnostics
+import grind/internal/ending
 import grind/internal/postgres
 import grind/internal/queue/renewer
 import grind/internal/worker
@@ -44,7 +47,7 @@ pub type WorkerMessage {
   /// The renewer saw a committed cancellation for this attempt.
   CancelRequested
   HandlerReady(cancel: process.Subject(Nil))
-  HandlerFinished(worker.Execution)
+  HandlerFinished(worker.Execution, end: Option(ending.End))
   HandlerTimedOut
   /// A process linked to this attempt process exited: its handler, or the
   /// supervisor that is stopping it.
@@ -65,6 +68,7 @@ pub type WorkerRequest(message) {
     owner: String,
     renewer: process.Subject(renewer.Message),
     retry_interval_ms: Int,
+    lease_ms: Int,
     automatic: Bool,
   )
 }
@@ -160,9 +164,14 @@ fn handle(
         ),
       )
     }
-    HandlerFinished(execution), Running(timer:, ..) -> {
+    HandlerFinished(execution, end:), Running(timer:, ..) -> {
       cancel_timer(timer)
-      begin_acknowledgement(state, execution)
+      let request = state.request
+      let claimed = attempt.handed_back(request.claimed, end)
+      begin_acknowledgement(
+        WorkerState(..state, request: WorkerRequest(..request, claimed:)),
+        execution,
+      )
     }
     HandlerTimedOut, Running(handler:, ..) -> {
       process.unlink(handler)
@@ -235,7 +244,10 @@ fn start_handler(
       let cancellation = process.new_selector() |> process.select(cancel)
       let context = attempt.claim_context(claimed, cancellation, deadline)
       let executed = attempt.execute_claim(claimed, context)
-      process.send(self, HandlerFinished(executed))
+      process.send(
+        self,
+        HandlerFinished(executed, end: attempt.claim_ending(claimed)),
+      )
     })
   let timer = case timeout_ms {
     Some(ms) -> Some(process.send_after(self, ms, HandlerTimedOut))
@@ -372,10 +384,19 @@ fn acknowledge(
         // data exception; a replacement refused the same way cannot commit
         // on retry either, so the attempt completes with the error and
         // lease recovery applies.
-        Some(_) -> complete(state, result)
+        Some(_) -> complete(state, Error(postgres.QueueAckFailed(error)))
         None -> retry(state, execution, telemetry.RetryAfterFailure)
       }
-    _, _ -> complete(state, result)
+    _, Ok(attempt.WaitsForEnding) -> {
+      // The job has no fence any more. The slot stays taken until this one try
+      // is over, so an ending that hangs holds the slot and not the queue.
+      let #(_, attempt_id, epoch) = attempt.claim_identity(request.claimed)
+      process.send(request.renewer, renewer.Untrack(attempt_id, epoch))
+      attempt.end_waiting(request.database, request.claimed, request.lease_ms)
+      complete(state, Ok(True))
+    }
+    _, Ok(attempt.Decided) -> complete(state, Ok(True))
+    _, Error(error) -> complete(state, Error(error))
   }
 }
 

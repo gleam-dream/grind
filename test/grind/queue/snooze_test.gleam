@@ -379,7 +379,7 @@ pub fn postgres_worker_snooze_ack_receipt_binds_delay_test() {
     claimed,
     proposal,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   attempt.acknowledge(
     database,
     "snooze-delay-receipt",

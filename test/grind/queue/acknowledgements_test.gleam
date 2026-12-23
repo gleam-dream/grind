@@ -218,7 +218,7 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
 
   let assert Ok(fresh_consumer) =
     queue.start(reopened, workers, manual_policy())
@@ -384,7 +384,7 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   // A retry with the same stable command and exact proposal is idempotent.
   attempt.acknowledge(
     database,
@@ -393,7 +393,7 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   attempt.acknowledge(
     database,
     "ack-receipt",
@@ -661,7 +661,7 @@ pub fn postgres_ack_duplicate_reports_ok_under_pinned_isolation_test() {
 
   let assert Ok(outcome_a) = process.receive(result_a, within: 5000)
   let assert Ok(outcome_b) = process.receive(result_b, within: 5000)
-  outcome_a |> should.equal(Ok(True))
-  outcome_b |> should.equal(Ok(True))
+  outcome_a |> should.equal(Ok(attempt.Decided))
+  outcome_b |> should.equal(Ok(attempt.Decided))
   count_acknowledgements_for_job(connection_a, job_id) |> should.equal(1)
 }

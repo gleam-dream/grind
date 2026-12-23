@@ -214,11 +214,13 @@ pub fn make_due(claimed: Claimed) -> Nil {
   update_job(claimed, "settle_at = clock_timestamp()")
 }
 
-/// Runs the handler and acknowledges its result, as an attempt does.
+/// Runs the handler and acknowledges its result, as an attempt does, but leaves
+/// an answer to `try_ending`.
 pub fn finish(claimed: Claimed) -> Result(Bool, postgres.QueueRunError) {
   let Claimed(database:, queue:, claim:, ..) = claimed
   let executed = attempt.execute_claim_inline(claim)
   attempt.acknowledge(database, queue, owner, claim, executed)
+  |> result.replace(True)
 }
 
 pub fn id(claimed: Claimed) -> Int {

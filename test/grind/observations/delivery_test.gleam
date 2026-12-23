@@ -106,7 +106,7 @@ pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
       claimed,
       execution,
     )
-    |> should.equal(Ok(True))
+    |> should.equal(Ok(attempt.Decided))
   })
 
   process.send(gate, Nil)
@@ -260,7 +260,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   let assert Ok(AcknowledgedSignal(_, first_metadata)) =
     process.receive(signal, within: 5000)
   first_metadata.confirmation |> should.equal(telemetry.Replied)
@@ -275,7 +275,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
     claimed,
     execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   let assert Ok(AcknowledgedSignal(_, second_metadata)) =
     process.receive(signal, within: 5000)
   second_metadata.confirmation |> should.equal(telemetry.Reconciled)
@@ -303,7 +303,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
     sentinel_claimed,
     sentinel_execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
 }
 
@@ -403,8 +403,8 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
 
   let assert Ok(outcome_a) = process.receive(result_a, within: 5000)
   let assert Ok(outcome_b) = process.receive(result_b, within: 5000)
-  outcome_a |> should.equal(Ok(True))
-  outcome_b |> should.equal(Ok(True))
+  outcome_a |> should.equal(Ok(attempt.Decided))
+  outcome_b |> should.equal(Ok(attempt.Decided))
   count_acknowledgements_for_job(connection_a, job_id) |> should.equal(1)
 
   let assert Ok(AcknowledgedSignal(_, event_1)) =
@@ -430,7 +430,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
     sentinel_claimed,
     sentinel_execution,
   )
-  |> should.equal(Ok(True))
+  |> should.equal(Ok(attempt.Decided))
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
 
   let confirmations = [event_1.confirmation, event_2.confirmation]

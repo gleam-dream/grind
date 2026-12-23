@@ -18,6 +18,8 @@ import grind/internal/attempt/acknowledgement.{
 } as attempt_acknowledgement
 import grind/internal/convert
 import grind/internal/diagnostics
+import grind/internal/due
+import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type State}
 import grind/internal/lease
@@ -40,8 +42,11 @@ pub opaque type ClaimedJob {
     run: fn(worker.Context) -> worker.Execution,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
-    /// Whether the queue's settler ends the job, with the worker's ending.
+    /// Whether the worker declares an ending. An answer then stays stored until
+    /// that ending ran.
     has_ending: Bool,
+    /// The ending itself, `None` while the handler process has it.
+    end: Option(ending.End),
     connection: pog.Connection,
   )
 }
@@ -171,7 +176,17 @@ pub fn execute_claim(
 /// keeps this, so a running job's worker lives only in its handler's process.
 /// Executing it again is a programming error and panics.
 pub fn handed_off(claimed: ClaimedJob) -> ClaimedJob {
-  ClaimedJob(..claimed, run: already_handed_off)
+  ClaimedJob(..claimed, run: already_handed_off, end: None)
+}
+
+/// The worker's ending, which the handler process returns with its result.
+pub fn claim_ending(claimed: ClaimedJob) -> Option(ending.End) {
+  claimed.end
+}
+
+/// The claim with the ending that its handler process returned.
+pub fn handed_back(claimed: ClaimedJob, end: Option(ending.End)) -> ClaimedJob {
+  ClaimedJob(..claimed, end:)
 }
 
 fn already_handed_off(_context: worker.Context) -> worker.Execution {
@@ -467,6 +482,50 @@ fn emit_released(
   Nil
 }
 
+/// What a committed acknowledgement left.
+pub type Acknowledged {
+  /// The job goes on, is over, or is held uncertain.
+  Decided
+  /// The answer is stored, and the job ends with its worker's ending.
+  WaitsForEnding
+}
+
+/// Runs one try of the ending that the job of this attempt waits for, through
+/// the settler's own take and try. A settler that took the answer first ends the
+/// job instead. After a failed try the answer is left to the settlers.
+pub fn end_waiting(
+  database: Database,
+  claimed: ClaimedJob,
+  lease_ms: Int,
+) -> Nil {
+  case claimed.end {
+    None -> Nil
+    Some(end) -> {
+      let Claim(
+        id:,
+        worker_id:,
+        worker_version:,
+        input_version:,
+        output_version:,
+        error_version:,
+        ..,
+      ) = claimed.claim
+      let contract =
+        due.Contract(
+          worker_id:,
+          worker_version:,
+          input_version:,
+          output_version:,
+          error_version:,
+        )
+      // The answer stays due when the take fails.
+      let _ =
+        ending.end_job(database, claimed.queue, #(contract, end), lease_ms, id)
+      Nil
+    }
+  }
+}
+
 /// Commits the proposed worker outcome through the same attempt fence.
 ///
 /// A PostgreSQL data exception (SQLSTATE class 22) rolled the transaction
@@ -481,7 +540,7 @@ pub fn acknowledge(
   attempt_owner: String,
   claimed: ClaimedJob,
   execution: worker.Execution,
-) -> Result(Bool, postgres.QueueRunError) {
+) -> Result(Acknowledged, postgres.QueueRunError) {
   let result =
     acknowledge_once(database, queue, attempt_owner, claimed, execution)
   case result {
@@ -507,7 +566,7 @@ fn acknowledge_once(
   attempt_owner: String,
   claimed: ClaimedJob,
   execution: worker.Execution,
-) -> Result(Bool, postgres.QueueRunError) {
+) -> Result(Acknowledged, postgres.QueueRunError) {
   let Claim(output_version:, error_version:, ..) = claimed.claim
   case execution {
     worker.ExecutedSuccess(registered_version, _) ->
@@ -755,7 +814,7 @@ fn claimed_job(
       run:,
       timeout_ms:,
       abandonment:,
-      has_ending:,
+      end:,
     )) ->
       case
         codec_contract_mismatch(
@@ -779,7 +838,8 @@ fn claimed_job(
             },
             timeout_ms:,
             abandonment:,
-            has_ending:,
+            has_ending: option.is_some(end),
+            end:,
             connection: postgres.connection(database),
           ))
         }
@@ -996,7 +1056,7 @@ fn run_acknowledgement(
   claimed: ClaimedJob,
   execution: worker.Execution,
   expected_output_version: String,
-) -> Result(Bool, postgres.QueueRunError) {
+) -> Result(Acknowledged, postgres.QueueRunError) {
   let claim = claimed.claim
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
@@ -1161,7 +1221,10 @@ fn run_acknowledgement(
             command_id,
           )
       }
-      Ok(True)
+      case commit.committed_state == job.state_to_stored(job.Executing) {
+        True -> Ok(WaitsForEnding)
+        False -> Ok(Decided)
+      }
     }
   }
   let outcome = case resolved {

@@ -155,6 +155,25 @@ type Taken {
   )
 }
 
+/// The answers that a take may choose from.
+type Candidates {
+  AllBut(already: List(Int))
+  Only(job_id: Int)
+}
+
+/// Takes the answer of the job `job_id`, when it is due, and runs one try. The
+/// attempt that stored the answer calls this, so a burst of endings runs in
+/// as many processes as it has attempts.
+pub fn end_job(
+  database: Database,
+  queue: String,
+  ending: #(Contract, End),
+  lease_ms: Int,
+  job_id: Int,
+) -> Result(Outcome, pog.QueryError) {
+  end_one(database, queue, [ending], lease_ms, Only(job_id))
+}
+
 /// Takes the next due answer of `queue` that `endings` can end, except the
 /// jobs in `already`, and runs one try. A take that fails returns the storage
 /// error and changes nothing.
@@ -167,17 +186,25 @@ pub fn end_next(
 ) -> Result(Outcome, pog.QueryError) {
   case endings {
     [] -> Ok(NothingDue)
-    _ -> {
-      use taken <- result.map(take(database, queue, endings, lease_ms, already))
-      case taken {
-        None -> NothingDue
-        Some(taken) -> {
-          let assert Ok(end) = due.for_contract(endings, taken.contract)
-          let outcome = run_try(database, taken, end)
-          observe(database, taken, outcome)
-          outcome
-        }
-      }
+    _ -> end_one(database, queue, endings, lease_ms, AllBut(already))
+  }
+}
+
+fn end_one(
+  database: Database,
+  queue: String,
+  endings: List(#(Contract, End)),
+  lease_ms: Int,
+  candidates: Candidates,
+) -> Result(Outcome, pog.QueryError) {
+  use taken <- result.map(take(database, queue, endings, lease_ms, candidates))
+  case taken {
+    None -> NothingDue
+    Some(taken) -> {
+      let assert Ok(end) = due.for_contract(endings, taken.contract)
+      let outcome = run_try(database, taken, end)
+      observe(database, taken, outcome)
+      outcome
     }
   }
 }
@@ -189,8 +216,12 @@ fn take(
   queue: String,
   endings: List(#(Contract, End)),
   lease_ms: Int,
-  already: List(Int),
+  candidates: Candidates,
 ) -> Result(Option(Taken), pog.QueryError) {
+  let #(chosen, ids) = case candidates {
+    AllBut(already:) -> #("NOT (id = ANY($4::bigint[]))", already)
+    Only(job_id:) -> #("id = ANY($4::bigint[])", [job_id])
+  }
   let tries = "CASE WHEN job.settle_at IS NULL THEN 0 ELSE job.settle_tries END"
   pog.query(
     "UPDATE grind_jobs AS job SET settle_attempt_id = job.attempt_id, settle_tries = "
@@ -201,13 +232,15 @@ fn take(
     <> is_due
     <> " AND failure_cause = ANY($5::text[]) AND "
     <> due.fits_sql("$2")
-    <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at NULLS FIRST, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.attempt_id, job.attempt_epoch, job.attempt_count, job.settle_tries, job.correlation, "
+    <> " AND "
+    <> chosen
+    <> " ORDER BY settle_at NULLS FIRST, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.attempt_id, job.attempt_epoch, job.attempt_count, job.settle_tries, job.correlation, "
     <> due.contract_columns,
   )
   |> pog.parameter(pog.text(queue))
   |> pog.parameter(due.contracts(list.map(endings, fn(entry) { entry.0 })))
   |> pog.parameter(pog.int(lease_ms))
-  |> pog.parameter(pog.array(pog.int, already))
+  |> pog.parameter(pog.array(pog.int, ids))
   |> pog.parameter(pog.array(pog.text, answer.known_causes()))
   |> pog.returning({
     use job_id <- decode.field(0, decode.int)

@@ -222,8 +222,8 @@ pub fn postgres_attempt_actor_holds_no_worker_after_start_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-/// The ending function travels with the worker, and the attempt actor does not
-/// keep it.
+/// The ending function travels with the handler, and the attempt actor gets
+/// it back only when the handler returns.
 pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
   use kept, claimed, captured <- run_attempt("copy.ending", ending_with_entries)
   // One copy for the handler and one for the ending.
@@ -233,8 +233,9 @@ pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-/// The queue's settler runs the ending, so the attempt never needs it.
-pub fn a_returning_handler_hands_back_no_ending_test() {
+/// The handler process returns the ending beside the result, and nothing else
+/// of its worker.
+pub fn a_result_carries_nothing_of_its_worker_test() {
   let worker =
     capturing_worker("copy.returned") |> ending_with_entries(built_catalogue())
 
@@ -349,6 +350,7 @@ fn run_attempt_on(
       owner:,
       renewer: renewals,
       retry_interval_ms: 1000,
+      lease_ms: 30_000,
       automatic: True,
     )
   let assert Ok(attempt_actor) = actor.start(queue_worker.worker_actor(request))

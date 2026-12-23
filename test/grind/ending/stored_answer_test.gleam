@@ -108,6 +108,36 @@ pub fn a_row_refused_at_commit_never_runs_the_handler_again_test() {
   drain(runs) |> list.length |> should.equal(1)
 }
 
+/// Each attempt runs its own job's ending. One that hangs holds its slot and
+/// not the endings of the other jobs, so two that wait for each other finish.
+pub fn endings_of_several_jobs_run_at_once_test() {
+  use observer <- with_database
+  let queue_name = unique("answer-parallel")
+  let table = rows_table(observer, queue_name)
+  let entered = process.new_subject()
+  let worker =
+    discarding(queue_name, process.new_subject())
+    |> worker.with_ending(fn(transaction, ending) {
+      let met = process.new_subject()
+      process.send(entered, met)
+      let _ = process.receive(met, within: 1000)
+      insert_row(transaction, table, ended.job_id(ending))
+    })
+  use jobs, first <- running(worker)
+  let assert Ok(grind.Inserted(second)) =
+    grind.submit(jobs, job.new(worker, "import 13"))
+
+  let assert Ok(one) = process.receive(entered, within: 5000)
+  let other = process.receive(entered, within: 800)
+  process.send(one, Nil)
+  let assert Ok(other) = other
+  process.send(other, Nil)
+
+  await_state(observer, job.id(first), "discarded", 1000)
+  await_state(observer, job.id(second), "discarded", 1000)
+  count_rows(observer, table) |> should.equal(2)
+}
+
 // -- Every failing cause ------------------------------------------------------------
 //
 // A cause that skipped the ending would leave its row pending for good. A
