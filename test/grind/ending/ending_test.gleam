@@ -7,6 +7,7 @@ import fault_proxy
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -180,6 +181,39 @@ pub fn postgres_the_function_reads_the_job_that_is_ending_test() {
   |> should.equal(
     attempt.diagnostic_context(claimed.claim, queue, owner).ref.correlation,
   )
+}
+
+/// The handler's own value reaches the function, whatever its codec would
+/// read back from storage.
+pub fn postgres_an_error_its_codec_cannot_read_back_is_passed_test() {
+  use database <- with_database
+  let queue = unique("ending-one-way-codec")
+  let table = rows_table(database, queue)
+  let seen = process.new_subject()
+  let one_way =
+    worker.codec(
+      worker.infallible(json.string),
+      decode.failure("", "a value this codec can read"),
+    )
+  let failing =
+    worker.new(
+      "ending.one.way.codec",
+      input: string_codec(),
+      output: string_codec(),
+      perform: fn(_) { Error("rejected") },
+    )
+    |> worker.with_error_codec(one_way)
+    |> worker.with_queue(queue)
+    |> worker.with_max_attempts(1)
+    |> writing(table, seen)
+  let claimed = claim(database, failing, "anything")
+
+  finish(claimed) |> should.equal(Ok(True))
+
+  let assert [ending] = drain(seen)
+  ended.error(ending) |> should.equal(Some("rejected"))
+  ended.cause(ending) |> should.equal(ended.BudgetExhausted)
+  count_rows(database, table) |> should.equal(1)
 }
 
 pub fn postgres_an_error_without_a_codec_is_not_passed_test() {
