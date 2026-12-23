@@ -2,7 +2,7 @@
 //// declared settlement or a worker's ending. The function gets the
 //// application's `search_path` under `READ COMMITTED`, Grind checks
 //// afterwards that the transaction is still its own, and the whole
-//// transaction runs in a linked process with a deadline, so a function that
+//// transaction runs in a process of its own with a deadline, so a function that
 //// hangs does not hold its caller.
 
 import gleam/dynamic/decode
@@ -28,15 +28,18 @@ pub type Cut {
 /// and a crash of one of them must end only this try: no link leads from it to
 /// the caller, which also runs the tries of other jobs. `transaction` sends on
 /// its subject once COMMIT may be sent.
-pub fn run_linked(
+pub fn run_bounded(
   within within: Int,
   transaction transaction: fn(process.Subject(Nil)) -> a,
 ) -> Result(a, Cut) {
   let reply = process.new_subject()
   let committing = process.new_subject()
-  let pid = process.spawn(fn() { process.send(reply, transaction(committing)) })
-  end_with_caller(pid)
-  process.unlink(pid)
+  let caller = process.self()
+  let pid =
+    process.spawn_unlinked(fn() {
+      end_with(caller)
+      process.send(reply, transaction(committing))
+    })
   let monitor = process.monitor(pid)
   let died =
     process.new_selector()
@@ -63,18 +66,16 @@ pub fn run_linked(
   outcome
 }
 
-/// Kills `pid` when the calling process ends.
-fn end_with_caller(pid: process.Pid) -> Nil {
-  let caller = process.self()
+/// Kills the calling process when `other` ends, also when it already has.
+fn end_with(other: process.Pid) -> Nil {
+  let pid = process.self()
   process.spawn_unlinked(fn() {
-    let ended =
-      process.new_selector()
-      |> process.select_specific_monitor(process.monitor(caller), fn(_) {
-        process.kill(pid)
-      })
-      |> process.select_specific_monitor(process.monitor(pid), fn(_) { Nil })
-      |> process.selector_receive_forever
-    ended
+    process.new_selector()
+    |> process.select_specific_monitor(process.monitor(other), fn(_) {
+      process.kill(pid)
+    })
+    |> process.select_specific_monitor(process.monitor(pid), fn(_) { Nil })
+    |> process.selector_receive_forever
   })
   Nil
 }

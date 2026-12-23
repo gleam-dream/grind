@@ -239,11 +239,11 @@ fn take(
 const is_due =
   "state = 'executing' AND attempt_owner IS NULL AND COALESCE(settle_at, '-infinity') <= statement_timestamp()"
 
-/// Runs the try in a process linked to the caller, so it ends with it, and
+/// Runs the try in a process that ends with the caller, and
 /// ends a try that outlives the storage deadline.
 fn run_try(database: Database, taken: Taken, end: End) -> Outcome {
   case
-    application_write.run_linked(
+    application_write.run_bounded(
       within: postgres.statement_deadline_ms(database) + 1000,
       transaction: try_once(database, taken, end, _),
     )

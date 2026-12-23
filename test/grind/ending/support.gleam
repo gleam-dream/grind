@@ -167,6 +167,7 @@ pub type Claimed {
     handle: job.JobHandle(String, String, String),
     claim: attempt.ClaimedJob,
     duties: registry.Duties,
+    definition: worker.Worker(String, String, String),
   )
 }
 
@@ -191,7 +192,14 @@ pub fn claimed_again(
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(Some(claim)) =
     attempt.claim_one(database, queue, workers, owner, lease_ms)
-  Claimed(database:, queue:, handle:, claim:, duties: registry.duties(workers))
+  Claimed(
+    database:,
+    queue:,
+    handle:,
+    claim:,
+    duties: registry.duties(workers),
+    definition:,
+  )
 }
 
 /// Runs one try of the queue's next due ending, as its settler does.

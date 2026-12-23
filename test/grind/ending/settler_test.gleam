@@ -1,0 +1,630 @@
+//// What the settler does with stored answers (docs/design/design.typ,
+//// "Answers and endings"): the answer of a settlement, composed endings, a
+//// node without the ending, and what a user can read meanwhile.
+
+import exception
+import gleam/dynamic/decode
+import gleam/erlang/process
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/time/duration
+import gleam/time/timestamp
+import gleeunit/should
+import grind
+import grind/admin
+import grind/ended
+import grind/ending/support.{
+  type Claimed, claim, count_rows, drain, finish, id, insert_row, is_repaired,
+  make_due, plain, repair, rows_table, state, string_codec, try_ending, unique,
+  update_job, with_database,
+}
+import grind/facade/support as facade
+import grind/internal/answer
+import grind/internal/application_write
+import grind/internal/ending
+import grind/internal/job
+import grind/internal/postgres
+import grind/internal/queue/settler
+import grind/internal/registry
+import grind/internal/settlement
+import grind/job as public_job
+import grind/support/diagnostics
+import grind/support/env.{queue_database_url}
+import grind/support/observers.{detach}
+import grind/telemetry
+import grind/testing
+import grind/worker
+import pog
+
+// -- A settlement's answer --------------------------------------------------------
+
+/// The settlement's decision is stored, so the event says that the job is
+/// still executing. The cancellation that was pending is remembered.
+pub fn a_settled_failure_waits_for_its_ending_test() {
+  use cancelled <- list.each([False, True])
+  use database <- with_database
+  let queue = unique("settler-settled")
+  let table = rows_table(database, queue)
+  let causes = process.new_subject()
+  let claimed =
+    claim(
+      database,
+      settled_as_failed(queue)
+        |> worker.with_ending(fn(transaction, ending) {
+          process.send(causes, ended.cause(ending))
+          insert_row(transaction, table, ended.job_id(ending))
+        }),
+      "discard",
+    )
+  let #(resolved, attachment) =
+    diagnostics.capture(telemetry.resolved(), fn(metadata) {
+      metadata.ref.job_id == id(claimed)
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  abandon(claimed)
+  case cancelled {
+    True -> {
+      let assert Ok(_) = postgres.cancel(database, claimed.handle)
+      Nil
+    }
+    False -> Nil
+  }
+
+  settle(claimed)
+  |> should.equal(settlement.Settled(id(claimed), job.Executing))
+  let assert Ok(#(_, event)) = process.receive(resolved, within: 1000)
+  event.committed_state |> should.equal(public_job.Executing)
+  state(claimed) |> should.equal(job.Executing)
+  count_rows(database, table) |> should.equal(0)
+  let assert ending.Ended(..) = try_ending(claimed)
+
+  state(claimed) |> should.equal(job.BusinessFailed)
+  count_rows(database, table) |> should.equal(1)
+  drain(causes)
+  |> should.equal([
+    ended.SettledAsFailed(
+      error: "the provider never answered",
+      cancellation_requested: cancelled,
+    ),
+  ])
+}
+
+/// The operator's decision needs neither the worker nor its ending.
+pub fn an_operators_failure_ends_the_job_without_its_ending_test() {
+  use database <- with_database
+  let queue = unique("settler-operator")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "unsure")
+  finish(claimed) |> should.equal(Ok(True))
+
+  postgres.resolve_uncertain(
+    database,
+    claimed.handle,
+    postgres.ResolutionRequest(
+      queue,
+      "on-call",
+      "the provider lost it",
+      postgres.ConfirmBusinessFailure("lost"),
+    ),
+  )
+  |> should.equal(Ok(postgres.ResolutionApplied(job.BusinessFailed)))
+
+  try_ending(claimed) |> should.equal(ending.NothingDue)
+  count_rows(database, table) |> should.equal(0)
+}
+
+pub fn a_waiting_job_is_cancelled_without_its_ending_test() {
+  use database <- with_database
+  let queue = unique("settler-waiting")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "snooze")
+  finish(claimed) |> should.equal(Ok(True))
+
+  postgres.cancel(database, claimed.handle)
+  |> should.equal(Ok(postgres.CancelledBeforeRun))
+
+  state(claimed) |> should.equal(job.Cancelled)
+  try_ending(claimed) |> should.equal(ending.NothingDue)
+  count_rows(database, table) |> should.equal(0)
+}
+
+// -- Data and composition ------------------------------------------------------------
+
+pub fn the_snooze_limit_says_how_often_the_job_snoozed_test() {
+  use database <- with_database
+  let queue = unique("settler-snoozes")
+  let causes = process.new_subject()
+  let claimed =
+    claim(
+      database,
+      plain(queue)
+        |> worker.with_max_snoozes(2)
+        |> worker.with_ending(fn(_, ending) {
+          process.send(causes, ended.cause(ending))
+          Ok(Nil)
+        }),
+      "snooze",
+    )
+  finish(claimed) |> should.equal(Ok(True))
+  use _ <- list.each([1, 2])
+  update_job(claimed, "available_at = clock_timestamp()")
+  let again =
+    support.claimed_again(database, claimed.definition, claimed.handle)
+  finish(again) |> should.equal(Ok(True))
+  case state(claimed) {
+    job.Scheduled -> try_ending(claimed) |> should.equal(ending.NothingDue)
+    _ -> {
+      let assert ending.Ended(..) = try_ending(claimed)
+      drain(causes)
+      |> should.equal([
+        ended.SnoozeLimitReached(snoozes: 2, reason: "not ready"),
+      ])
+    }
+  }
+}
+
+/// Both write in the one transaction, the first declared first. A refusal of
+/// the second takes the first one's row back.
+pub fn two_endings_commit_together_test() {
+  use database <- with_database
+  let queue = unique("settler-two")
+  let table = rows_table(database, queue)
+  let order = process.new_subject()
+  let claimed =
+    claim(
+      database,
+      plain(queue)
+        |> worker.with_ending(fn(transaction, ending) {
+          process.send(order, "first")
+          insert_row(transaction, table, ended.job_id(ending))
+        })
+        |> worker.with_ending(fn(transaction, ending) {
+          process.send(order, "second")
+          case is_repaired(transaction, table) {
+            True -> insert_row(transaction, table, ended.job_id(ending))
+            False -> Error("not yet")
+          }
+        }),
+      "discard",
+    )
+  finish(claimed) |> should.equal(Ok(True))
+
+  let assert ending.TryFailed(_, ending.FunctionFailed("not yet")) =
+    try_ending(claimed)
+  count_rows(database, table) |> should.equal(0)
+  repair(database, table)
+  make_due(claimed)
+  let assert ending.Ended(..) = try_ending(claimed)
+
+  count_rows(database, table) |> should.equal(2)
+  drain(order) |> should.equal(["first", "second", "first", "second"])
+}
+
+// -- A node without the ending ----------------------------------------------------------
+
+/// A node that runs or settles the job with an older worker ends it itself,
+/// and the row is never written. That is why adding an ending needs a new
+/// worker version (`worker.with_ending`).
+pub fn a_node_without_the_ending_ends_its_own_jobs_test() {
+  use database <- with_database
+  let queue = unique("settler-old-node")
+  let table = rows_table(database, queue)
+
+  let ran = claim(database, plain(queue), "discard")
+  finish(ran) |> should.equal(Ok(True))
+  state(ran) |> should.equal(job.Discarded)
+
+  let lost = claim(database, settled_as_failed(queue), "discard")
+  abandon(lost)
+  settle(lost)
+  |> should.equal(settlement.Settled(id(lost), job.BusinessFailed))
+
+  let with_ending = duties(plain(queue) |> writing(table))
+  settler.end_one(database, with_ending, lease_ms, [])
+  |> should.equal(Ok(ending.NothingDue))
+  count_rows(database, table) |> should.equal(0)
+}
+
+/// A node whose codec has another version could not read the job. It neither
+/// settles it nor ends it, and a node that has the version still can.
+pub fn a_node_with_another_codec_version_leaves_the_job_alone_test() {
+  use database <- with_database
+  let queue = unique("settler-contract")
+  let table = rows_table(database, queue)
+  let worker = settled_as_failed(queue) |> writing(table)
+  let other =
+    duties(worker |> worker.with_error_codec(versioned_codec("other")))
+  let claimed = claim(database, worker, "discard")
+  abandon(claimed)
+
+  settler.settle_one(database, other, lease_ms, [])
+  |> should.equal(Ok(settlement.NothingDue))
+  settle(claimed)
+  |> should.equal(settlement.Settled(id(claimed), job.Executing))
+  settler.end_one(database, other, lease_ms, [])
+  |> should.equal(Ok(ending.NothingDue))
+  let assert ending.Ended(..) = try_ending(claimed)
+
+  count_rows(database, table) |> should.equal(1)
+}
+
+/// The function's process dies with a process that it linked. More of these
+/// than a supervisor allows restarts must not stop the settler.
+pub fn dying_functions_do_not_stop_the_settler_test() {
+  use database <- with_database
+  let queue = unique("settler-dying")
+  let table = rows_table(database, queue)
+  let entered = process.new_subject()
+  let worker =
+    plain(queue)
+    |> worker.with_ending(fn(transaction, ending) {
+      process.send(entered, Nil)
+      case ended.input(ending) {
+        "cancel" -> process.kill(process.self())
+        _ -> Nil
+      }
+      insert_row(transaction, table, ended.job_id(ending))
+    })
+  let assert Ok(url) = queue_database_url()
+  use jobs <- facade.with_runtime(url, fn(config) {
+    config |> facade.fast |> grind.with_worker(worker)
+  })
+  list.repeat(Nil, 6)
+  |> list.each(fn(_) {
+    let assert Ok(_) = grind.submit(jobs, job_of(worker, "cancel"))
+    let assert Ok(Nil) = process.receive(entered, within: 5000)
+  })
+
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job_of(worker, "discard"))
+
+  let assert Ok(grind.Discarded(_)) =
+    grind.await(jobs, handle, within: duration.seconds(10))
+  count_rows(database, table) |> should.equal(1)
+}
+
+/// Whether the answer waited or not, the finished job reads the same.
+pub fn waiting_does_not_change_how_a_job_ends_test() {
+  use database <- with_database
+  use #(input, cancelled) <- list.each(
+    list.flat_map(
+      ["discard", "cancel", "fail", "snooze", "unstorable"],
+      fn(input) { [#(input, False), #(input, True)] },
+    ),
+  )
+  let ended_row = fn(configure) {
+    let worker =
+      plain(unique("settler-same"))
+      |> worker.with_max_attempts(1)
+      |> worker.with_max_snoozes(0)
+      |> configure
+    let claimed = claim(database, worker, input)
+    case cancelled {
+      True -> {
+        let assert Ok(postgres.CancellationRequested) =
+          postgres.cancel(database, claimed.handle)
+        Nil
+      }
+      False -> Nil
+    }
+    finish(claimed) |> should.equal(Ok(True))
+    let _ = try_ending(claimed)
+    row(claimed)
+  }
+
+  let without = ended_row(fn(worker) { worker })
+  let with = ended_row(worker.with_ending(_, fn(_, _) { Ok(Nil) }))
+
+  with |> should.equal(without)
+  let assert [_, "true", ..] = without
+}
+
+/// The state, whether the job finished, and every column an ending writes.
+fn row(claimed: Claimed) -> List(String) {
+  let assert Ok(pog.Returned(rows: [row], ..)) =
+    pog.query(
+      "SELECT ARRAY[state, (finished_at IS NOT NULL)::text, coalesce(failure_cause, '-'), coalesce(failure_description, '-'), coalesce(error::text, '-'), coalesce(output::text, '-'), coalesce(attempt_owner, '-'), coalesce(lease_expires_at::text, '-'), coalesce(cancel_requested_at::text, '-'), coalesce(settle_at::text, '-'), attempt_count::text, snooze_count::text] FROM grind_jobs WHERE id = $1",
+    )
+    |> pog.parameter(pog.int(id(claimed)))
+    |> pog.returning(decode.field(0, decode.list(decode.string), decode.success))
+    |> pog.execute(on: postgres.connection(claimed.database))
+  row
+}
+
+// -- What a user can read -------------------------------------------------------------
+
+/// The observer reads the row from another connection when the event arrives.
+pub fn the_end_is_announced_once_after_the_row_can_be_read_test() {
+  use database <- with_database
+  let queue = unique("settler-event")
+  let table = rows_table(database, queue)
+  let claimed =
+    claim(
+      database,
+      plain(queue)
+        |> worker.with_ending(fn(transaction, ending) {
+          case is_repaired(transaction, table) {
+            True -> insert_row(transaction, table, ended.job_id(ending))
+            False -> Error("not yet")
+          }
+        }),
+      "discard",
+    )
+  let rows = process.new_subject()
+  let #(announced, attachment) =
+    diagnostics.capture(telemetry.ended(), fn(metadata) {
+      case metadata.ref.job_id == id(claimed) {
+        True -> {
+          process.send(rows, #(count_rows(database, table), state(claimed)))
+          True
+        }
+        False -> False
+      }
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+
+  finish(claimed) |> should.equal(Ok(True))
+  let assert ending.TryFailed(..) = try_ending(claimed)
+  process.receive(announced, within: 200) |> should.equal(Error(Nil))
+  repair(database, table)
+  make_due(claimed)
+  let assert ending.Ended(..) = try_ending(claimed)
+
+  let assert Ok(#(_, event)) = process.receive(announced, within: 2000)
+  event.final_state |> should.equal(public_job.Discarded)
+  event.cause |> should.equal(telemetry.JobDiscarded)
+  event.ending_try |> should.equal(2)
+  event.attempt.attempt |> should.equal(1)
+  process.receive(rows, within: 0) |> should.equal(Ok(#(1, job.Discarded)))
+  try_ending(claimed) |> should.equal(ending.NothingDue)
+  process.receive(announced, within: 200) |> should.equal(Error(Nil))
+}
+
+/// A node reports the answers it cannot end, and nothing when it can.
+pub fn a_node_reports_the_answers_it_cannot_end_test() {
+  use database <- with_database
+  let queue = unique("settler-report")
+  let table = rows_table(database, queue)
+  let worker = plain(queue) |> writing(table)
+  let #(reported, attachment) =
+    diagnostics.capture(telemetry.unrunnable_jobs(), fn(metadata) {
+      metadata.example.queue == queue
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  let first = claim(database, worker, "discard")
+  finish(first) |> should.equal(Ok(True))
+  let second = claim(database, worker, "discard")
+  finish(second) |> should.equal(Ok(True))
+  let report = fn(worker) {
+    ending.report_unended(database, queue, duties(worker).endings)
+  }
+
+  report(worker)
+  process.receive(reported, within: 200) |> should.equal(Error(Nil))
+  report(plain(queue))
+  let assert Ok(#(measurements, metadata)) =
+    process.receive(reported, within: 2000)
+  measurements.count |> should.equal(2)
+  metadata.work |> should.equal(telemetry.Unended)
+  metadata.example.job_id |> should.equal(id(first))
+
+  // An answer of a newer Grind is reported by a node that has the ending.
+  update_job(second, "failure_cause = 'from_a_newer_grind'")
+  report(worker)
+  let assert Ok(#(measurements, metadata)) =
+    process.receive(reported, within: 2000)
+  measurements.count |> should.equal(1)
+  metadata.example.job_id |> should.equal(id(second))
+  let assert ending.Ended(job_id:, ..) = try_ending(second)
+  job_id |> should.equal(id(first))
+  try_ending(second) |> should.equal(ending.NothingDue)
+}
+
+/// The answer decides the job, so a later request leaves no trace on it.
+pub fn a_cancellation_after_the_answer_writes_nothing_test() {
+  use database <- with_database
+  let queue = unique("settler-late-cancel")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "discard")
+  finish(claimed) |> should.equal(Ok(True))
+  let #(decided, attachment) =
+    diagnostics.capture(telemetry.cancellation_decided(), fn(metadata) {
+      metadata.ref.job_id == id(claimed)
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  let before = row(claimed)
+
+  postgres.cancel(database, claimed.handle)
+  |> should.equal(Ok(postgres.CancellationRequested))
+
+  row(claimed) |> should.equal(before)
+  process.receive(decided, within: 200) |> should.equal(Error(Nil))
+}
+
+/// Of two that end the same answer, one does.
+pub fn an_answer_ends_a_job_once_test() {
+  use database <- with_database
+  let queue = unique("settler-once")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "discard")
+  finish(claimed) |> should.equal(Ok(True))
+
+  let assert Ok(results) =
+    pog.transaction(postgres.connection(database), fn(transaction) {
+      let assert Ok(Some(stored)) = answer.lock(transaction, id(claimed))
+      let end = fn() { answer.finish(transaction, id(claimed), stored) }
+      let first = end()
+      let second = end()
+      let again = answer.lock(transaction, id(claimed))
+      Ok(#(first, second, again))
+    })
+
+  results |> should.equal(#(Ok(True), Ok(False), Ok(None)))
+}
+
+/// The function's process does not outlive the settler, also when it traps
+/// exits.
+pub fn a_try_ends_with_its_settler_test() {
+  let started = process.new_subject()
+  let caller =
+    process.spawn_unlinked(fn() {
+      let _ =
+        application_write.run_bounded(within: 60_000, transaction: fn(_) {
+          process.trap_exits(True)
+          process.send(started, process.self())
+          process.sleep(60_000)
+        })
+      Nil
+    })
+  let assert Ok(function) = process.receive(started, within: 1000)
+  let monitor = process.monitor(function)
+
+  process.kill(caller)
+
+  process.new_selector()
+  |> process.select_specific_monitor(monitor, fn(_) { Nil })
+  |> process.selector_receive(within: 2000)
+  |> should.equal(Ok(Nil))
+}
+
+/// `admin.settle_due` runs endings too, and `admin.list` shows a stored answer
+/// with its next try.
+pub fn an_operator_reads_and_runs_a_stored_answer_test() {
+  use database <- with_database
+  let queue = unique("settler-list")
+  let table = rows_table(database, queue)
+  let worker =
+    plain(queue)
+    |> worker.with_ending(fn(transaction, ending) {
+      case is_repaired(transaction, table) {
+        True -> insert_row(transaction, table, ended.job_id(ending))
+        False -> Error("not yet")
+      }
+    })
+  let claimed = claim(database, worker, "discard")
+  finish(claimed) |> should.equal(Ok(True))
+  let assert Ok(url) = queue_database_url()
+  use jobs <- facade.with_runtime(url, fn(config) {
+    config |> grind.with_worker(worker) |> grind.without_consumers
+  })
+  let mark = fn() -> Option(#(Int, Bool)) {
+    let assert Ok([summary]) =
+      admin.list(jobs, admin.query(limit: 1) |> admin.in_queue(queue))
+    summary.state |> should.equal(public_job.Executing)
+    use mark <- option.map(summary.settlement)
+    let assert Some(due) = admin.mark_due_at(mark)
+    let later =
+      timestamp.difference(timestamp.system_time(), due)
+      |> duration.to_milliseconds
+    #(admin.mark_tries(mark), later > 1000)
+  }
+
+  mark() |> should.equal(Some(#(0, False)))
+  admin.settle_due(jobs, queue:, limit: 10) |> should.equal(Ok(1))
+  mark() |> should.equal(Some(#(1, True)))
+  admin.settle_due(jobs, queue:, limit: 10) |> should.equal(Ok(0))
+  repair(database, table)
+  make_due(claimed)
+  admin.settle_due(jobs, queue:, limit: 10) |> should.equal(Ok(1))
+
+  state(claimed) |> should.equal(job.Discarded)
+  count_rows(database, table) |> should.equal(1)
+}
+
+/// A test that drains a queue sees its jobs end, and the jobs that their
+/// endings submit run in the same drain.
+pub fn a_drain_ends_the_jobs_it_runs_test() {
+  use database <- with_database
+  let queue = unique("settler-drain")
+  let table = rows_table(database, queue)
+  let told = process.new_subject()
+  let tell =
+    worker.new(
+      "settler.tell",
+      input: string_codec(),
+      output: string_codec(),
+      perform: fn(input) {
+        process.send(told, input)
+        Ok(input)
+      },
+    )
+    |> worker.with_queue(queue)
+  let name = process.new_name("settler_drain_grind")
+  let jobs = grind.named(name)
+  let discarded =
+    plain(queue)
+    |> worker.with_ending(fn(transaction, ending) {
+      case grind.submit_in(jobs, transaction, job_of(tell, "set aside")) {
+        Ok(_) -> insert_row(transaction, table, ended.job_id(ending))
+        Error(error) -> Error(grind.describe_submit_error(error))
+      }
+    })
+  let assert Ok(url) = queue_database_url()
+  let assert Ok(_) =
+    grind.start(
+      grind.new(facade.pool_config(url))
+        |> grind.with_worker(discarded)
+        |> grind.with_worker(tell)
+        |> grind.without_consumers,
+      name,
+    )
+  use <- exception.defer(fn() { grind.stop(jobs) })
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job_of(discarded, "discard"))
+
+  testing.drain(jobs, queue:, limit: 10, within: duration.seconds(10))
+  |> should.equal(Ok(2))
+
+  grind.state(jobs, handle) |> should.equal(Ok(public_job.Discarded))
+  count_rows(database, table) |> should.equal(1)
+  drain(told) |> should.equal(["set aside"])
+}
+
+// -- Support ----------------------------------------------------------------------------
+
+const lease_ms = 30_000
+
+fn job_of(worker: worker.Worker(String, String, String), input: String) {
+  public_job.new(worker, input)
+}
+
+fn writing(
+  worker: worker.Worker(String, String, String),
+  table: String,
+) -> worker.Worker(String, String, String) {
+  worker.with_ending(worker, fn(transaction, ending) {
+    insert_row(transaction, table, ended.job_id(ending))
+  })
+}
+
+fn versioned_codec(version: String) -> worker.Codec(String) {
+  string_codec() |> worker.with_codec_version(version)
+}
+
+fn settled_as_failed(queue: String) -> worker.Worker(String, String, String) {
+  plain(queue)
+  |> worker.with_abandonment(worker.HoldUncertain)
+  |> worker.with_settlement(fn(_, _) {
+    Ok(worker.ConfirmFailure("the provider never answered"))
+  })
+}
+
+fn duties(worker: worker.Worker(String, String, String)) -> registry.Duties {
+  let assert Ok(workers) = registry.new(worker.queue)
+  let assert Ok(workers) = registry.register(workers, worker)
+  registry.duties(workers)
+}
+
+/// Expires the job's lease and lets the cross-queue scan hold it uncertain.
+fn abandon(claimed: Claimed) -> Nil {
+  update_job(claimed, "lease_expires_at = clock_timestamp()")
+  let assert Ok(_) =
+    postgres.quarantine_expired(claimed.database, limit: 10_000)
+  state(claimed) |> should.equal(job.Uncertain)
+}
+
+fn settle(claimed: Claimed) -> settlement.Outcome {
+  let assert Ok(outcome) =
+    settler.settle_one(claimed.database, claimed.duties, lease_ms, [])
+  outcome
+}

@@ -5,7 +5,7 @@
 //// without a mark. Once per poll interval it then settles the jobs that wait
 //// for a declared settlement, and ends the jobs whose stored answer waits for
 //// its worker's ending, one try at a time, while one is due. Each try runs in
-//// a process linked to the settler. Once a minute it reports answers that this
+//// a process that ends with the settler. Once a minute it reports answers that this
 //// node cannot end. The settler runs under a supervisor of its own, so its
 //// crash restarts only it and never the consumer's coordinator or renewal
 //// pool.

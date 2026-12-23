@@ -4,8 +4,8 @@
 ////
 //// `settle_next` takes the next due job of a worker version the registry
 //// declares a settlement for, in a committed statement that moves the job's
-//// due time and counts the try, then runs the try in a process linked to
-//// the caller. The try locks the job without waiting, checks that it is
+//// due time and counts the try, then runs the try in a process that ends
+//// with the caller. The try locks the job without waiting, checks that it is
 //// still due, hands it to the declared function under the application's
 //// `search_path`, and applies the decision through the operator resolution
 //// protocol in the same Grind-owned transaction. Every failure commits
@@ -199,8 +199,7 @@ fn take(
   })
 }
 
-/// Runs the try in a process linked to the caller, so the try ends with
-/// it, and ends a try that outlives the storage deadline.
+/// Runs the try in a process that ends with the caller, and ends a try that outlives the storage deadline.
 fn run_try(
   database: Database,
   taken: Taken,
@@ -208,7 +207,7 @@ fn run_try(
   has_ending: Bool,
 ) -> Outcome {
   let started_us = diagnostics.monotonic_us()
-  let outcome = run_linked_try(database, taken, settle, has_ending)
+  let outcome = run_bounded_try(database, taken, settle, has_ending)
   observe(database, taken, outcome, diagnostics.monotonic_us() - started_us)
   outcome
 }
@@ -270,7 +269,7 @@ fn failure_kind(failure: TryFailure) -> telemetry.SettlementFailure {
   }
 }
 
-fn run_linked_try(
+fn run_bounded_try(
   database: Database,
   taken: Taken,
   settle: declared.Settle,
@@ -278,7 +277,7 @@ fn run_linked_try(
 ) -> Outcome {
   let deadline_ms = postgres.statement_deadline_ms(database) + 1000
   case
-    application_write.run_linked(
+    application_write.run_bounded(
       within: deadline_ms,
       transaction: fn(committing) {
         try_once(database, taken, settle, has_ending, committing)
