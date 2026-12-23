@@ -98,7 +98,7 @@ pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
         "overflow-owner",
         30_000,
       )
-    let execution = attempt.execute_claim_inline(claimed)
+    let execution = attempt.execute_claim_inline(claimed).execution
     attempt.acknowledge(
       database,
       "observation-overflow",
@@ -264,7 +264,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
 
   let signal = process.new_subject()
   let attachment =
@@ -314,7 +314,8 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
       attempt_owner,
       30_000,
     )
-  let sentinel_execution = attempt.execute_claim_inline(sentinel_claimed)
+  let sentinel_execution =
+    attempt.execute_claim_inline(sentinel_claimed).execution
   let #(sentinel_job_id, _, _) = attempt.claim_identity(sentinel_claimed)
   attempt.acknowledge(
     database,
@@ -366,7 +367,7 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
     postgres.submit(database_a, test_queue, definition, 8)
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database_a, test_queue, workers, attempt_owner, 30_000)
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   let #(job_id, _, _) = attempt.claim_identity(claimed)
 
   let signal = process.new_subject()
@@ -452,7 +453,8 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
     postgres.submit(database_a, test_queue, sentinel_worker, 11)
   let assert Ok(Some(sentinel_claimed)) =
     attempt.claim_one(database_a, test_queue, workers, attempt_owner, 30_000)
-  let sentinel_execution = attempt.execute_claim_inline(sentinel_claimed)
+  let sentinel_execution =
+    attempt.execute_claim_inline(sentinel_claimed).execution
   let #(sentinel_job_id, _, _) = attempt.claim_identity(sentinel_claimed)
   attempt.acknowledge(
     database_a,

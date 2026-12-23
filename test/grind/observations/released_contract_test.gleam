@@ -100,7 +100,7 @@ pub fn postgres_released_observation_absent_when_not_unstarted_test() {
       "released-absent-owner",
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   attempt.acknowledge(
     database,
     "released-absent",

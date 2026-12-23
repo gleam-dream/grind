@@ -21,6 +21,7 @@ import grind/internal/attempt
 import grind/internal/postgres
 import grind/internal/queue/worker as queue_worker
 import grind/internal/registry
+import grind/internal/worker as definition
 import grind/support/env.{queue_database_url}
 import grind/worker
 
@@ -209,10 +210,72 @@ pub fn selecting_a_worker_carries_that_worker_only_test() {
 }
 
 pub fn postgres_attempt_actor_holds_no_worker_after_start_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_attempt_actor_test(database_url)
-  }
+  use kept, claimed, captured <- run_attempt("copy.actor.large", fn(worker, _) {
+    worker
+  })
+  // The claim carries the worker into the attempt supervisor, the attempt
+  // actor and the handler process.
+  should.be_true(claimed > captured)
+  // Once the handler runs, the attempt actor keeps no worker, in its state
+  // or its heap.
+  should.be_true(kept.state < 8192)
+  should.be_true(kept.heap < captured / 2)
+}
+
+/// The ending function travels with the handler, and the attempt actor gets
+/// it back only when the handler returns.
+pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
+  use kept, claimed, captured <- run_attempt("copy.ending", ending_with_entries)
+  // One copy for the handler and one for the ending.
+  should.be_true(claimed > 2 * captured)
+  should.be_true(claimed < 2 * captured + 16_384)
+  should.be_true(kept.state < 8192)
+  should.be_true(kept.heap < captured / 2)
+}
+
+pub fn a_returning_handler_hands_back_only_its_ending_test() {
+  let captured = flat_bytes(built_catalogue())
+  let plain = capturing_worker("copy.returned")
+  let small = worker.with_ending(plain, fn(_, _) { Ok(Nil) })
+  let large = ending_with_entries(plain, built_catalogue())
+
+  should.be_true(flat_bytes(executed(plain)) < 1024)
+  should.be_true(flat_bytes(executed(small)) < 2048)
+  should.be_true(flat_bytes(executed(large)) > captured)
+  should.be_true(flat_bytes(executed(large)) < captured + 2048)
+}
+
+fn ending_with_entries(
+  worker: worker.Worker(String, String, Nil),
+  entries: List(String),
+) -> worker.Worker(String, String, Nil) {
+  worker.with_ending(worker, fn(_, _) {
+    case list.length(entries) {
+      0 -> Error("no entries")
+      _ -> Ok(Nil)
+    }
+  })
+}
+
+fn executed(worker: worker.Worker(String, String, Nil)) -> definition.Executed {
+  definition.execute_encoded(
+    worker,
+    definition.codec_version(worker.input),
+    "\"key\"",
+    definition.synthetic_context(
+      job_id: 1,
+      attempt: 1,
+      max_attempts: 1,
+      snooze_count: 0,
+      queue: "copy-cost",
+    ),
+    1_048_576,
+  )
+}
+
+/// The bytes an attempt actor holds while its handler runs.
+type Kept {
+  Kept(state: Int, heap: Int)
 }
 
 type AttemptEvent {
@@ -236,26 +299,46 @@ fn blocking_worker(
   |> worker.with_queue(queue)
 }
 
-fn run_attempt_actor_test(database_url: String) -> Nil {
+/// Starts one attempt of a worker whose handler captures a large value, and
+/// checks, while the handler runs, what the attempt actor kept, the size of
+/// the claim that started it, and the size of the captured value.
+/// `configure` gets the worker and another such value.
+fn run_attempt(
+  id: String,
+  configure: fn(worker.Worker(String, String, Nil), List(String)) ->
+    worker.Worker(String, String, Nil),
+  check: fn(Kept, Int, Int) -> Nil,
+) -> Nil {
+  case queue_database_url() {
+    Error(Nil) -> Nil
+    Ok(database_url) -> run_attempt_on(database_url, id, configure, check)
+  }
+}
+
+fn run_attempt_on(
+  database_url: String,
+  id: String,
+  configure: fn(worker.Worker(String, String, Nil), List(String)) ->
+    worker.Worker(String, String, Nil),
+  check: fn(Kept, Int, Int) -> Nil,
+) -> Nil {
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let queue = "copy-cost-actor"
+  let queue = id
   let owner = "copy-cost-owner"
   let started = process.new_subject()
-  let large = blocking_worker("copy.actor.large", queue, started)
+  let large =
+    blocking_worker(id, queue, started) |> configure(built_catalogue())
   let assert Ok(workers) = registry.new(queue)
   let assert Ok(workers) = registry.register(workers, large)
   let assert Ok(_) =
     postgres.submit(database, queue, large, string.repeat("x", 200))
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database, queue, workers, owner, 30_000)
-  // The claim carries the worker into the attempt supervisor, the attempt
-  // actor and the handler process.
   let captured = flat_bytes(built_catalogue())
-  should.be_true(flat_bytes(claimed) > captured)
   let renewals = process.new_subject()
   let request =
     queue_worker.WorkerRequest(
@@ -282,8 +365,10 @@ fn run_attempt_actor_test(database_url: String) -> Nil {
   // callback included.
   let assert Ok(track) = process.receive(renewals, 1000)
   should.be_true(flat_bytes(track) < 1024)
-  // Once the handler runs, the attempt actor keeps no worker, in its state
-  // or its heap.
-  should.be_true(flat_bytes(actor_state(pid)) < 8192)
-  should.be_true(heap_bytes_after_gc(pid) < captured / 2)
+  let state = flat_bytes(actor_state(pid))
+  check(
+    Kept(state:, heap: heap_bytes_after_gc(pid)),
+    flat_bytes(claimed),
+    captured,
+  )
 }

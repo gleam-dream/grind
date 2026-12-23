@@ -289,7 +289,7 @@ pub fn fault_proxy_t1_drop_reply_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
@@ -406,7 +406,7 @@ pub fn fault_proxy_t2_drop_request_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
@@ -597,7 +597,7 @@ pub fn fault_proxy_t5_begin_drop_reply_test() {
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   let job_id = job.id_value(handle)
   let #(_, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =

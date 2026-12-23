@@ -23,7 +23,7 @@ type Selection {
     input_version: String,
     output_version: String,
     error_version: Option(String),
-    run: fn(String, String, worker.Context, Int) -> worker.Execution,
+    run: fn(String, String, worker.Context, Int) -> worker.Executed,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
     settle: Option(declared.Settle),
@@ -38,7 +38,7 @@ pub type Selected {
     input_version: String,
     output_version: String,
     error_version: Option(String),
-    run: fn(String, String, worker.Context, Int) -> worker.Execution,
+    run: fn(String, String, worker.Context, Int) -> worker.Executed,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
     settle: Option(declared.Settle),
@@ -80,7 +80,7 @@ pub fn register(
     })
   {
     True -> Error(DuplicateWorker(id:, version:))
-    False ->
+    False -> {
       Ok(
         Registry(queue:, workers: [
           Selection(
@@ -105,6 +105,7 @@ pub fn register(
           ..workers
         ]),
       )
+    }
   }
 }
 

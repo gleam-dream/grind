@@ -159,7 +159,7 @@ pub fn postgres_worker_snooze_receipt_write_failure_rolls_back_test() {
       attempt_owner,
       30_000,
     )
-  let proposed = attempt.execute_claim_inline(claimed)
+  let proposed = attempt.execute_claim_inline(claimed).execution
   let assert Ok(_) =
     pog.query(
       "CREATE FUNCTION grind_test_reject_snooze_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.committed_state = 'scheduled' THEN RAISE EXCEPTION 'injected snooze receipt failure'; END IF; RETURN NEW; END $$",

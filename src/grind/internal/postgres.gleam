@@ -22,6 +22,7 @@ import gleam/otp/supervision
 import gleam/result
 import gleam/string
 import grind/internal/convert
+import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type JobHandle, type State}
 import grind/internal/lease
@@ -1825,6 +1826,11 @@ pub type QueueRunError {
   /// reasoning `submission.NotCommitted`'s doc comment gives for the
   /// uniqueness-admission path. Safe to retry the same acknowledgement.
   QueueAckFailed(pog.QueryError)
+  /// The worker's ending function kept the acknowledgement from committing.
+  /// Nothing committed; safe to retry the same acknowledgement. A separate
+  /// variant, so that a data exception of the function's own SQL never reads
+  /// as one of the proposed result.
+  QueueEndingFailed(ending.Failure)
   /// The ACK transaction may have committed although its reply was lost.
   /// Reconcile this stable command ID before considering any replay.
   QueueAckUnknown(command_id: String, proposed: worker.Execution)

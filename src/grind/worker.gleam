@@ -29,7 +29,9 @@
 //// Each job carries a closure over the whole worker definition: the handler,
 //// the codecs, the retry policy and the settlement, with everything they
 //// capture. Grind copies it three times per job: into the attempt
-//// supervisor, the attempt actor and the handler process. Only the handler keeps it while the job runs. A copy
+//// supervisor, the attempt actor and the handler process. Only the handler
+//// keeps it while the job runs, except for a `with_ending` function, which
+//// the attempt actor keeps as well. A copy
 //// loses internal sharing, so each costs the closure's flat size. Capture
 //// small references, such as an id or a process name, and keep static data
 //// in module constants, which Gleam inlines and the runtime does not copy.
@@ -69,6 +71,7 @@
 //// | snoozes per job    | 100, then `SnoozeLimitReached`            | `with_max_snoozes`          |
 //// | abandoned attempts | `HoldUncertain`                           | `with_abandonment`          |
 //// | abandoned, held    | waits for an operator                     | `with_settlement`           |
+//// | ends unsuccessful  | nothing is written beside it              | `with_ending`               |
 
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -79,6 +82,7 @@ import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import grind/abandoned
+import grind/ended
 import grind/internal/worker as definition
 import pog
 import sinal/correlation.{type Correlation}
@@ -519,6 +523,70 @@ pub fn with_settlement(
           LeaveUncertain(reason:) -> definition.SettleLeaveUncertain(reason:)
         }
       })
+    }),
+  )
+}
+
+/// Writes the application's own rows in the transaction that ends the
+/// worker's job without success, so both commit or neither does.
+///
+/// An attempt ends its job without success when the handler returns
+/// `Discarded` or `Cancelled`, when it fails and is not retried, when it
+/// snoozes past the limit, when a cancellation is pending and it does not
+/// succeed, and when Grind refuses its output or error. Grind then calls
+/// `write` with the open transaction and what is ending (`grind/ended`). It
+/// does not call it for a success, a retry or a snooze, for an input the
+/// worker cannot decode, or where no attempt ends the job: a cancellation of
+/// a job that is not running, a settlement and an operator's resolution.
+///
+/// `write` runs under the application's `search_path` (on a runtime built
+/// from a database URL, Grind's own schema, so qualify your tables) and
+/// `READ COMMITTED`, with the job's row locked, within the storage deadline:
+///
+/// - Write only on `transaction`. **`write` may run more than once** for one
+///   ending; every run but the committed one is rolled back, and an effect
+///   outside the transaction is not. Submit a follow-up job with
+///   `grind.submit_in` for anything else, such as a message or an event.
+/// - Do not commit, roll back or change the session. Grind refuses a
+///   transaction that `write` ended or replaced. A `COMMIT` inside `write`
+///   commits the ending with the writes made before it.
+/// - The job's row is locked first and yours after it. A transaction that
+///   locks your row and then this running job's takes them in the opposite
+///   order and can deadlock with it; PostgreSQL ends one of the two.
+/// - Return `Error(reason)` to refuse. Nothing commits, and the attempt
+///   tries the ending again, a third of the queue's lease later, without
+///   running the handler. A crash, a failed statement and a `write` that
+///   outlives the storage deadline do the same. Each reports
+///   `telemetry.ending_failed`, which carries the kind of failure and not
+///   `reason`.
+/// - A refusal that lasts one to two leases loses the attempt. The job is
+///   then an abandoned one: `ReplayAfterLeaseExpiry` **runs the handler
+///   again**, and `HoldUncertain` holds the job `uncertain` for
+///   `with_settlement` or an operator, although its result was known.
+///
+/// The handler's process hands `write`, with everything it captures, to the
+/// attempt when the handler returns. Test the function itself with
+/// `grind/testing.ended`.
+///
+/// ```gleam
+/// worker.responding("invoice.import", input:, output:, handle: import)
+/// |> worker.with_ending(fn(transaction, job) {
+///   pog.query("UPDATE imports SET set_aside = $2 WHERE id = $1")
+///   |> pog.parameter(pog.int(ended.input(job)))
+///   |> pog.parameter(pog.text(ended.reason(job)))
+///   |> pog.execute(on: transaction)
+///   |> result.replace(Nil)
+///   |> result.map_error(string.inspect)
+/// })
+/// ```
+pub fn with_ending(
+  worker: Worker(input, output, error),
+  write: fn(pog.Connection, ended.Ended(input, error)) -> Result(Nil, String),
+) -> Worker(input, output, error) {
+  definition.Worker(
+    ..worker,
+    ending: Some(fn(transaction, ending) {
+      write(transaction, ended.from_definition(ending))
     }),
   )
 }
