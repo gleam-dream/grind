@@ -16,54 +16,144 @@ import grind/internal/sql
 import grind/internal/store
 import pog
 
-/// A transaction that ran past its deadline, or whose process died.
-/// `committing` says that COMMIT may have been sent, so its outcome is
-/// unknown; without it nothing committed.
-pub type Cut {
-  Cut(committing: Bool, died: Bool)
+/// What became of the try of a taken row.
+pub type Tried(a) {
+  /// `committing` says that COMMIT may have been sent. Without it nothing
+  /// committed.
+  Tried(result: Result(a, Cut), committing: Bool)
 }
 
-/// Runs `transaction` in a process that is killed when the caller ends or when
-/// it outlives `within` milliseconds. The function can start linked processes,
+/// Why a try has no result of its own.
+pub type Cut {
+  /// It outlived its deadline and was killed.
+  PastDeadline
+  /// Its process died.
+  Died
+}
+
+type Step(taken, a) {
+  /// The take's answer. A row comes with the subject that waits for its try.
+  Took(Result(Option(#(taken, process.Subject(Try(a)))), pog.QueryError))
+  Finished(a)
+  Gone
+}
+
+/// A try: it runs on the connection of its take, and sends on the subject once
+/// COMMIT may be sent.
+pub type Try(a) =
+  fn(pog.Connection, process.Subject(Nil)) -> a
+
+/// Runs `take`, a committed statement that returns at most one row, and then
+/// the try that `choose` gives for that row, on one connection. Without a
+/// connection nothing is taken. With two checkouts a pool without a free
+/// connection could stop between them, and the row then waited for its next
+/// time although nothing had refused it.
+///
+/// It waits for the connection for at most `within` milliseconds, and the try
+/// then has `within` of its own and one second to end. So the wait takes nothing
+/// from the function's time, which would postpone the row for nothing too.
+///
+/// Both run in a process that is killed when the caller ends or when the try is
+/// too late. The function can start linked processes,
 /// and a crash of one of them must end only this try: no link leads from it to
-/// the caller, which also runs the tries of other jobs. `transaction` sends on
-/// its subject once COMMIT may be sent.
-pub fn run_bounded(
+/// the caller, which also runs the tries of other jobs. The process gets the
+/// application's function only when there is a row for it, so a poll that finds
+/// nothing copies no worker.
+pub fn take_and_try(
+  connection: pog.Connection,
   within within: Int,
-  transaction transaction: fn(process.Subject(Nil)) -> a,
-) -> Result(a, Cut) {
-  let reply = process.new_subject()
+  take take: pog.Query(taken),
+  choose choose: fn(taken) -> Try(a),
+) -> Result(Option(#(taken, Tried(a))), pog.QueryError) {
+  let steps = process.new_subject()
   let committing = process.new_subject()
   let caller = process.self()
   let pid =
     process.spawn_unlinked(fn() {
       end_with(caller)
-      process.send(reply, transaction(committing))
+      serve(connection, within, take, steps, committing)
     })
   let monitor = process.monitor(pid)
-  let died =
+  let gone =
     process.new_selector()
-    |> process.select_specific_monitor(monitor, fn(_) { Error(Nil) })
-  let outcome = case
-    died
-    |> process.select_map(reply, Ok)
-    |> process.selector_receive(within:)
-  {
-    Ok(Ok(outcome)) -> Ok(outcome)
-    Ok(Error(Nil)) -> Error(Cut(committing: sent(committing), died: True))
+    |> process.select_specific_monitor(monitor, fn(_) { Gone })
+  let next = gone |> process.select(steps)
+  // The wait for the connection, and the take.
+  let outcome = case process.selector_receive(next, within: 2 * within) {
+    Ok(Took(Ok(Some(#(taken, waiting))))) -> {
+      process.send(waiting, choose(taken))
+      let result = case process.selector_receive(next, within: within + 1000) {
+        Ok(Finished(result)) -> Ok(result)
+        Ok(Gone) | Ok(Took(_)) -> Error(Died)
+        Error(Nil) -> {
+          stop(pid, gone)
+          Error(PastDeadline)
+        }
+      }
+      Ok(Some(#(taken, Tried(result:, committing: sent(committing)))))
+    }
+    Ok(Took(Ok(None))) -> Ok(None)
+    Ok(Took(Error(error))) -> Error(error)
+    Ok(Gone) | Ok(Finished(_)) -> Error(pog.QueryTimeout)
     Error(Nil) -> {
-      process.kill(pid)
-      // The kill is asynchronous: wait for the process to be gone, so a
-      // commit intent it sent before dying is in the mailbox when we look.
-      let _ = process.selector_receive(died, within:)
-      Error(Cut(committing: sent(committing), died: False))
+      stop(pid, gone)
+      Error(pog.QueryTimeout)
     }
   }
   // Leave nothing behind in the mailbox of a long-lived caller.
   process.demonitor_process(monitor)
   let _ = sent(committing)
-  let _ = process.receive(reply, within: 0)
+  let _ = process.receive(steps, within: 0)
   outcome
+}
+
+fn serve(
+  connection: pog.Connection,
+  within: Int,
+  take: pog.Query(taken),
+  steps: process.Subject(Step(taken, a)),
+  committing: process.Subject(Nil),
+) -> Nil {
+  let started = monotonic_ms()
+  let served = {
+    // The caller waits twice as long, so a take that starts here is not cut.
+    // It also ends this process before the session's own deadline does.
+    let deadline_ms = 4 * within + 1000
+    use session <- store.session_safely(connection, deadline_ms)
+    let served = {
+      use Nil <- result.try(case monotonic_ms() - started > within {
+        True -> Error(pog.ConnectionUnavailable)
+        False -> Ok(Nil)
+      })
+      use returned <- result.map(store.execute_safely(take, on: session))
+      case returned.rows {
+        [taken, ..] -> {
+          let waiting = process.new_subject()
+          process.send(steps, Took(Ok(Some(#(taken, waiting)))))
+          let try = process.receive_forever(waiting)
+          Some(try(session, committing))
+        }
+        [] -> None
+      }
+    }
+    #(store.ReturnSession, served)
+  }
+  process.send(steps, case served {
+    Ok(Some(result)) -> Finished(result)
+    Ok(None) -> Took(Ok(None))
+    Error(error) -> Took(Error(error))
+  })
+}
+
+@external(erlang, "grind_queue_ffi", "monotonic_ms")
+fn monotonic_ms() -> Int
+
+/// Kills the process and waits for it to be gone, so a commit intent that it sent
+/// before dying is in the mailbox when the caller looks.
+fn stop(pid: process.Pid, gone: process.Selector(a)) -> Nil {
+  process.kill(pid)
+  let _ = process.selector_receive(gone, within: 1000)
+  Nil
 }
 
 /// Kills the calling process when `other` ends, also when it already has.

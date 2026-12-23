@@ -1151,7 +1151,8 @@ pub type UnrunnableWork {
   /// The jobs are uncertain and due for their worker's declared settlement, and
   /// this node registers that worker and version under other codec versions. A
   /// job whose worker declares no settlement on this node is not reported: it
-  /// waits for an operator.
+  /// waits for an operator. Nor is a job that a node before schema 14 held
+  /// uncertain without a mark, until a node that can settle it starts.
   Unsettled
 }
 
@@ -1192,8 +1193,8 @@ pub type CapacityMetadata {
 }
 
 /// One settlement try of a job that an abandoned attempt left uncertain:
-/// which try it was for the abandoned attempt, from 1, and how long it ran
-/// in local microseconds.
+/// which try it was for the abandoned attempt, from 1, and how long it took
+/// in local microseconds, with its wait for a connection.
 pub type SettlementMeasurements {
   SettlementMeasurements(count: Int, settlement_try: Int, duration_us: Int)
 }

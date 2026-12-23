@@ -27,6 +27,7 @@
 - `executing` already means "not over" to every reader. A state of its own would break each caller that matches on the states, and need a migration.
 - One statement that stores and one that ends leave no second place that could apply the cancellation rule or name a final state differently.
 - The attempt is there when its answer is stored, holds a slot and has nothing else to do. With the settler alone, one process per node ran every ending: 2,000 discarded jobs with concurrency 10 took 11 seconds on one node, and one function that hung delayed the endings and settlements of the whole queue. In the attempt the same 2,000 took about 2 seconds, against 1.5 with ADR-0025, where the write was part of the acknowledgement.
+- The take and the try share one connection. With two checkouts, a pool without a free connection could stop between them, and the job waited a lease although nobody refused it: with a deadline of 1.5 seconds, 10 slots and 6 connections, 7 to 14 of 50 endings that take a second were still waiting after 22 seconds. Now all 50 end in 9.
 - A take that read the queue just before another node's take locks that row for a moment and then leaves it. A try that skipped the locked row gave up without an event, and the job waited for a whole lease although nobody refused it. With three nodes that happened to 61 and 91 of 2,000 jobs.
 - The function's own process has no link to its caller. The function may start linked processes, and a crash of one must end that try and not the settler, which serves the other jobs of the queue.
 
@@ -34,7 +35,7 @@
 
 - A failure of a worker without an ending costs one more statement in its transaction. In three rounds of 10,000 jobs the difference was smaller than the noise.
 - The rows of an ending commit shortly after the answer, not with it. Until then the job is `executing`, which is true.
-- A slot is taken until the first try of the ending is over. A function that hangs holds it for the storage deadline.
+- A slot is taken until the first try of the ending is over. A function that hangs holds it, and one connection, for the storage deadline and one second. A wait for a free connection adds at most one deadline.
 - The answers of settlements and refused tries still run one at a time per queue and node.
 - An ending that always refuses keeps its job `executing` until the function is fixed or an operator ends the job. There is no limit after which the job turns `uncertain`: that would ask an operator for a decision that already exists.
 - A node that registers the worker without the ending ends the jobs it runs or settles without the application's rows. Grind does not check this. `worker.with_ending` documents the choice when adding an ending.

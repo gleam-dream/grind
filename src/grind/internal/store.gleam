@@ -98,12 +98,14 @@ pub fn transaction_or_checkout_failure(
   callback: fn(pog.Connection) -> Result(a, b),
 ) -> Result(Result(a, pog.TransactionError(b)), Nil)
 
-/// `postgres.migrate`'s wrapper for statements that must run outside a
-/// transaction, such as a concurrent index build: `run` receives one
-/// checked-out session, held under `deadline_ms`, and its statements commit
-/// one at a time.
-@external(erlang, "grind_postgres_ffi", "migration_session_safely")
-pub fn migration_session_safely(
+/// Runs `run` on one checked-out session, held under `deadline_ms` instead of
+/// the shared per-pool deadline. Its statements commit one at a time, and a
+/// transaction it opens runs on the same session. `Error(ConnectionUnavailable)`
+/// means that `run` never started. `postgres.migrate` uses it for a concurrent
+/// index build, which must run outside a transaction, and
+/// `application_write.take_and_try` for a take and its try.
+@external(erlang, "grind_postgres_ffi", "session_safely")
+pub fn session_safely(
   connection: pog.Connection,
   deadline_ms: Int,
   run: fn(pog.Connection) -> #(SessionEnd, Result(a, pog.QueryError)),

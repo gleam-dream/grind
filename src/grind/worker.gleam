@@ -540,7 +540,11 @@ pub fn with_settlement(
 /// `write` refuses.**
 ///
 /// The attempt makes the first try and keeps its concurrency slot until that try
-/// ends, at most for the storage deadline. Later tries, and the endings of
+/// ends, at most one second after the storage deadline. Each try holds one
+/// connection of the main pool while `write` runs. Without a free one it waits up
+/// to one more deadline, and then leaves the job to the next try, which can start
+/// at once. So give the pool a connection for each ending that may run at the same
+/// time. Later tries, and the endings of
 /// settled jobs, run one at a time for each queue and node.
 ///
 /// It runs for every `ended.Cause`: the last attempt, a declined retry, the

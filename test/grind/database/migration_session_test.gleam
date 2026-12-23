@@ -31,7 +31,7 @@ fn with_lock(
   key: Int,
   end: store.SessionEnd,
 ) -> Result(Nil, pog.QueryError) {
-  store.migration_session_safely(connection, 5000, fn(session) {
+  store.session_safely(connection, 5000, fn(session) {
     let taken =
       pog.query("SELECT pg_try_advisory_lock($1)")
       |> pog.parameter(pog.int(key))

@@ -265,7 +265,7 @@ fn(transaction, job) {
 
 The write and the end of the job commit together or not at all.
 
-- **Your work does not run again because the write fails.** Grind first stores what the handler or the settlement answered. It then runs the function and ends the job in one commit, in the attempt's slot. If the function refuses or crashes, only that step is tried again, after one lease and then less often. Until it succeeds the job is `Executing`.
+- **Your work does not run again because the write fails.** Grind first stores what the handler or the settlement answered. It then runs the function and ends the job in one commit, in the attempt's slot and on one connection of the pool. If the function refuses or crashes, only that step is tried again, after one lease and then less often. Until it succeeds the job is `Executing`.
 - It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
 - `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.

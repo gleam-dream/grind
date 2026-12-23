@@ -199,12 +199,23 @@ fn end_one(
   lease_ms: Int,
   candidates: Candidates,
 ) -> Result(Outcome, pog.QueryError) {
-  use taken <- result.map(take(database, queue, endings, lease_ms, candidates))
-  case taken {
+  use tried <- result.map(
+    application_write.take_and_try(
+      postgres.connection(database),
+      within: postgres.statement_deadline_ms(database),
+      take: take(queue, endings, lease_ms, candidates),
+      choose: fn(taken: Taken) {
+        let assert Ok(end) = due.for_contract(endings, taken.contract)
+        fn(session, committing) {
+          try_once(database, session, taken, end, committing)
+        }
+      },
+    ),
+  )
+  case tried {
     None -> NothingDue
-    Some(taken) -> {
-      let assert Ok(end) = due.for_contract(endings, taken.contract)
-      let outcome = run_try(database, taken, end)
+    Some(#(taken, tried)) -> {
+      let outcome = outcome(taken.job_id, tried)
       observe(database, taken, outcome)
       outcome
     }
@@ -214,12 +225,11 @@ fn end_one(
 /// The first try is the one that finds no due time: an answer is due because
 /// it is stored.
 fn take(
-  database: Database,
   queue: String,
   endings: List(#(Contract, End)),
   lease_ms: Int,
   candidates: Candidates,
-) -> Result(Option(Taken), pog.QueryError) {
+) -> pog.Query(Taken) {
   let #(chosen, ids) = case candidates {
     AllBut(already:) -> #("NOT (id = ANY($4::bigint[]))", already)
     Only(job_id:) -> #("id = ANY($4::bigint[])", [job_id])
@@ -262,96 +272,81 @@ fn take(
       correlation: events.correlation(job_id, correlation),
     ))
   })
-  |> store.execute_safely(on: postgres.connection(database))
-  |> result.map(fn(returned) {
-    case returned.rows {
-      [taken] -> Some(taken)
-      _ -> None
-    }
-  })
 }
 
 const is_due =
   "state = 'executing' AND attempt_owner IS NULL AND COALESCE(settle_at, '-infinity') <= statement_timestamp()"
 
-/// Runs the try in a process that ends with the caller, and
-/// ends a try that outlives the storage deadline.
-fn run_try(database: Database, taken: Taken, end: End) -> Outcome {
-  case
-    application_write.run_bounded(
-      within: postgres.statement_deadline_ms(database) + 1000,
-      transaction: try_once(database, taken, end, _),
-    )
-  {
-    Ok(outcome) -> outcome
-    Error(application_write.Cut(committing: True, ..)) ->
-      CommitUnknown(taken.job_id)
-    Error(application_write.Cut(died: True, ..)) ->
-      TryFailed(taken.job_id, FunctionCrashed("its process died"))
-    Error(application_write.Cut(died: False, ..)) ->
-      TryFailed(taken.job_id, FunctionTimedOut)
-  }
-}
-
 fn try_once(
   database: Database,
+  session: pog.Connection,
   taken: Taken,
   end: End,
   committing: process.Subject(Nil),
-) -> Outcome {
+) -> Result(Stored, pog.TransactionError(Option(Failure))) {
   let job_id = taken.job_id
-  let committed = {
-    use transaction <- store.transaction_safely(postgres.connection(database))
-    // `None` rolls back a try whose job is no longer the one it took.
-    let failed = fn(error) { Some(StorageFailed(string.inspect(error))) }
-    use open <- result.try(
-      application_write.open(transaction) |> result.map_error(failed),
-    )
-    use #(encoded_input, stored) <- result.try(lock(transaction, taken))
-    use Nil <- result.try(
-      application_write.call(
-        open,
-        postgres.installation(database),
-        postgres.statement_deadline_ms(database),
-        end(
-          _,
-          Facts(
-            job_id:,
-            encoded_input:,
-            attempt: taken.attempt.attempt,
-            answer: stored,
-            correlation: taken.correlation,
-          ),
+  use transaction <- store.transaction_safely(session)
+  // `None` rolls back a try whose job is no longer the one it took.
+  let failed = fn(error) { Some(StorageFailed(string.inspect(error))) }
+  use open <- result.try(
+    application_write.open(transaction) |> result.map_error(failed),
+  )
+  use #(encoded_input, stored) <- result.try(lock(transaction, taken))
+  use Nil <- result.try(
+    application_write.call(
+      open,
+      postgres.installation(database),
+      postgres.statement_deadline_ms(database),
+      end(
+        _,
+        Facts(
+          job_id:,
+          encoded_input:,
+          attempt: taken.attempt.attempt,
+          answer: stored,
+          correlation: taken.correlation,
         ),
-      )
-      |> result.map_error(fn(error) { Some(call_failure(error)) }),
+      ),
     )
-    use finished <- result.try(
-      answer.finish(transaction, job_id, stored)
-      |> result.map_error(fn(error) {
-        Some(StorageFailed(string.inspect(error)))
-      }),
-    )
-    case finished {
-      False -> Error(None)
-      True -> {
-        // From here COMMIT may be sent: a try ended after this point has an
-        // unknown outcome, not a failed one.
-        process.send(committing, Nil)
-        Ok(stored)
-      }
+    |> result.map_error(fn(error) { Some(call_failure(error)) }),
+  )
+  use finished <- result.try(
+    answer.finish(transaction, job_id, stored)
+    |> result.map_error(fn(error) { Some(StorageFailed(string.inspect(error))) }),
+  )
+  case finished {
+    False -> Error(None)
+    True -> {
+      // From here COMMIT may be sent: a try ended after this point has an
+      // unknown outcome, not a failed one.
+      process.send(committing, Nil)
+      Ok(stored)
     }
   }
-  case committed {
-    Ok(answer) -> Ended(job_id, answer)
-    Error(pog.TransactionRolledBack(Some(failure))) ->
+}
+
+fn outcome(
+  job_id: Int,
+  tried: application_write.Tried(
+    Result(Stored, pog.TransactionError(Option(Failure))),
+  ),
+) -> Outcome {
+  let application_write.Tried(result:, committing:) = tried
+  case result {
+    Ok(Ok(answer)) -> Ended(job_id, answer)
+    Ok(Error(pog.TransactionRolledBack(Some(failure)))) ->
       TryFailed(job_id, failure)
-    Error(pog.TransactionRolledBack(None)) -> Superseded(job_id)
-    Error(pog.TransactionQueryError(error)) ->
-      case refused_at_commit(error) {
-        True -> TryFailed(job_id, FunctionFailed(string.inspect(error)))
-        False -> CommitUnknown(job_id)
+    Ok(Error(pog.TransactionRolledBack(None))) -> Superseded(job_id)
+    Ok(Error(pog.TransactionQueryError(error))) ->
+      case committing, refused_at_commit(error) {
+        False, _ -> TryFailed(job_id, StorageFailed(string.inspect(error)))
+        True, True -> TryFailed(job_id, FunctionFailed(string.inspect(error)))
+        True, False -> CommitUnknown(job_id)
       }
+    Error(_) if committing -> CommitUnknown(job_id)
+    Error(application_write.Died) ->
+      TryFailed(job_id, FunctionCrashed("its process died"))
+    Error(application_write.PastDeadline) -> TryFailed(job_id, FunctionTimedOut)
   }
 }
 

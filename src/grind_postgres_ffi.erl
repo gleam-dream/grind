@@ -13,7 +13,7 @@
     transaction_measured/2,
     transaction_or_checkout_failure/2,
     migration_transaction_safely/3,
-    migration_session_safely/3,
+    session_safely/3,
     is_single_connection/1,
     application_search_path/0
 ]).
@@ -464,13 +464,14 @@ migration_transaction_safely(Connection, DeadlineMs, Callback) ->
 
 %% `migration_transaction_safely/3` without a transaction: `Fun` runs its
 %% statements on one checked-out session, each in its own implicit
-%% transaction, under the migration deadline. A concurrent index build needs
-%% this, since PostgreSQL refuses it inside a transaction block. `Fun`
+%% transaction, under the caller's deadline. A concurrent index build needs
+%% this, since PostgreSQL refuses it inside a transaction block, and so does a
+%% take that commits before the try it shares the session with. `Fun`
 %% returns `{return_session, Result}` only when the session holds no lock it
 %% took; anything else, a crash included, retires the session instead of
 %% returning it to the pool. A single connection belongs to its caller and is
 %% never retired here.
-migration_session_safely(Connection, DeadlineMs, Fun) ->
+session_safely(Connection, DeadlineMs, Fun) ->
     case Connection of
         {pool, PoolName} ->
             {Value, _Timing} = with_deadline_ms_ending(

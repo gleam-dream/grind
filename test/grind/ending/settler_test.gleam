@@ -8,6 +8,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
@@ -18,7 +19,7 @@ import grind/ended
 import grind/ending/support.{
   type Claimed, claim, count_rows, drain, finish, id, insert_row, is_repaired,
   make_due, plain, repair, rows_table, state, string_codec, try_ending, unique,
-  update_job, with_database, with_short_deadline,
+  update_job, with_database, with_settings, with_short_deadline,
 }
 import grind/facade/support as facade
 import grind/internal/answer
@@ -667,15 +668,24 @@ fn matching(claimed: Claimed, condition: String) -> Int {
 /// The function's process does not outlive the settler, also when it traps
 /// exits.
 pub fn a_try_ends_with_its_settler_test() {
+  use database <- with_database
   let started = process.new_subject()
   let caller =
     process.spawn_unlinked(fn() {
       let _ =
-        application_write.run_bounded(within: 60_000, transaction: fn(_) {
-          process.trap_exits(True)
-          process.send(started, process.self())
-          process.sleep(60_000)
-        })
+        application_write.take_and_try(
+          postgres.connection(database),
+          within: 60_000,
+          take: pog.query("SELECT 1")
+            |> pog.returning(decode.at([0], decode.int)),
+          choose: fn(_) {
+            fn(_, _) {
+              process.trap_exits(True)
+              process.send(started, process.self())
+              process.sleep(60_000)
+            }
+          },
+        )
       Nil
     })
   let assert Ok(function) = process.receive(started, within: 1000)
@@ -780,6 +790,134 @@ pub fn a_drain_ends_the_jobs_it_runs_test() {
   grind.state(jobs, handle) |> should.equal(Ok(public_job.Discarded))
   count_rows(database, table) |> should.equal(1)
   drain(told) |> should.equal(["set aside"])
+}
+
+// -- Too few connections ---------------------------------------------------------------
+
+/// The take and the try share one connection, so nobody can hold the last one
+/// between them and make a job wait a lease that nothing refused. The wait for
+/// that connection takes nothing from the function's time: here both take a
+/// second, with a deadline of one and a half.
+pub fn a_take_keeps_its_connection_for_the_try_test() {
+  use claimed <- with_one_connection
+  let first = hold(claimed.database, 1000)
+  let tried = process.new_subject()
+  process.spawn(fn() { process.send(tried, claimed.next()) })
+  process.sleep(100)
+  let second = hold(claimed.database, 3000)
+
+  let assert Ok(Ok(done)) = process.receive(tried, within: 10_000)
+
+  let assert Ok(Nil) = process.receive(first, within: 10_000)
+  let assert Ok(Nil) = process.receive(second, within: 10_000)
+  done |> should.equal(Some(claimed.job_id))
+  count_rows(claimed.reader, claimed.table) |> should.equal(claimed.rows)
+  is_due_again(claimed) |> should.be_false
+}
+
+/// Without a connection within the deadline nothing is taken: the job stays due
+/// and no try counts.
+pub fn a_take_without_a_connection_changes_nothing_test() {
+  use claimed <- with_one_connection
+  let held = hold(claimed.database, 2200)
+
+  let assert Error(_) = claimed.next()
+
+  let assert Ok(Nil) = process.receive(held, within: 10_000)
+  is_due_again(claimed) |> should.be_true
+}
+
+type Starved {
+  Starved(
+    database: postgres.Database,
+    /// Another pool, to look at the result.
+    reader: postgres.Database,
+    table: String,
+    job_id: Int,
+    /// Runs the next due try, and gives back its job.
+    next: fn() -> Result(Option(Int), pog.QueryError),
+    /// The rows its ending writes.
+    rows: Int,
+  )
+}
+
+/// A due ending, then a due settlement, on a pool of one connection.
+fn with_one_connection(run: fn(Starved) -> Nil) -> Nil {
+  use reader <- with_database
+  use ends <- list.each([True, False])
+  let assert Ok(url) = queue_database_url()
+  use database <- with_settings(
+    postgres.settings(url)
+    |> postgres.with_pool_size(1)
+    |> postgres.with_statement_deadline(1500)
+    |> postgres.with_unique_lock_wait(100),
+  )
+  let queue = unique("settler-starved")
+  let table = rows_table(database, queue)
+  let worker = case ends {
+    True ->
+      plain(queue)
+      |> worker.with_ending(fn(transaction, ending) {
+        process.sleep(1000)
+        insert_row(transaction, table, ended.job_id(ending))
+      })
+    False -> settled_as_failed(queue)
+  }
+  let claimed = claim(database, worker, "discard")
+  case ends {
+    True -> finish(claimed) |> should.equal(Ok(True))
+    False -> abandon(claimed)
+  }
+  let next = fn() {
+    case ends {
+      True ->
+        settler.end_one(database, claimed.duties, lease_ms, [])
+        |> result.map(ending.outcome_job_id)
+      False ->
+        settler.settle_one(database, claimed.duties, lease_ms, [])
+        |> result.map(settlement.outcome_job_id)
+    }
+  }
+  run(
+    Starved(
+      database:,
+      reader:,
+      table:,
+      job_id: id(claimed),
+      next:,
+      rows: case ends {
+        True -> 1
+        False -> 0
+      },
+    ),
+  )
+}
+
+/// Whether the job still waits, due and without a counted try.
+fn is_due_again(starved: Starved) -> Bool {
+  let assert Ok(pog.Returned(rows: [due], ..)) =
+    pog.query(
+      "SELECT state IN ('executing', 'uncertain') AND COALESCE(settle_at, '-infinity') <= now() AND COALESCE(settle_tries, 0) = 0 FROM grind_jobs WHERE id = $1",
+    )
+    |> pog.parameter(pog.int(starved.job_id))
+    |> pog.returning(decode.field(0, decode.bool, decode.success))
+    |> pog.execute(on: postgres.connection(starved.reader))
+  due
+}
+
+/// Queues for a connection now and keeps it for `ms`.
+fn hold(database: postgres.Database, ms: Int) -> process.Subject(Nil) {
+  let done = process.new_subject()
+  process.spawn(fn() {
+    let _ =
+      pog.transaction(postgres.connection(database), fn(_) {
+        process.sleep(ms)
+        Ok(Nil)
+      })
+    process.send(done, Nil)
+  })
+  process.sleep(50)
+  done
 }
 
 // -- Support ----------------------------------------------------------------------------
