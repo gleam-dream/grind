@@ -387,8 +387,19 @@ pub fn postgres_a_data_error_of_the_function_keeps_the_result_test() {
   fails_then_ends("data-" <> name, write, failure)
 }
 
-/// The same error, raised by the COMMIT for a deferred constraint.
+/// The same error, raised by the COMMIT.
 pub fn postgres_a_data_error_at_the_commit_keeps_the_result_test() {
+  a_refused_commit_ends_nothing("PERFORM 1 / 0")
+}
+
+/// The driver reports a violated constraint in its own form.
+pub fn postgres_a_violated_constraint_at_the_commit_keeps_the_result_test() {
+  a_refused_commit_ends_nothing(
+    "RAISE EXCEPTION 'no parent' USING ERRCODE = 'foreign_key_violation', CONSTRAINT = 'parent', DETAIL = 'none'",
+  )
+}
+
+fn a_refused_commit_ends_nothing(raise: String) -> Nil {
   use database <- with_database
   let queue = unique("ending-deferred")
   let suffix = int.to_string(unique_test_run_id())
@@ -399,7 +410,9 @@ pub fn postgres_a_data_error_at_the_commit_keeps_the_result_test() {
     pog.query(
       "CREATE FUNCTION public.ending_deferred_"
       <> suffix
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM 1 / 0; RETURN NULL; END $$",
+      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+      <> raise
+      <> "; RETURN NULL; END $$",
     )
     |> pog.execute(on: connection)
   let assert Ok(_) =

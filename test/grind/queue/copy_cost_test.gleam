@@ -222,8 +222,8 @@ pub fn postgres_attempt_actor_holds_no_worker_after_start_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-/// The ending function travels with the handler, and the attempt actor gets
-/// it back only when the handler returns.
+/// The ending function travels with the worker, and the attempt actor does not
+/// keep it.
 pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
   use kept, claimed, captured <- run_attempt("copy.ending", ending_with_entries)
   // One copy for the handler and one for the ending.
@@ -233,16 +233,12 @@ pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-pub fn a_returning_handler_hands_back_only_its_ending_test() {
-  let captured = flat_bytes(built_catalogue())
-  let plain = capturing_worker("copy.returned")
-  let small = worker.with_ending(plain, fn(_, _) { Ok(Nil) })
-  let large = ending_with_entries(plain, built_catalogue())
+/// The queue's settler runs the ending, so the attempt never needs it.
+pub fn a_returning_handler_hands_back_no_ending_test() {
+  let worker =
+    capturing_worker("copy.returned") |> ending_with_entries(built_catalogue())
 
-  should.be_true(flat_bytes(executed(plain)) < 1024)
-  should.be_true(flat_bytes(executed(small)) < 2048)
-  should.be_true(flat_bytes(executed(large)) > captured)
-  should.be_true(flat_bytes(executed(large)) < captured + 2048)
+  should.be_true(flat_bytes(executed(worker)) < 1024)
 }
 
 fn ending_with_entries(
