@@ -365,7 +365,10 @@ pub fn an_ending_without_an_error_codec_is_refused_test() {
       perform: fn(_) { Error("rejected") },
     )
     |> worker.with_ending(fn(_, _) { Ok(Nil) })
-  let config = grind.new(facade.pool_config("postgres://localhost/unused"))
+  let config =
+    grind.new(facade.pool_config(
+      "postgres://grind@127.0.0.1:5432/unused?sslmode=disable",
+    ))
 
   exception.rescue(fn() { grind.with_worker(config, worker) })
   |> result.is_error
