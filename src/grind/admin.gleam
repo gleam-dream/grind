@@ -565,6 +565,18 @@ pub fn resolve_uncertain_in(
   |> result.map(Staged)
 }
 
+/// Ends a job whose stored answer no node can end any more, in the caller's
+/// transaction and without its worker's ending.
+pub fn end_answered_in(
+  _grind: Grind,
+  _transaction: pog.Connection,
+  job_id _job_id: Int,
+  by _by: String,
+  details _details: String,
+) -> Result(StagedResolution, Error) {
+  todo as "step 3 of grind-endings.md"
+}
+
 fn resolution_request(
   resolution: Resolution(output, error),
 ) -> postgres.ResolutionRequest(output, error) {
