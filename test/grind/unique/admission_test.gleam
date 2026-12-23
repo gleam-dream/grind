@@ -297,9 +297,7 @@ pub fn postgres_submit_unique_scopes_key_to_worker_identity_test() {
       policy,
     )
 
-  // Same worker id, different worker version: proven-by-mutation isolation
-  // (dropping worker_version from the candidate match makes this line see
-  // the v1 row above as a false conflict instead of `Inserted`).
+  // Same worker id, different version: the v1 row above is no conflict.
   let assert Ok(submission.Inserted(_)) =
     submit_keep_existing(
       database,

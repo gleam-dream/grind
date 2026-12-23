@@ -1,6 +1,5 @@
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/result
 import grind/internal/consumer as queue
 import grind/support/concurrency.{type LeaseCommand, ReleaseAttempt}
 import pog
@@ -21,22 +20,6 @@ pub fn wait_for_shutdown_state(
       }
     Error(_) -> False
   }
-}
-
-pub fn database_time_ms(connection: pog.Connection) -> Result(Int, Nil) {
-  pog.query("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-  |> pog.returning({
-    use now <- decode.field(0, decode.int)
-    decode.success(now)
-  })
-  |> pog.execute(on: connection)
-  |> result.map_error(fn(_) { Nil })
-  |> result.try(fn(returned) {
-    case returned.rows {
-      [now] -> Ok(now)
-      _ -> Error(Nil)
-    }
-  })
 }
 
 pub fn await_new_coordinator_pid(

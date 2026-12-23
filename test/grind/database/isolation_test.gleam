@@ -126,7 +126,7 @@ pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
   // A's own connection is invisible to schema B's own sweep.
   let assert Ok(_) =
     pog.query(
-      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, state, available_at, attempt_id, attempt_epoch, attempt_owner, lease_expires_at, attempt_count) VALUES ('quarantine-default', 'schema.isolation', 'v1', 'schema-isolation-input-v1', '99'::jsonb, 'schema-isolation-output-v1', 'executing', clock_timestamp(), nextval('grind_attempts_id_seq'), 1, 'schema-iso-owner', clock_timestamp() - interval '1 hour', 1)",
+      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, state, available_at, attempt_id, attempt_epoch, attempt_owner, lease_expires_at, attempt_count) VALUES ('quarantine-default', 'schema.isolation', 'v1', 'schema.isolation-input-v1', '99'::jsonb, 'schema.isolation-output-v1', 'executing', clock_timestamp(), nextval('grind_attempts_id_seq'), 1, 'schema-iso-owner', clock_timestamp() - interval '1 hour', 1)",
     )
     |> pog.execute(on: connection_a)
   postgres.quarantine_expired(database_b, limit: 100) |> should.equal(Ok(0))
@@ -136,7 +136,7 @@ pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
   // `prune_finished` call against schema B.
   let assert Ok(_) =
     pog.query(
-      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, output, state, available_at, finished_at) VALUES ('prune-default', 'schema.isolation', 'v1', 'schema-isolation-input-v1', '1'::jsonb, 'schema-isolation-output-v1', '\"done\"'::jsonb, 'succeeded', clock_timestamp(), clock_timestamp() - interval '1 hour')",
+      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, output, state, available_at, finished_at) VALUES ('prune-default', 'schema.isolation', 'v1', 'schema.isolation-input-v1', '1'::jsonb, 'schema.isolation-output-v1', '\"done\"'::jsonb, 'succeeded', clock_timestamp(), clock_timestamp() - interval '1 hour')",
     )
     |> pog.execute(on: connection_a)
   postgres.prune_finished(database_b, older_than_ms: 1, limit: 100)
@@ -199,29 +199,11 @@ pub fn postgres_two_urls_to_the_same_schema_share_it_test() {
   postgres.state(database_b, handle) |> should.equal(Ok(job.Queued))
 }
 
-/// Red-first proof of the `$user` `search_path`-fallback hazard item 1 of
-/// the coordinator's review fixes: two roles, each with its own personal,
-/// empty schema on `search_path` ahead of `public` (the ordinary PostgreSQL
-/// default, `"$user", public`) — a realistic "recommended setup" a caller
-/// might reach for without ever calling `postgres.with_schema` — both
-/// actually operate against the *same* physical `grind_jobs` table in
-/// `public`, because neither personal schema ever holds Grind's own tables.
-/// Before `postgres.validate` pinned `search_path` to exactly one
-/// explicitly configured schema (default `"public"`, `with_schema`
-/// override), `current_schema()` alone — as the advisory lock key's own
-/// schema component used to be computed — would report each role's own
-/// distinct personal schema (`current_schema()` returns the first schema in
-/// `search_path` that merely *exists*, regardless of whether it holds any
-/// Grind object at all), so two concurrent `submit_unique` calls for the
-/// identical uniqueness key, one per role, would acquire two *different*
-/// advisory locks despite both racing to insert into the exact same
-/// `public.grind_jobs` table — a genuine duplicate-admission hazard. Now,
-/// with neither role ever calling `with_schema` (both simply take the
-/// `"public"` default), `search_path` is forced to `"public"` for both
-/// regardless of either role's own personal schema, so both share one
-/// `Installation` and one advisory lock: this test submits the identical
-/// key from both roles concurrently and asserts exactly one is `Inserted`
-/// and the other observes it as `Existing` — never two independent rows.
+/// Two roles have their own empty schema ahead of `public` on PostgreSQL's
+/// default `search_path`, and neither configures a schema. `validate` pins the
+/// path to `public` for both, so they share one `Installation` and one
+/// advisory lock. The same key submitted from both at once must give one
+/// `Inserted` and one `Existing`, never two rows.
 pub fn postgres_user_schema_fallback_shares_one_installation_test() {
   use base_url <- with_url(user_schema_fallback_url())
   let assert Ok(admin_validated) =

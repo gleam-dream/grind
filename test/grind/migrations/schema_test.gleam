@@ -21,7 +21,7 @@ import grind/support/migration_fixtures.{
 }
 import pog
 
-pub fn postgres_migration_installs_schema_v10_test() {
+pub fn postgres_migration_installs_schema_v11_test() {
   use database_url <- with_url(schema_fresh_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
@@ -651,14 +651,9 @@ fn run_migration_submission_collision_test(database_url: String) -> Nil {
     connection,
     read_sql_statements_from_file("test/fixtures/schema/v11.sql"),
   )
-  // A real `grind_jobs` row per side: `v12_statements`'s own orphan cleanup
-  // (`DELETE FROM grind_unique_submissions r WHERE NOT EXISTS (SELECT 1 FROM
-  // grind_jobs j WHERE j.id = r.job_id)`) runs *before* the
-  // collision `DO` block, so a receipt naming a `job_id` with no real row
-  // would otherwise be silently swept away as an orphan before the
-  // collision it seeds is ever checked — this bit this exact test on its
-  // first draft (both seeded rows vanished with zero rows left, "proving"
-  // no collision existed) before this fix.
+  // A real `grind_jobs` row per side: version 12 deletes orphaned receipts
+  // before it checks for the collision, so a receipt without its job would be
+  // gone by then.
   let job_id_a = seed_legacy_job(connection, "collision-owner-a")
   let job_id_b = seed_legacy_job(connection, "collision-owner-b")
   // Two distinct `storage_owner` values sharing one `submission_id` — legal

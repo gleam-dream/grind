@@ -1,25 +1,13 @@
 //// Fault-proxy tests (acknowledgement deadline).
 ////
 //// These sit a real TCP relay (`grind_fault_proxy.erl`, bound through
-//// `fault_proxy.gleam`) between a Grind `Database` and the disposable test
-//// PostgreSQL cluster, so a `COMMIT`/`BEGIN`/renewal `UPDATE` can be turned
-//// into a genuine half-open socket fault (never closed, either silently
-//// dropped in one direction or forwarded-then-blackholed in the other) —
-//// not a `pg_terminate_backend`-style server-initiated close, which the
-//// existing `postgres_ack_committed_reply_lost_*` tests already cover.
+//// `fault_proxy.gleam`) between a Grind `Database` and PostgreSQL, so a
+//// `COMMIT`, `BEGIN` or renewal `UPDATE` meets a half-open socket: dropped in
+//// one direction, or forwarded and then blackholed, but never closed.
+//// `fault_proxy_pass_through_test` proves that the relay is transparent.
 ////
-//// `fault_proxy_pass_through_test` proves the harness itself works (plain
-//// traffic through the proxy is byte-for-byte transparent to pog/PostgreSQL)
-//// before any test relies on it to prove something about Grind.
-////
-//// T1/T2/T4/T5 print how long the affected call actually took, in
-//// milliseconds, so the observed timings can be read from the test output, and
-//// also assert `elapsed < 2 * postgres.statement_deadline_ms(database)` —
-//// tight enough to fail if the fix regressed to an unbounded wait, loose
-//// enough to tolerate ordinary scheduling/GC jitter around one deadline
-//// window, and derived from the pool's own configured deadline rather than
-//// a hardcoded constant so it tracks a caller-chosen `statement_deadline`
-//// instead of silently passing regardless of it (proven by a mutation).
+//// The timed tests print how long the affected call took and assert that it
+//// stays under twice the configured statement deadline.
 
 import exception
 import fault_proxy
@@ -41,7 +29,9 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/database.{with_database}
 import grind/support/env.{with_url}
+import grind/support/job_state.{wait_for_job_state_tolerating_errors}
 import grind/support/submissions.{int_string_worker}
+import grind/support/syncrep.{terminate_backend, wait_for_backend_gone}
 import pog
 
 @external(erlang, "grind_test_env", "fault_proxy_url")
@@ -78,25 +68,6 @@ fn start_proxy_for(base_url: String) -> #(fault_proxy.Proxy, String) {
   #(proxy, url)
 }
 
-fn wait_for_job_state(
-  database: postgres.Database,
-  handle: job.JobHandle(input, output, error),
-  target: job.State,
-  budget_ms: Int,
-) -> Bool {
-  case postgres.state(database, handle) {
-    Ok(state) if state == target -> True
-    _ ->
-      case budget_ms > 0 {
-        False -> False
-        True -> {
-          process.sleep(20)
-          wait_for_job_state(database, handle, target, budget_ms - 20)
-        }
-      }
-  }
-}
-
 fn wait_for_idle_in_transaction_backend(
   connection: pog.Connection,
   checks_remaining: Int,
@@ -130,73 +101,15 @@ fn wait_for_idle_in_transaction_backend(
   }
 }
 
-fn terminate_backend(connection: pog.Connection, pid: Int) -> Bool {
-  pog.query("SELECT pg_terminate_backend($1)")
-  |> pog.parameter(pog.int(pid))
-  |> pog.returning({
-    use terminated <- decode.field(0, decode.bool)
-    decode.success(terminated)
-  })
-  |> pog.execute(on: connection)
-  |> fn(result) {
-    case result {
-      Ok(returned) ->
-        case returned.rows {
-          [terminated] -> terminated
-          _ -> False
-        }
-      Error(_) -> False
-    }
-  }
-}
-
-fn backend_pid_is_alive(connection: pog.Connection, pid: Int) -> Bool {
-  let query =
-    pog.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
-    |> pog.parameter(pog.int(pid))
-    |> pog.returning({
-      use alive <- decode.field(0, decode.bool)
-      decode.success(alive)
-    })
-  case pog.execute(query, on: connection) {
-    Error(_) -> True
-    Ok(returned) ->
-      case returned.rows {
-        [alive] -> alive
-        _ -> True
-      }
-  }
-}
-
-fn wait_for_backend_gone(
-  connection: pog.Connection,
-  pid: Int,
-  checks_remaining: Int,
-) -> Nil {
-  case backend_pid_is_alive(connection, pid) {
-    False -> Nil
-    True ->
-      case checks_remaining > 0 {
-        False -> Nil
-        True -> {
-          process.sleep(20)
-          wait_for_backend_gone(connection, pid, checks_remaining - 1)
-        }
-      }
-  }
-}
-
-/// The observer backstop the plan calls for: finds and kills whatever real
-/// backend a dropped request left idle in transaction, so a retry that
-/// needs the row lock it was holding is not left waiting on
-/// `idle_in_transaction_session_timeout` (or forever, before that setting
-/// exists). A no-op if nothing is stuck (already cleared, or the server-side
-/// timeout already got there first).
+/// Kills the backend a dropped request left idle in transaction, so a retry
+/// that needs its row lock does not wait for
+/// `idle_in_transaction_session_timeout`. Does nothing when none is stuck.
 fn clear_stuck_backend(observer_connection: pog.Connection) -> Nil {
   case wait_for_idle_in_transaction_backend(observer_connection, 200) {
     Ok(pid) -> {
       terminate_backend(observer_connection, pid) |> should.equal(True)
-      wait_for_backend_gone(observer_connection, pid, 300)
+      let _ = wait_for_backend_gone(observer_connection, pid, 600)
+      Nil
     }
     Error(Nil) -> Nil
   }
@@ -319,13 +232,8 @@ pub fn fault_proxy_t1_drop_reply_test() {
   let assert Ok(fault_proxy.CommitSeen(_, _)) =
     process.receive(notify, within: 3000)
 
-  // Bounded by roughly `deadline_ms` (the checkout deadline armed at the
-  // ack's own `BEGIN`), not by this call's own generous outer wait: assert
-  // `elapsed < 2 * deadline_ms`, not merely "returned at all before 20000ms"
-  // — a mutation proves this
-  // bound is not vacuous (a deliberately widened `statement_deadline`
-  // widens the observed `elapsed` proportionally, and a hardcoded bound
-  // that failed to track it would go red).
+  // Bounded by the checkout deadline armed at the ack's own `BEGIN`, not by
+  // the outer wait here.
   case process.receive(reply, within: 20_000) {
     Ok(Ok(True)) -> {
       let elapsed = monotonic_ms() - start_ms
@@ -436,12 +344,9 @@ pub fn fault_proxy_t2_drop_request_test() {
   let assert Ok(fault_proxy.CommitSeen(_, _)) =
     process.receive(notify, within: 3000)
 
-  // Bounded by the checkout deadline armed at the ack's own `BEGIN` (the
-  // request itself was dropped, but that arms exactly like T1's dropped
-  // reply) — a genuine `Error(Nil)` here (no reply within the outer 20000ms
-  // wait) is now a hard failure, not merely a printed observation: after
-  // this increment's fix, this call must always be bounded on its own,
-  // never relying on the observer backstop below just to *return*.
+  // Bounded by the checkout deadline armed at the ack's own `BEGIN`, even
+  // though the request itself was dropped. The call returns on its own,
+  // without the observer below.
   case process.receive(reply, within: 20_000) {
     Ok(result) -> {
       let elapsed = monotonic_ms() - start_ms
@@ -798,7 +703,7 @@ pub fn fault_proxy_t3_concurrent_divergence_test() {
     process.receive(notify, within: 3000)
   process.send(release_b, Nil)
 
-  wait_for_job_state(observer, observed_b, job.Succeeded, 10_000)
+  wait_for_job_state_tolerating_errors(observer, observed_b, job.Succeeded, 500)
   |> should.equal(True)
   let b_elapsed = monotonic_ms() - start_ms
   { b_elapsed < postgres.statement_deadline_ms(database) }
@@ -818,7 +723,12 @@ pub fn fault_proxy_t3_concurrent_divergence_test() {
   let retry_budget_ms =
     2 * postgres.statement_deadline_ms(database) + 30_000 / 3 + 2000
   let settled =
-    wait_for_job_state(observer, observed_a, job.Succeeded, retry_budget_ms)
+    wait_for_job_state_tolerating_errors(
+      observer,
+      observed_a,
+      job.Succeeded,
+      retry_budget_ms / 20,
+    )
   case settled {
     True -> Nil
     False -> {
@@ -843,31 +753,13 @@ pub fn fault_proxy_t3_concurrent_divergence_test() {
   )
 }
 
-/// DEFECT 2 probe: no proxy involved — pure `pool_size: 1` queue contention.
-/// One caller holds the sole connection for 8 real seconds (`pg_sleep(8)`,
-/// its own `pog.timeout` raised so *that* checkout's deadline does not fire
-/// first); a second, ordinary Grind storage call is issued shortly after and
-/// must wait behind it. That second call's own checkout deadline elapses
-/// while it is still queued, before the first ever releases the connection —
-/// this is `pgo_pool`'s "connection not available because deadline reached
-/// while in queue" shape (`pgo_pool.erl`, `checkout_info/2`), a plain string
-/// `pog_ffi:convert_error/1` has no clause for, which would otherwise raise
-/// `error:function_clause` inside the calling process instead of returning a
-/// typed `pog.QueryError` — crashing whatever called `postgres.state` (or
-/// any other storage function), not just failing its own request. Every
-/// Grind-issued call is unaffected by that gap in the first place: Grind's
-/// own `with_deadline_ms` (`grind_postgres_ffi.erl`) checks out via
-/// `pgo:checkout/2` directly and catches any `{error, _Reason}` there —
-/// including this exact string — as its own typed `connection_unavailable`
-/// before `pog:execute`/`pog:transaction` is ever called, so `pog_ffi:
-/// convert_error/1`'s missing clause is never reached by a call that goes
-/// through `execute_safely`/`call_safely`/`transaction_safely` (every Grind
-/// storage call). This test monitors every contended caller and *asserts*
-/// none of them went down abnormally — not merely printing "CONFIRMED" and
-/// letting the test pass regardless either way — a live regression guard in
-/// case some future call path ever bypasses Grind's own checkout and lets
-/// pog re-checkout with its own default ("DEFECT 2 probe").
-pub fn fault_proxy_defect2_queue_deadline_test() {
+/// No proxy: contention for a pool of one connection. One caller holds it for
+/// 8 seconds while others wait in the queue past their own checkout deadline.
+/// pgo reports that as a plain string that `pog_ffi:convert_error/1` cannot
+/// convert and crashes on. Grind checks out through its own FFI, which turns
+/// it into a typed error, so every waiting caller must get an answer and none
+/// may crash.
+pub fn fault_proxy_queue_deadline_test() {
   use base_url <- with_url(fault_proxy_url())
   let assert Ok(validated) =
     postgres.settings(base_url)
@@ -877,11 +769,11 @@ pub fn fault_proxy_defect2_queue_deadline_test() {
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
   let definition =
-    int_string_worker("fault.proxy.defect2", fn(value) {
-      Ok("defect2-" <> int.to_string(value))
+    int_string_worker("fault.proxy.contended", fn(value) {
+      Ok("contended-" <> int.to_string(value))
     })
   let assert Ok(handle) =
-    postgres.submit(database, "fault-proxy-defect2", definition, 1)
+    postgres.submit(database, "fault-proxy-contended", definition, 1)
 
   let connection = postgres.connection(database)
   let holder_started = process.new_subject()
@@ -920,14 +812,14 @@ pub fn fault_proxy_defect2_queue_deadline_test() {
     })
   let selector =
     list.fold(monitors, process.new_selector(), fn(selector, monitor) {
-      process.select_specific_monitor(selector, monitor, Defect2Down)
+      process.select_specific_monitor(selector, monitor, CallerDown)
     })
-    |> process.select_map(reply, Defect2Replied)
-  observe_defect2(selector, start_ms, 8)
+    |> process.select_map(reply, CallerReplied)
+  await_contended_callers(selector, start_ms, 8)
 }
 
-fn observe_defect2(
-  selector: process.Selector(Defect2Event),
+fn await_contended_callers(
+  selector: process.Selector(ContendedCaller),
   start_ms: Int,
   remaining: Int,
 ) -> Nil {
@@ -935,44 +827,43 @@ fn observe_defect2(
     False -> Nil
     True ->
       case process.selector_receive(selector, within: 8000) {
-        Ok(Defect2Replied(outcome)) -> {
+        Ok(CallerReplied(outcome)) -> {
           let elapsed = monotonic_ms() - start_ms
           io.println(
-            "DEFECT 2 probe: a contended postgres.state call returned "
+            "a contended postgres.state call returned "
             <> string.inspect(outcome)
             <> " after "
             <> int.to_string(elapsed)
             <> " ms — no crash",
           )
-          observe_defect2(selector, start_ms, remaining - 1)
+          await_contended_callers(selector, start_ms, remaining - 1)
         }
-        Ok(Defect2Down(process.ProcessDown(reason: process.Normal, ..))) ->
+        Ok(CallerDown(process.ProcessDown(reason: process.Normal, ..))) ->
           // The same process both replied and then exited normally
           // afterward — its own monitor's `DOWN` is not a crash signal,
           // just bookkeeping noise from a caller that already reported
-          // its result via `Defect2Replied` above. Does not consume the
+          // its result via `CallerReplied` above. Does not consume the
           // `remaining` budget; only unexpected exits do.
-          observe_defect2(selector, start_ms, remaining)
-        Ok(Defect2Down(down)) -> {
+          await_contended_callers(selector, start_ms, remaining)
+        Ok(CallerDown(down)) -> {
           let elapsed = monotonic_ms() - start_ms
           panic as {
-            "DEFECT 2 probe: a contended caller crashed after "
+            "a contended caller crashed after "
             <> int.to_string(elapsed)
             <> " ms instead of getting a typed error back: "
             <> string.inspect(down)
           }
         }
         Error(Nil) ->
-          io.println(
-            "DEFECT 2 probe: "
-            <> int.to_string(remaining)
-            <> " contended caller(s) neither replied nor went down within 8000 ms",
-          )
+          panic as {
+            int.to_string(remaining)
+            <> " contended caller(s) neither replied nor went down within 8000 ms"
+          }
       }
   }
 }
 
-type Defect2Event {
-  Defect2Replied(Result(job.State, postgres.JobReadError))
-  Defect2Down(process.Down)
+type ContendedCaller {
+  CallerReplied(Result(job.State, postgres.JobReadError))
+  CallerDown(process.Down)
 }

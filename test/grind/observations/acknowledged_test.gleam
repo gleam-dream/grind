@@ -112,14 +112,9 @@ pub fn postgres_acknowledged_observation_commit_ordering_test() {
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
 }
 
-/// Isolation: job A's acknowledgement observation is gate-blocked in the
-/// forwarder process while job B is still executing under the same
-/// coordinator. B's lease keeps renewing and B completes normally while A's
-/// gate stays shut — proof the coordinator was never blocked by A's
-/// observation. Named mutation: replacing `grind/postgres`'s
-/// `forwarder.emit` call with a direct `sinal.emit` call makes this test
-/// hang (the coordinator itself would run the blocked handler, starving B's
-/// renewal), which is exactly the regression this test exists to catch.
+/// Job A's observation is blocked in the forwarder process while job B still
+/// runs under the same coordinator. B keeps renewing its lease and completes,
+/// so an observation never blocks the coordinator.
 pub fn postgres_acknowledged_observation_isolation_test() {
   use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
@@ -211,17 +206,10 @@ pub fn postgres_acknowledged_observation_isolation_test() {
   process.send(gate, Nil)
 }
 
-/// Negative (abort/unknown, sentinel pattern): the ack's COMMIT is aborted by
-/// killing its backend mid-trigger (the same technique as
-/// `postgres_ack_commit_connection_loss_is_unknown_test`), so nothing is
-/// durably committed and `acknowledge_claim` reports `QueueAckUnknown`. No
-/// `[grind, job, acknowledged]` observation is emitted for either "abort" or
-/// "unknown" here, because in this codebase they are the exact same code
-/// path: a connection lost during `COMMIT` is unconditionally reported
-/// `QueueAckUnknown`, whether or not the transaction actually reached
-/// commit. Named mutation: emitting on this `Error(QueueAckUnknown(..))`
-/// result (instead of only ever emitting from `resolve_ack_transaction_result`'s
-/// proven-commit branches) makes this test fail.
+/// The backend is killed during COMMIT, so nothing is committed and the
+/// acknowledgement reports `QueueAckUnknown`. A connection lost there is
+/// reported that way whether or not the transaction committed, and it emits no
+/// `[grind, job, acknowledged]` observation.
 pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
@@ -288,16 +276,9 @@ pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-/// Negative (rollback/stale, sentinel pattern): a forced lease expiry makes
-/// the fenced `UPDATE` inside `acknowledge_transaction` affect zero rows,
-/// which (finding no matching receipt either) is reported as
-/// `QueueAckStale`. Any `Error(..)` returned from inside that transaction
-/// callback rolls the whole ack transaction back — "stale" and "rollback"
-/// are the same mechanism here, not two independent ones. No observation is
-/// emitted. Named mutation: moving the emit call to run unconditionally
-/// after `acknowledge_transaction` returns (instead of only after
-/// `resolve_ack_transaction_result` reports a proven commit) makes this
-/// test fail.
+/// The lease has expired, so the fenced `UPDATE` changes no row, there is no
+/// matching receipt, and the transaction rolls back with `QueueAckStale`. No
+/// observation is emitted.
 pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
@@ -363,15 +344,9 @@ pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-/// Lost reply (SyncRep harness, same technique as
-/// `postgres_ack_committed_reply_lost_reconciles_from_receipt_test`): the
-/// ack genuinely commits, but this call's own connection is severed while
-/// its `COMMIT` is parked in `SyncRep`, so `acknowledge` only learns the
-/// outcome via `reconcile_unknown_ack` reading the receipt back. Exactly one
-/// `[grind, job, acknowledged]` observation is emitted, and its
-/// `confirmation` is `Reconciled`, never `Replied`. Named mutation:
-/// hard-coding `Replied` for every `AckCommit` (ignoring
-/// `via_receipt_match`) makes this test fail.
+/// The acknowledgement commits, but its connection is cut while the COMMIT is
+/// parked in `SyncRep`, so the outcome is read back from the receipt. Exactly
+/// one observation is emitted, and its `confirmation` is `Reconciled`.
 pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)

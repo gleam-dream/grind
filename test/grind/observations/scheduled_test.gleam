@@ -121,13 +121,9 @@ pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test(
   should.be_true(available_at_ms <= after_ack_ms + 60_000)
 }
 
-/// `available_at_unix_ms` must come from the *committed* state, not the
-/// proposed one: a proposed retry (`ProposedRetryable`) overridden by a
-/// concurrent cancellation commits `cancelled`, whose row's `available_at`
-/// is left at its unrelated pre-ack value — this must never be surfaced as
-/// `Some`. Named mutation: gating on `proposed_state` instead of
-/// `committed_state` (the exact bug this test was written to catch) makes
-/// this test fail.
+/// `available_at_unix_ms` must come from the committed state, not the proposed
+/// one: a proposed retry overridden by a cancellation commits `cancelled`, and
+/// that row still holds an unrelated `available_at` that must not be reported.
 pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)

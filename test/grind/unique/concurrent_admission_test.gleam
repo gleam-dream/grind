@@ -20,9 +20,6 @@ import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import pog
 
 // -- Concurrent admission under a forced barrier ---------------------------
-//
-// These tests were checked against two mutations: a genuine red run with the
-// domain lock skipped, and one with the lock key widened to include the queue.
 
 /// Three `submit_unique` calls, same key, `KeepExisting`, distinct
 /// `SubmissionId`s, from three separate pools, forced to actually overlap by

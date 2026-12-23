@@ -20,7 +20,9 @@ import grind/support/queue_signals.{
   OwnerPoolLossOwnerFailed, OwnerPoolLossOwnerReady, OwnerPoolLossStarted,
   WorkerInvoked,
 }
-import grind/support/queue_timing.{await_new_coordinator_pid, database_time_ms}
+import grind/support/queue_timing.{
+  await_new_coordinator_pid, database_time_milliseconds,
+}
 import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import pog
@@ -68,20 +70,14 @@ fn await_database_time_past(
   target_unix_ms: Int,
   checks_remaining: Int,
 ) -> Bool {
-  case database_time_ms(connection) {
-    Ok(now) if now >= target_unix_ms -> True
-    _ ->
-      case checks_remaining > 0 {
-        True -> {
-          process.sleep(10)
-          await_database_time_past(
-            connection,
-            target_unix_ms,
-            checks_remaining - 1,
-          )
-        }
-        False -> False
-      }
+  let reached = database_time_milliseconds(connection) >= target_unix_ms
+  case reached, checks_remaining > 0 {
+    True, _ -> True
+    False, False -> False
+    False, True -> {
+      process.sleep(10)
+      await_database_time_past(connection, target_unix_ms, checks_remaining - 1)
+    }
   }
 }
 

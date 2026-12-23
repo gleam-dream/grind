@@ -76,32 +76,15 @@ pub fn postgres_migrate_concurrent_migrators_both_apply_once_test() {
   marker.rows |> should.equal([5])
 }
 
-/// Red-first proof of the coordinator review's `ensure_schema_exists` fix:
-/// `CREATE SCHEMA IF NOT EXISTS` is not concurrency-safe on its own — two
-/// sessions that both see the schema absent (via the existence check
-/// `ensure_schema_exists` runs first) can both attempt the actual `CREATE`,
-/// and PostgreSQL's own catalog uniqueness check is what actually
-/// serialises them, surfacing to the loser as a real error (`23505`/`42P06`
-/// depending on timing) rather than a silent no-op the way `IF NOT EXISTS`
-/// might suggest. `ensure_schema_exists` re-checks existence on any
-/// `CREATE SCHEMA` failure and reports `Ok(Nil)` if the schema is now
-/// present regardless of which side actually created it.
+/// `CREATE SCHEMA IF NOT EXISTS` is not safe under concurrency: two sessions
+/// that both see the schema absent both try to create it, and the loser gets
+/// `23505` or `42P06`. `ensure_schema_exists` checks again after a failure and
+/// returns `Ok(Nil)` when the schema is there.
 ///
-/// Made deterministic (the original version of this test raced two pools
-/// back-to-back with no barrier at all, "there is no lockable object to
-/// hold one on before the schema exists" — true only until a third session
-/// is used to actually become that lockable object): a third session runs
-/// `BEGIN; CREATE SCHEMA "<name>";` against this exact, never-before-used
-/// name and never commits, so both `migrate` callers' own existence check
-/// sees the schema genuinely absent (the blocker's insert is invisible
-/// until it commits or rolls back) and both then attempt the real `CREATE
-/// SCHEMA IF NOT EXISTS`, which blocks — provably, polled via
-/// `pg_stat_activity` rather than inferred from a sleep — on the blocker's
-/// still-open transaction. Once the blocker commits, PostgreSQL's own
-/// catalog uniqueness check resolves both blocked inserts against the
-/// schema that now definitely exists, and both must still return `Ok(Nil)`
-/// every single run — not merely "usually", the way the original
-/// best-effort race could only ever claim.
+/// A third session creates the schema and holds its transaction open, so both
+/// `migrate` callers see it absent and then block on the creation, which the
+/// test confirms through `pg_stat_activity`. Once that session commits, both
+/// must return `Ok(Nil)`.
 pub fn postgres_migrate_concurrent_first_time_schema_creation_both_succeed_test() {
   use base_url <- with_url(database_url())
   let schema = "grind_concurrent_schema_" <> int.to_string(unique_test_run_id())
@@ -208,16 +191,9 @@ fn migration_deadline_url() -> Result(String, Nil)
 @external(erlang, "grind_test_env", "migration_lock_url")
 fn migration_lock_url() -> Result(String, Nil)
 
-/// A synthetic step whose own statement (`pg_sleep(6)`) legitimately runs
-/// longer than the pool's own `statement_deadline_ms` (4000ms default) but
-/// well under a deliberately shortened `migration_deadline_ms` (9000ms here,
-/// instead of the 30000ms default, purely so this test does not have to
-/// wait out the full default) — proving `migrate_with` bounds each step by
-/// `Settings.migration_deadline_ms`, via `grind_postgres_ffi:
-/// migration_transaction_safely/3`'s own explicit checkout deadline, not by
-/// the pool's shared `set_deadline`-attached one. This characterizes a
-/// mutation: a step run under the pool's shared deadline instead
-/// of its own times out at ~4s instead of succeeding at ~6s.
+/// A step that sleeps 6 seconds: longer than the pool's 4000ms statement
+/// deadline, shorter than the 9000ms migration deadline the test sets. It
+/// succeeds only if each step runs under `migration_deadline_ms`.
 fn synthetic_v15_slow_migration() -> migrations.Migration {
   migrations.Migration(
     16,
@@ -286,26 +262,11 @@ fn migration_lock_timeout_probe_column_exists(
   exists
 }
 
-/// A migration step's own DDL/DML now runs under a constant, transaction-
-/// local `lock_timeout` (2000ms, set right after the advisory lock):
-/// PostgreSQL's own `55P03 lock_not_available` becomes the typed, retry-safe
-/// `MigrationLockUnavailable(version)` instead of blocking for up to the
-/// full `migration_deadline_ms`. `main_database`'s own `migration_deadline_ms`
-/// is shortened to 3500ms here (comfortably above the required
-/// `migration_lock_timeout_ms + margin` of 3000ms) purely so this test does
-/// not have to wait out the 30000ms default; it stays well under
-/// `spawn_lock_holder`'s own plain, unwrapped `pog.transaction` — bound by
-/// pog's own hardcoded ~5000ms checkout hold time exactly like the
-/// acknowledgement path was before it carried its own checkout deadline —
-/// which would otherwise auto-release the
-/// observer's own lock before a longer deadline ever had a chance to fire.
-/// Named mutation, also this change's own red-first evidence (this is
-/// exactly the code shape before this fix): temporarily removing
-/// `run_migration_step_transaction`'s own `set_migration_lock_timeout` call
-/// makes this exact scenario instead block on the table lock until
-/// `main_database`'s 3500ms `migration_deadline_ms` force-closes the
-/// connection, reporting `MigrationCommitUnknown(13)` instead — confirmed
-/// empirically.
+/// A step that waits for a table lock gives up after its transaction-local
+/// `lock_timeout` (2000ms) with `MigrationLockUnavailable(version)`, which is
+/// safe to retry, instead of blocking for the whole migration deadline. That
+/// deadline is 3500ms here so it stays below the roughly 5000ms for which
+/// `spawn_lock_holder` can hold the lock.
 pub fn postgres_migration_step_lock_timeout_returns_lock_unavailable_test() {
   use database_url <- with_url(migration_lock_url())
   let assert Ok(main_validated) =
