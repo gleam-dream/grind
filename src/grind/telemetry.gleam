@@ -1148,6 +1148,11 @@ pub type UnrunnableWork {
   /// for the queue has an ending for them: it lacks the worker, its version,
   /// its codec versions or the ending, or a newer Grind stored the answer.
   Unended
+  /// The jobs are uncertain and due for their worker's declared settlement, and
+  /// this node registers that worker and version under other codec versions. A
+  /// job whose worker declares no settlement on this node is not reported: it
+  /// waits for an operator.
+  Unsettled
 }
 
 /// How many jobs were found. The count stops at 1,000, so 1,000 means "at
@@ -1356,8 +1361,10 @@ pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
 /// `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own
 /// sends it at most once a minute, and only when it finds such jobs. During a
 /// rolling deploy it is normal. It means a problem when it does not stop after
-/// the deploy: deploy the worker with its ending again, or end the jobs with
-/// `admin.end_answered_in`.
+/// the deploy. For `Unended`, deploy the worker with its ending again, or end
+/// the jobs with `admin.end_answered_in`. For `Unsettled`, deploy the worker with
+/// the codec versions of the event again, or decide the jobs with
+/// `admin.resolve_uncertain`.
 pub fn unrunnable_jobs() -> Event(
   UnrunnableJobsMeasurements,
   UnrunnableJobsMetadata,
@@ -1378,9 +1385,10 @@ fn unrunnable_jobs_measurements_fields() -> fields.Fields(
 
 fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
   use work <- fields.include(
-    fields.enum("work", [Unended], fn(work) {
+    fields.enum("work", [Unended, Unsettled], fn(work) {
       case work {
         Unended -> "unended"
+        Unsettled -> "unsettled"
       }
     }),
     get: fn(m) { m.work },

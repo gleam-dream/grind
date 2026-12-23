@@ -26,6 +26,7 @@ import grind/internal/postgres/resolution
 import grind/internal/postgres/resolution_queries.{type ResolutionCommand}
 import grind/internal/settlement/declared
 import grind/internal/store
+import grind/internal/unrunnable
 import grind/internal/worker
 import grind/telemetry
 import pog
@@ -146,6 +147,30 @@ pub fn recognise_unmarked(
   }
 }
 
+/// Reports the jobs of `queue` that are due and whose worker and version are in
+/// `settling`, but under other codec versions. A job of a worker that declares
+/// no settlement here waits for an operator, and is not reported.
+pub fn report_unsettled(
+  database: Database,
+  queue: String,
+  settling: List(#(Contract, declared.Settle)),
+) -> Nil {
+  case settling {
+    [] -> Nil
+    _ ->
+      unrunnable.report(
+        database,
+        queue,
+        telemetry.Unsettled,
+        is_due <> " AND " <> due.other_codecs_sql("$2"),
+        [contracts(settling)],
+      )
+  }
+}
+
+const is_due =
+  "state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp()"
+
 fn contracts(settling: List(#(Contract, declared.Settle))) -> pog.Value {
   due.contracts(list.map(settling, fn(entry) { entry.0 }))
 }
@@ -164,7 +189,9 @@ fn take(
   pog.query(
     "UPDATE grind_jobs AS job SET settle_at = "
     <> due.postponed_sql("job.settle_tries", "$3")
-    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp() AND "
+    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
+    <> is_due
+    <> " AND "
     <> due.fits_sql("$2")
     <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
     <> due.contract_columns,

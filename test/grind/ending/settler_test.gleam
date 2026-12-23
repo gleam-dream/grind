@@ -239,9 +239,24 @@ pub fn a_node_with_another_codec_version_leaves_the_job_alone_test() {
     duties(worker |> worker.with_error_codec(versioned_codec("other")))
   let claimed = claim(database, worker, "discard")
   abandon(claimed)
+  let #(reported, attachment) =
+    diagnostics.capture(telemetry.unrunnable_jobs(), fn(metadata) {
+      metadata.example.job_id == id(claimed)
+    })
+  use <- exception.defer(fn() { detach(attachment) })
 
   settler.settle_one(database, other, lease_ms, [])
   |> should.equal(Ok(settlement.NothingDue))
+  settler.report_unrunnable(database, claimed.duties)
+  // Without a settlement the job waits for an operator, as designed.
+  settler.report_unrunnable(database, duties(plain(queue)))
+  process.receive(reported, within: 200) |> should.equal(Error(Nil))
+  settler.report_unrunnable(database, other)
+  let assert Ok(#(measurements, metadata)) =
+    process.receive(reported, within: 2000)
+  measurements.count |> should.equal(1)
+  metadata.work |> should.equal(telemetry.Unsettled)
+  metadata.error_version |> should.equal(Some("1"))
   settle(claimed)
   |> should.equal(settlement.Settled(id(claimed), job.Executing))
   settler.end_one(database, other, lease_ms, [])
@@ -399,7 +414,7 @@ pub fn a_node_reports_the_answers_it_cannot_end_test() {
   let second = claim(database, worker, "discard")
   finish(second) |> should.equal(Ok(True))
   let report = fn(worker) {
-    ending.report_unended(database, queue, duties(worker).endings)
+    settler.report_unrunnable(database, duties(worker))
   }
 
   report(worker)

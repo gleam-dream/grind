@@ -22,9 +22,24 @@ pub type Contract {
 /// Whether the row `job` was admitted under one of the contracts in the
 /// parameter `index`, which `contracts` encodes.
 pub fn fits_sql(index: String) -> String {
+  registered_sql(
+    index,
+    " AND contract.input_version = job.input_version AND contract.output_version = job.output_version AND contract.error_version IS NOT DISTINCT FROM job.error_version",
+  )
+}
+
+/// Whether the worker and the version of the row `job` are in the parameter
+/// `index`, but under other codec versions.
+pub fn other_codecs_sql(index: String) -> String {
+  registered_sql(index, "") <> " AND NOT " <> fits_sql(index)
+}
+
+fn registered_sql(index: String, codecs: String) -> String {
   "EXISTS (SELECT 1 FROM jsonb_to_recordset("
   <> index
-  <> "::jsonb) AS contract(worker_id text, worker_version text, input_version text, output_version text, error_version text) WHERE contract.worker_id = job.worker_id AND contract.worker_version = job.worker_version AND contract.input_version = job.input_version AND contract.output_version = job.output_version AND contract.error_version IS NOT DISTINCT FROM job.error_version)"
+  <> "::jsonb) AS contract(worker_id text, worker_version text, input_version text, output_version text, error_version text) WHERE contract.worker_id = job.worker_id AND contract.worker_version = job.worker_version"
+  <> codecs
+  <> ")"
 }
 
 /// The parameter for `fits_sql`.

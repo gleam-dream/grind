@@ -24,6 +24,7 @@ import grind/internal/due.{type Contract}
 import grind/internal/events
 import grind/internal/postgres.{type Database}
 import grind/internal/store
+import grind/internal/unrunnable
 import grind/internal/worker.{type Worker}
 import grind/telemetry
 import pog
@@ -482,63 +483,24 @@ fn ended_cause(cause: answer.StoredCause) -> telemetry.JobEndedCause {
   }
 }
 
-/// Reports `[grind, diagnostic, unrunnable_jobs]` when answers of `queue` are
-/// due that no entry of `endings` can end. A failed read reports nothing; the
-/// next one is a minute away.
+/// Reports the answers of `queue` that are due and that no entry of `endings`
+/// can end.
 pub fn report_unended(
   database: Database,
   queue: String,
   endings: List(#(Contract, End)),
 ) -> Nil {
-  let found =
-    pog.query(
-      "SELECT count(*) OVER (), job.id, job.correlation, "
-      <> due.contract_columns
-      <> " FROM (SELECT * FROM grind_jobs AS job WHERE queue = $1 AND "
-      <> is_due
+  unrunnable.report(
+    database,
+    queue,
+    telemetry.Unended,
+    is_due
       <> " AND NOT (failure_cause = ANY($3::text[]) AND "
       <> due.fits_sql("$2")
-      <> ") ORDER BY id LIMIT 1000) AS job ORDER BY job.id LIMIT 1",
-    )
-    |> pog.parameter(pog.text(queue))
-    |> pog.parameter(due.contracts(list.map(endings, fn(entry) { entry.0 })))
-    |> pog.parameter(pog.array(pog.text, answer.known_causes()))
-    |> pog.returning({
-      use count <- decode.field(0, decode.int)
-      use job_id <- decode.field(1, decode.int)
-      use correlation <- decode.field(2, decode.optional(decode.string))
-      use contract <- decode.then(due.contract_decoder(3))
-      decode.success(#(
-        count,
-        job_id,
-        events.correlation(job_id, correlation),
-        contract,
-      ))
-    })
-    |> store.execute_safely(on: postgres.connection(database))
-  case found {
-    Ok(pog.Returned(rows: [#(count, job_id, correlation, contract)], ..)) -> {
-      let _ =
-        forwarder.emit(
-          postgres.forwarder(database),
-          telemetry.unrunnable_jobs(),
-          telemetry.UnrunnableJobsMeasurements(count:),
-          telemetry.UnrunnableJobsMetadata(
-            work: telemetry.Unended,
-            example: telemetry.JobRef(
-              job_id:,
-              queue:,
-              worker_id: contract.worker_id,
-              worker_version: contract.worker_version,
-              correlation:,
-            ),
-            input_version: contract.input_version,
-            output_version: contract.output_version,
-            error_version: contract.error_version,
-          ),
-        )
-      Nil
-    }
-    _ -> Nil
-  }
+      <> ")",
+    [
+      due.contracts(list.map(endings, fn(entry) { entry.0 })),
+      pog.array(pog.text, answer.known_causes()),
+    ],
+  )
 }

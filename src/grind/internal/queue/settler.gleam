@@ -5,8 +5,8 @@
 //// without a mark. Once per poll interval it then settles the jobs that wait
 //// for a declared settlement, and ends the jobs whose stored answer waits for
 //// its worker's ending, one try at a time, while one is due. Each try runs in
-//// a process that ends with the settler. Once a minute it reports answers that this
-//// node cannot end. The settler runs under a supervisor of its own, so its
+//// a process that ends with the settler. Once a minute it reports due jobs that
+//// this node can neither settle nor end. The settler runs under a supervisor of its own, so its
 //// crash restarts only it and never the consumer's coordinator or renewal
 //// pool.
 
@@ -82,13 +82,19 @@ fn start(
         actor.continue(#(self, recognised))
       }
       Report -> {
-        ending.report_unended(database, duties.queue, duties.endings)
+        report_unrunnable(database, duties)
         process.send_after(self, report_interval_ms, Report)
         actor.continue(state)
       }
     }
   })
   |> actor.start
+}
+
+/// Reports the due jobs that this node can neither settle nor end.
+pub fn report_unrunnable(database: Database, duties: Duties) -> Nil {
+  settlement.report_unsettled(database, duties.queue, duties.settlements)
+  ending.report_unended(database, duties.queue, duties.endings)
 }
 
 /// `settlement.recognise_unmarked` for the workers that settle.
