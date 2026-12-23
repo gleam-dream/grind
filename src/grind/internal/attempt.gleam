@@ -525,8 +525,8 @@ fn acknowledge_once(
 ) -> Result(Bool, postgres.QueueRunError) {
   let Claim(output_version:, error_version:, ..) = claimed.claim
   case execution {
-    worker.ExecutedSuccess(actual_version, _) ->
-      case actual_version == output_version {
+    worker.ExecutedSuccess(registered_version, _) ->
+      case registered_version == output_version {
         True ->
           run_acknowledgement(
             database,
@@ -538,13 +538,13 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.OutputCodec,
-            output_version,
-            actual_version,
+            kind: worker.OutputCodec,
+            stored: output_version,
+            registered: registered_version,
           ))
       }
-    worker.ExecutedBusinessFailure(actual_version, _, _, _) ->
-      case actual_version == error_version {
+    worker.ExecutedBusinessFailure(registered_version, _, _, _) ->
+      case registered_version == error_version {
         True ->
           run_acknowledgement(
             database,
@@ -556,13 +556,13 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.ErrorCodec,
-            option_version(error_version),
-            option_version(actual_version),
+            kind: worker.ErrorCodec,
+            stored: option_version(error_version),
+            registered: option_version(registered_version),
           ))
       }
-    worker.ExecutedRetryable(actual_version, _, _, _) ->
-      case actual_version == error_version {
+    worker.ExecutedRetryable(registered_version, _, _, _) ->
+      case registered_version == error_version {
         True ->
           run_acknowledgement(
             database,
@@ -574,9 +574,9 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.ErrorCodec,
-            option_version(error_version),
-            option_version(actual_version),
+            kind: worker.ErrorCodec,
+            stored: option_version(error_version),
+            registered: option_version(registered_version),
           ))
       }
     worker.ExecutedInvalidInput(_) | worker.ExecutedUnencodable(_, _) ->

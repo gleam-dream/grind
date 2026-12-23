@@ -1850,8 +1850,8 @@ pub type QueueRunError {
   QueueAckCommandConflict
   QueueAckProposalCodecMismatch(
     kind: worker.CodecKind,
-    expected: String,
-    actual: String,
+    stored: String,
+    registered: String,
   )
   QueueCodecMismatch(kind: worker.CodecKind, stored: String, registered: String)
 }
