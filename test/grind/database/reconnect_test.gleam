@@ -6,7 +6,7 @@ import gleam/result
 import gleeunit/should
 import grind/internal/pool
 import grind/internal/store
-import grind/support/env.{database_url}
+import grind/support/env.{database_url, with_url}
 import pog
 
 @external(erlang, "grind_reconnect_probe", "stale_holder_queries")
@@ -43,52 +43,44 @@ pub fn postgres_stale_holder_discard_preserves_original_deadline_test() {
 }
 
 fn run_additional_probe(probe: fn(pog.Connection) -> Bool) -> Nil {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let name = process.new_name("grind_postgres_multi_reconnect_probe")
-      let assert Ok(config) = pog.url_config(name, url)
-      let config = pog.Config(..config, pool_size: 1, idle_interval: 60_000)
-      let root =
-        static_supervisor.new(static_supervisor.OneForOne)
-        |> static_supervisor.add(pool.supervised(config, 2000))
-      let assert Ok(started) =
-        pool.start_unlinked(fn() { static_supervisor.start(root) })
-      use <- exception.defer(fn() { pool.abort_start(started.pid) })
-      probe(pog.named_connection(name)) |> should.be_true()
-    }
-  }
+  use url <- with_url(database_url())
+  let name = process.new_name("grind_postgres_multi_reconnect_probe")
+  let assert Ok(config) = pog.url_config(name, url)
+  let config = pog.Config(..config, pool_size: 1, idle_interval: 60_000)
+  let root =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(pool.supervised(config, 2000))
+  let assert Ok(started) =
+    pool.start_unlinked(fn() { static_supervisor.start(root) })
+  use <- exception.defer(fn() { pool.abort_start(started.pid) })
+  probe(pog.named_connection(name)) |> should.be_true()
 }
 
 fn run_reconnect_probe(kill_owner: Bool) -> Nil {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let name = process.new_name("grind_postgres_reconnect_probe")
-      let assert Ok(config) = pog.url_config(name, url)
-      // Suppress pgo's incidental idle sweep: retirement must follow the failed
-      // managed checkout, even while frequent callers keep the pool non-idle.
-      let config = pog.Config(..config, pool_size: 1, idle_interval: 60_000)
-      let root =
-        static_supervisor.new(static_supervisor.OneForOne)
-        |> static_supervisor.add(pool.supervised(config, 1500))
-      let assert Ok(started) =
-        pool.start_unlinked(fn() { static_supervisor.start(root) })
-      use <- exception.defer(fn() { pool.abort_start(started.pid) })
-      let connection = pog.named_connection(name)
-      let query = fn() {
-        store.call_safely(connection, fn(checked_out) {
-          pog.query("SELECT 99431 AS reconnect_holder_probe")
-          |> pog.execute(on: checked_out)
-        })
-        |> result.is_ok
-      }
-      query() |> should.be_true()
-      let results = stale_holder_queries(connection, kill_owner, query)
-      list.length(results) |> should.equal(6)
-      { results |> list.count(fn(ok) { !ok }) <= 1 } |> should.be_true()
-      // The same managed pool survives and the final repeated reads succeed.
-      results |> list.drop(1) |> list.all(fn(ok) { ok }) |> should.be_true()
-    }
+  use url <- with_url(database_url())
+  let name = process.new_name("grind_postgres_reconnect_probe")
+  let assert Ok(config) = pog.url_config(name, url)
+  // Suppress pgo's incidental idle sweep: retirement must follow the failed
+  // managed checkout, even while frequent callers keep the pool non-idle.
+  let config = pog.Config(..config, pool_size: 1, idle_interval: 60_000)
+  let root =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(pool.supervised(config, 1500))
+  let assert Ok(started) =
+    pool.start_unlinked(fn() { static_supervisor.start(root) })
+  use <- exception.defer(fn() { pool.abort_start(started.pid) })
+  let connection = pog.named_connection(name)
+  let query = fn() {
+    store.call_safely(connection, fn(checked_out) {
+      pog.query("SELECT 99431 AS reconnect_holder_probe")
+      |> pog.execute(on: checked_out)
+    })
+    |> result.is_ok
   }
+  query() |> should.be_true()
+  let results = stale_holder_queries(connection, kill_owner, query)
+  list.length(results) |> should.equal(6)
+  { results |> list.count(fn(ok) { !ok }) <= 1 } |> should.be_true()
+  // The same managed pool survives and the final repeated reads succeed.
+  results |> list.drop(1) |> list.all(fn(ok) { ok }) |> should.be_true()
 }

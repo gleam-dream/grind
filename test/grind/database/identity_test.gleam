@@ -12,7 +12,7 @@ import grind/internal/store
 import grind/internal/worker
 import grind/support/env.{
   database_url, owner_a_url, postgres_log_path, queue_database_url,
-  unique_test_run_id,
+  unique_test_run_id, with_url,
 }
 import grind/support/schema_roles.{
   create_isolated_schema_role, drop_isolated_schema_role, role_scoped_url,
@@ -71,13 +71,7 @@ fn run_installations_differ_across_databases_test(
 /// `postgres.HandleFromAnotherInstallation` for `state`,
 /// `CancellationFromAnotherInstallation` for `cancel`.
 pub fn postgres_handle_from_another_installation_is_rejected_test() {
-  case owner_a_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_handle_cross_installation_test(database_url)
-  }
-}
-
-fn run_handle_cross_installation_test(base_url: String) -> Nil {
+  use base_url <- with_url(owner_a_url())
   let assert Ok(admin_validated) =
     postgres.settings(base_url) |> postgres.validate
   let assert Ok(admin_database) = postgres.start(admin_validated)
@@ -295,13 +289,7 @@ fn await_log_never_shows(
 /// `postgres_lease_renewal_survives_closed_pool_test` already proves through
 /// `postgres.state`/`execute_safely`.
 pub fn postgres_call_safely_wrapper_reports_closed_pool_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_call_safely_closed_pool_test(database_url)
-  }
-}
-
-fn run_call_safely_closed_pool_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -317,14 +305,6 @@ fn run_call_safely_closed_pool_test(database_url: String) -> Nil {
   |> should.equal(Error(postgres.JobReadQueryFailed(pog.ConnectionUnavailable)))
 }
 
-pub fn postgres_close_stale_handle_does_not_erase_live_pool_deadline_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_close_stale_handle_preserves_deadline_test(database_url)
-  }
-}
-
 /// Regression test: `close` on a *stale* `Database` handle (one whose own
 /// supervisor has already stopped) must never erase the checkout deadline
 /// of a different, currently live pool that has since reused the same
@@ -338,7 +318,8 @@ pub fn postgres_close_stale_handle_does_not_erase_live_pool_deadline_test() {
 /// unconditionally call `store.clear_deadline` (the pre-fix behavior) makes
 /// the probe query below succeed instead of erroring, since 4200ms clears
 /// the distinctive 3200ms deadline but not the 5000ms fallback.
-fn run_close_stale_handle_preserves_deadline_test(database_url: String) -> Nil {
+pub fn postgres_close_stale_handle_does_not_erase_live_pool_deadline_test() {
+  use database_url <- with_url(database_url())
   let distinctive_deadline_ms = 3200
   let assert Ok(validated) =
     postgres.settings(database_url)

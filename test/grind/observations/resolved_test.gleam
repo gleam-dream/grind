@@ -12,7 +12,8 @@ import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/job_state.{retry_transient_query}
 import grind/support/observers.{detach}
 import grind/support/syncrep.{terminate_backend}
@@ -21,26 +22,13 @@ import grind/telemetry
 import pog
 import sinal
 
-pub fn postgres_resolved_observation_replied_and_reconciled_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_resolved_observation_replied_reconciled_test(database_url)
-  }
-}
-
 /// The first audited resolution of an `uncertain` job is this call's own
 /// fresh commit (`Replied`); replaying the exact same `resolution_id` is
 /// proven by `resolution_receipt_outcome`'s own receipt read
 /// (`ResolutionAlreadyApplied`), so the second observation is `Reconciled`.
-fn run_resolved_observation_replied_reconciled_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_resolved_observation_replied_and_reconciled_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "resolved-emission-input-v1",
@@ -122,23 +110,13 @@ fn run_resolved_observation_replied_reconciled_test(
   second_metadata.confirmation |> should.equal(telemetry.Reconciled)
 }
 
-pub fn postgres_resolved_observation_absent_on_reconciliation_not_required_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_resolved_observation_absent_test(database_url)
-  }
-}
-
 /// `resolve_uncertain` against a job that is not (or no longer) `uncertain`
 /// commits nothing (`ReconciliationNotRequired`) and must never emit —
 /// proven by a genuine audited resolution through the exact same producer
 /// arriving as the very next `resolved` observation.
-fn run_resolved_observation_absent_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_resolved_observation_absent_on_reconciliation_not_required_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "resolved-absent-input-v1",
@@ -212,14 +190,6 @@ fn run_resolved_observation_absent_test(database_url: String) -> Nil {
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(uncertain_handle))
 }
 
-pub fn postgres_resolved_observation_absent_on_commit_unknown_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_resolved_observation_commit_unknown_test(database_url)
-  }
-}
-
 /// A genuinely aborted commit (a deferred trigger's `pg_sleep` fires during
 /// `resolve_uncertain`'s own transaction `COMMIT`; killing that backend
 /// aborts the whole transaction — nothing committed) reports
@@ -229,13 +199,10 @@ pub fn postgres_resolved_observation_absent_on_commit_unknown_test() {
 /// same `resolution_id` against the still-`uncertain` job (the aborted
 /// transaction rolled back its own `grind_jobs` update too) is the sentinel
 /// through the same producer.
-fn run_resolved_observation_commit_unknown_test(database_url: String) -> Nil {
+pub fn postgres_resolved_observation_absent_on_commit_unknown_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "resolved-commit-unknown-input-v1",
@@ -361,7 +328,7 @@ fn run_resolved_observation_commit_unknown_test(database_url: String) -> Nil {
   // (`terminate_backend`, above): `pgo_connection`'s own supervised restart
   // of that connection is a real, transient recovery window, not a
   // steady-state failure — see `retry_transient_query`'s other call sites
-  // (for example `run_unique_aborted_commit_test`) for the same pattern.
+  // (for example `postgres_submit_unique_aborted_commit_is_commit_unknown_test`) for the same pattern.
   retry_transient_query(fn() { postgres.state(database, handle) }, 20)
   |> should.equal(Ok(job.Uncertain))
 

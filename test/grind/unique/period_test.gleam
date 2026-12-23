@@ -1,12 +1,14 @@
 import gleam/dynamic/decode
 import gleeunit/should
 import grind/internal/job
+import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/unique_admission/query
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{force_job_timestamp}
 import pog
 
@@ -15,17 +17,9 @@ import pog
 /// involved) — `now = ts + period` is inclusive (`true`); one microsecond
 /// later is not.
 pub fn postgres_unique_period_predicate_matches_the_exact_instant_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_period_predicate_exact_instant_test(database_url)
-  }
-}
-
-fn run_period_predicate_exact_instant_test(database_url: String) -> Nil {
-  use _database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_period_predicate",
-  )
+  use database_url <- with_url(database_url())
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let ts = "timestamptz '2024-01-01 00:00:00+00'"
   let now_at_boundary = "timestamptz '2024-01-01 00:00:05+00'"
   let now_past_boundary = "timestamptz '2024-01-01 00:00:05.000001+00'"
@@ -53,18 +47,10 @@ fn run_period_predicate_exact_instant_test(database_url: String) -> Nil {
 /// `submit_unique` (not the predicate alone) — 58 seconds inside a 60-second
 /// window still conflicts; 62 seconds outside it does not.
 pub fn postgres_submit_unique_from_insertion_period_matches_database_time_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_period_from_insertion_boundary_test(database_url)
-  }
-}
-
-fn run_period_from_insertion_boundary_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_from_insertion",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.from-insertion-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(60_000, unique.FromInsertion)
@@ -138,19 +124,10 @@ fn run_period_from_insertion_boundary_test(database_url: String) -> Nil {
 /// own framing) — a row whose `available_at` is 121 seconds in the past no
 /// longer conflicts under a 120-second period; 119 seconds still does.
 pub fn postgres_submit_unique_from_schedule_period_past_boundary_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_period_from_schedule_past_boundary_test(database_url)
-  }
-}
-
-fn run_period_from_schedule_past_boundary_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_from_schedule_past",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.from-schedule-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(120_000, unique.FromSchedule)
@@ -224,21 +201,10 @@ fn run_period_from_schedule_past_boundary_test(database_url: String) -> Nil {
 /// inserted 5 minutes ago (long past a `FromInsertion` window) but scheduled
 /// 5 minutes from now (comfortably inside a `FromSchedule` window).
 pub fn postgres_submit_unique_from_schedule_future_extends_window_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_period_from_schedule_future_extends_window_test(database_url)
-  }
-}
-
-fn run_period_from_schedule_future_extends_window_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_from_schedule_future",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.from-schedule-future-" <> suffix)
   let assert Ok(period_from_schedule) =
     unique.within_milliseconds(60_000, unique.FromSchedule)
@@ -312,18 +278,10 @@ fn run_period_from_schedule_future_extends_window_test(
 /// `while_retained()` has no time boundary at all — a row
 /// inserted a year ago still conflicts.
 pub fn postgres_submit_unique_while_retained_matches_a_year_old_row_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_period_while_retained_old_row_test(database_url)
-  }
-}
-
-fn run_period_while_retained_old_row_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_while_retained",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.while-retained-" <> suffix)
   let policy =
     unique.policy(

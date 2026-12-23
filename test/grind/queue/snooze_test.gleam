@@ -13,25 +13,16 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{LaterWorkerInvoked, WorkerInvoked}
 import grind/support/queue_timing.{database_time_milliseconds}
 import grind/support/worker_failure.{AccountMissing}
 import pog
 
 pub fn postgres_worker_snooze_commits_scheduled_state_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_worker_snooze_test(database_url)
-  }
-}
-
-fn run_worker_snooze_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("snooze-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -113,13 +104,7 @@ fn run_worker_snooze_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_worker_snooze_receipt_write_failure_rolls_back_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_snooze_receipt_rollback_test(database_url)
-  }
-}
-
-fn run_snooze_receipt_rollback_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -215,26 +200,9 @@ fn run_snooze_receipt_rollback_test(database_url: String) -> Nil {
   Nil
 }
 
-pub fn postgres_worker_snooze_ack_receipt_binds_delay_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_snooze_delay_receipt_test(database_url)
-  }
-}
-
 pub fn postgres_snooze_after_audited_replay_refunds_current_attempt_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_snooze_after_replay_test(database_url)
-  }
-}
-
-fn run_snooze_after_replay_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "snooze-replay-input-v1",
@@ -362,12 +330,9 @@ fn run_snooze_after_replay_test(database_url: String) -> Nil {
   evidence.rows |> should.equal([#(1, 20, 2, 1, "scheduled", None, 32)])
 }
 
-fn run_snooze_delay_receipt_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_worker_snooze_ack_receipt_binds_delay_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "snooze-delay-input-v1",

@@ -14,7 +14,8 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/support/job_state.{wait_for_job_state}
 import pog
 
@@ -24,13 +25,7 @@ import pog
 /// writes take longer than the lease, and the valid row claimed with them
 /// still runs under its lease and succeeds.
 pub fn postgres_batch_claim_starts_runnable_rows_before_parking_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_batch_parking_test(database_url)
-  }
-}
-
-fn run_batch_parking_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let queue_name = "batch-parking-" <> int.to_string(unique_test_run_id())
   let assert Ok(validated) =
     postgres.settings(database_url)
@@ -124,19 +119,9 @@ fn run_batch_parking_test(database_url: String) -> Nil {
 /// instead of staying executing for lease-expiry recovery to hold uncertain
 /// although its handler never ran.
 pub fn postgres_mismatch_with_lapsed_lease_is_parked_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_lapsed_park_test(database_url)
-  }
-}
-
-fn run_lapsed_park_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let queue_name = "lapsed-parking-" <> int.to_string(unique_test_run_id())
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let assert Ok(input_codec) =
     worker.codec("lapsed-input-v1", worker.infallible(json.int), decode.int)
@@ -210,19 +195,9 @@ fn run_lapsed_park_test(database_url: String) -> Nil {
 /// The event names that job and why it could not be parked. It is read by its
 /// native name, as a handler outside Gleam reads it.
 pub fn postgres_failed_parking_is_reported_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_failed_parking_test(database_url)
-  }
-}
-
-fn run_failed_parking_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let queue_name = "failed-parking-" <> int.to_string(unique_test_run_id())
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let assert Ok(input_codec) =
     worker.codec("failed-input-v1", worker.infallible(json.int), decode.int)

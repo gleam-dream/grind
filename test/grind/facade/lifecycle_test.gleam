@@ -10,7 +10,7 @@ import grind
 import grind/facade/support.{int_codec, pool_config, unique}
 import grind/job
 import grind/queue
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/worker
 import pog
 
@@ -25,82 +25,74 @@ fn echo_worker(name: String) -> worker.Worker(Int, Int, Nil) {
 }
 
 pub fn facade_supervised_handle_survives_a_restart_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let echo_worker = echo_worker("restart")
-      let name = process.new_name("lifecycle_grind")
-      let jobs = grind.named(name)
-      // A handle exists before its runtime starts.
-      grind.submit(jobs, job.new(echo_worker, 1))
-      |> should.equal(Error(grind.SubmitNotRunning))
-      let config =
-        grind.new(pool_config(url))
-        |> grind.with_worker(echo_worker)
-        |> grind.with_startup_migration
-      let assert Ok(started) =
-        supervisor.new(supervisor.OneForOne)
-        |> supervisor.add(grind.supervised(config, name))
-        |> supervisor.start
-      use <- exception.defer(fn() { stop_tree(started.pid) })
-      let assert Ok(grind.Inserted(first)) =
-        grind.submit(jobs, job.new(echo_worker, 1))
-      grind.await(jobs, first, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Succeeded(1)))
+  use url <- with_url(queue_database_url())
+  let echo_worker = echo_worker("restart")
+  let name = process.new_name("lifecycle_grind")
+  let jobs = grind.named(name)
+  // A handle exists before its runtime starts.
+  grind.submit(jobs, job.new(echo_worker, 1))
+  |> should.equal(Error(grind.SubmitNotRunning))
+  let config =
+    grind.new(pool_config(url))
+    |> grind.with_worker(echo_worker)
+    |> grind.with_startup_migration
+  let assert Ok(started) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(grind.supervised(config, name))
+    |> supervisor.start
+  use <- exception.defer(fn() { stop_tree(started.pid) })
+  let assert Ok(grind.Inserted(first)) =
+    grind.submit(jobs, job.new(echo_worker, 1))
+  grind.await(jobs, first, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Succeeded(1)))
 
-      // Killing the runtime restarts it under the same name; the handle
-      // keeps working.
-      let assert Ok(runtime) = process.named(name)
-      process.kill(runtime)
-      wait_until_restarted(name, runtime, 100)
-      let assert Ok(grind.Inserted(second)) =
-        grind.submit(jobs, job.new(echo_worker, 2))
-      grind.await(jobs, second, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Succeeded(2)))
+  // Killing the runtime restarts it under the same name; the handle
+  // keeps working.
+  let assert Ok(runtime) = process.named(name)
+  process.kill(runtime)
+  wait_until_restarted(name, runtime, 100)
+  let assert Ok(grind.Inserted(second)) =
+    grind.submit(jobs, job.new(echo_worker, 2))
+  grind.await(jobs, second, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Succeeded(2)))
 
-      // A supervised runtime is stopped by its supervisor.
-      grind.stop(jobs) |> should.equal(Error(grind.OwnedBySupervisor))
-    }
-  }
+  // A supervised runtime is stopped by its supervisor.
+  grind.stop(jobs) |> should.equal(Error(grind.OwnedBySupervisor))
 }
 
 /// The application's supervisor restarts Grind as one child: everything the
 /// killed incarnation registered must be gone, so the new one starts.
 pub fn facade_supervisor_restarts_a_killed_runtime_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let echo_worker = echo_worker("root-restart")
-      let name = process.new_name("lifecycle_root_restart")
-      let jobs = grind.named(name)
-      let config =
-        grind.new(pool_config(url))
-        |> grind.with_worker(echo_worker)
-        |> grind.with_startup_migration
-      let assert Ok(started) =
-        supervisor.new(supervisor.OneForOne)
-        |> supervisor.add(grind.supervised(config, name))
-        |> supervisor.start
-      use <- exception.defer(fn() { stop_tree(started.pid) })
-      let assert Ok(grind.Inserted(first)) =
-        grind.submit(jobs, job.new(echo_worker, 1))
-      grind.await(jobs, first, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Succeeded(1)))
+  use url <- with_url(queue_database_url())
+  let echo_worker = echo_worker("root-restart")
+  let name = process.new_name("lifecycle_root_restart")
+  let jobs = grind.named(name)
+  let config =
+    grind.new(pool_config(url))
+    |> grind.with_worker(echo_worker)
+    |> grind.with_startup_migration
+  let assert Ok(started) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(grind.supervised(config, name))
+    |> supervisor.start
+  use <- exception.defer(fn() { stop_tree(started.pid) })
+  let assert Ok(grind.Inserted(first)) =
+    grind.submit(jobs, job.new(echo_worker, 1))
+  grind.await(jobs, first, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Succeeded(1)))
 
-      // Kill Grind's own root, as a crash of the whole runtime would. The
-      // application's supervisor starts a new one at once.
-      let assert Ok(root) = only_child(started.pid)
-      kill_process(root)
-      wait_for_new_child(started.pid, root, 250)
-      // The application's supervisor survived the restart ...
-      process.is_alive(started.pid) |> should.be_true
-      // ... and the new runtime serves the same handle.
-      let assert Ok(grind.Inserted(second)) =
-        grind.submit(jobs, job.new(echo_worker, 2))
-      grind.await(jobs, second, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Succeeded(2)))
-    }
-  }
+  // Kill Grind's own root, as a crash of the whole runtime would. The
+  // application's supervisor starts a new one at once.
+  let assert Ok(root) = only_child(started.pid)
+  kill_process(root)
+  wait_for_new_child(started.pid, root, 250)
+  // The application's supervisor survived the restart ...
+  process.is_alive(started.pid) |> should.be_true
+  // ... and the new runtime serves the same handle.
+  let assert Ok(grind.Inserted(second)) =
+    grind.submit(jobs, job.new(echo_worker, 2))
+  grind.await(jobs, second, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Succeeded(2)))
 }
 
 fn wait_for_new_child(
@@ -148,99 +140,83 @@ fn stop_tree(pid: process.Pid) -> Nil {
 }
 
 pub fn facade_stop_from_another_process_drains_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let started_handler = process.new_subject()
-      let slow =
-        worker.new(
-          unique("lifecycle.slow"),
-          input: int_codec(),
-          output: int_codec(),
-          perform: fn(n) {
-            process.send(started_handler, Nil)
-            process.sleep(300)
-            Ok(n)
-          },
-        )
-        |> worker.with_queue(unique("lifecycle-slow"))
-      let name = process.new_name("lifecycle_stop")
-      let assert Ok(jobs) =
-        grind.start(
-          grind.new(pool_config(url))
-            |> grind.with_worker(slow)
-            |> grind.with_startup_migration,
-          name,
-        )
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(slow, 9))
-      let assert Ok(Nil) = process.receive(started_handler, within: 10_000)
-      // Stop from a process that did not start the runtime: the running job
-      // finishes within the grace.
-      let stopped = process.new_subject()
-      process.spawn(fn() { process.send(stopped, grind.stop(jobs)) })
-      process.receive(stopped, within: 20_000)
-      |> should.equal(Ok(Ok(grind.StoppedCleanly)))
-      grind.state(jobs, handle) |> should.equal(Error(grind.ReadNotRunning))
-      grind.stop(jobs) |> should.equal(Error(grind.NotStarted))
-      // The same name starts again.
-      let assert Ok(jobs) =
-        grind.start(
-          grind.new(pool_config(url)) |> grind.with_worker(slow),
-          name,
-        )
-      grind.state(jobs, handle) |> should.equal(Ok(job.Succeeded))
-      let assert Ok(grind.StoppedCleanly) = grind.stop(jobs)
-      Nil
-    }
-  }
+  use url <- with_url(queue_database_url())
+  let started_handler = process.new_subject()
+  let slow =
+    worker.new(
+      unique("lifecycle.slow"),
+      input: int_codec(),
+      output: int_codec(),
+      perform: fn(n) {
+        process.send(started_handler, Nil)
+        process.sleep(300)
+        Ok(n)
+      },
+    )
+    |> worker.with_queue(unique("lifecycle-slow"))
+  let name = process.new_name("lifecycle_stop")
+  let assert Ok(jobs) =
+    grind.start(
+      grind.new(pool_config(url))
+        |> grind.with_worker(slow)
+        |> grind.with_startup_migration,
+      name,
+    )
+  let assert Ok(grind.Inserted(handle)) = grind.submit(jobs, job.new(slow, 9))
+  let assert Ok(Nil) = process.receive(started_handler, within: 10_000)
+  // Stop from a process that did not start the runtime: the running job
+  // finishes within the grace.
+  let stopped = process.new_subject()
+  process.spawn(fn() { process.send(stopped, grind.stop(jobs)) })
+  process.receive(stopped, within: 20_000)
+  |> should.equal(Ok(Ok(grind.StoppedCleanly)))
+  grind.state(jobs, handle) |> should.equal(Error(grind.ReadNotRunning))
+  grind.stop(jobs) |> should.equal(Error(grind.NotStarted))
+  // The same name starts again.
+  let assert Ok(jobs) =
+    grind.start(grind.new(pool_config(url)) |> grind.with_worker(slow), name)
+  grind.state(jobs, handle) |> should.equal(Ok(job.Succeeded))
+  let assert Ok(grind.StoppedCleanly) = grind.stop(jobs)
+  Nil
 }
 
 pub fn facade_supervisor_shutdown_drains_running_jobs_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let started_handler = process.new_subject()
-      let slow =
-        worker.new(
-          unique("lifecycle.drain"),
-          input: int_codec(),
-          output: int_codec(),
-          perform: fn(n) {
-            process.send(started_handler, Nil)
-            process.sleep(500)
-            Ok(n)
-          },
-        )
-        |> worker.with_queue(unique("lifecycle-drain"))
-      let name = process.new_name("lifecycle_drain")
-      let config =
-        grind.new(pool_config(url))
-        |> grind.with_worker(slow)
-        |> grind.with_startup_migration
-      let assert Ok(started) =
-        supervisor.new(supervisor.OneForOne)
-        |> supervisor.add(grind.supervised(config, name))
-        |> supervisor.start
-      let jobs = grind.named(name)
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(slow, 3))
-      let assert Ok(Nil) = process.receive(started_handler, within: 10_000)
-      // The application's supervisor stops Grind mid-job: the consumer
-      // drains before the pool stops, so the job commits.
-      let _ = stop_supervisor(started.pid)
-      let name_2 = process.new_name("lifecycle_drain_check")
-      let assert Ok(check) =
-        grind.start(
-          grind.new(pool_config(url)) |> grind.without_consumers,
-          name_2,
-        )
-      let assert Ok(rebound) = grind.bind(check, slow, job.id(handle))
-      grind.outcome(check, rebound) |> should.equal(Ok(grind.Succeeded(3)))
-      let assert Ok(_) = grind.stop(check)
-      Nil
-    }
-  }
+  use url <- with_url(queue_database_url())
+  let started_handler = process.new_subject()
+  let slow =
+    worker.new(
+      unique("lifecycle.drain"),
+      input: int_codec(),
+      output: int_codec(),
+      perform: fn(n) {
+        process.send(started_handler, Nil)
+        process.sleep(500)
+        Ok(n)
+      },
+    )
+    |> worker.with_queue(unique("lifecycle-drain"))
+  let name = process.new_name("lifecycle_drain")
+  let config =
+    grind.new(pool_config(url))
+    |> grind.with_worker(slow)
+    |> grind.with_startup_migration
+  let assert Ok(started) =
+    supervisor.new(supervisor.OneForOne)
+    |> supervisor.add(grind.supervised(config, name))
+    |> supervisor.start
+  let jobs = grind.named(name)
+  let assert Ok(grind.Inserted(handle)) = grind.submit(jobs, job.new(slow, 3))
+  let assert Ok(Nil) = process.receive(started_handler, within: 10_000)
+  // The application's supervisor stops Grind mid-job: the consumer
+  // drains before the pool stops, so the job commits.
+  let _ = stop_supervisor(started.pid)
+  let name_2 = process.new_name("lifecycle_drain_check")
+  let assert Ok(check) =
+    grind.start(grind.new(pool_config(url)) |> grind.without_consumers, name_2)
+  let assert Ok(rebound) = grind.bind(check, slow, job.id(handle))
+  grind.outcome(check, rebound) |> should.equal(Ok(grind.Succeeded(3)))
+  let assert Ok(_) = grind.stop(check)
+  Nil
 }
 
 pub fn facade_start_fails_within_the_connect_timeout_test() {
@@ -296,26 +272,16 @@ pub fn facade_configuration_is_checked_with_typed_errors_test() {
 }
 
 pub fn facade_second_start_under_one_name_fails_without_secrets_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let name = process.new_name("lifecycle_twice")
-      let assert Ok(jobs) =
-        grind.start(
-          grind.new(pool_config(url)) |> grind.without_consumers,
-          name,
-        )
-      let assert Error(grind.StartFailed(description)) =
-        grind.start(
-          grind.new(pool_config(url)) |> grind.without_consumers,
-          name,
-        )
-      description
-      |> should.equal("a runtime is already running under this name")
-      let assert Ok(_) = grind.stop(jobs)
-      Nil
-    }
-  }
+  use url <- with_url(queue_database_url())
+  let name = process.new_name("lifecycle_twice")
+  let assert Ok(jobs) =
+    grind.start(grind.new(pool_config(url)) |> grind.without_consumers, name)
+  let assert Error(grind.StartFailed(description)) =
+    grind.start(grind.new(pool_config(url)) |> grind.without_consumers, name)
+  description
+  |> should.equal("a runtime is already running under this name")
+  let assert Ok(_) = grind.stop(jobs)
+  Nil
 }
 
 pub fn facade_config_hides_the_password_test() {

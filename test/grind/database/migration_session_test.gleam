@@ -4,7 +4,7 @@ import gleam/erlang/process
 import gleeunit/should
 import grind/internal/postgres
 import grind/internal/store
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import pog
 
 /// A migration session that ends with `RetireSession` is disconnected, so
@@ -12,22 +12,18 @@ import pog
 /// `ReturnSession` goes back to the pool and keeps it. The concurrent index
 /// build returns its session only after a confirmed unlock.
 pub fn postgres_retired_migration_session_drops_its_lock_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> {
-      let assert Ok(validated) =
-        postgres.settings(database_url) |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let connection = postgres.connection(database)
+  use database_url <- with_url(queue_database_url())
+  let assert Ok(validated) =
+    postgres.settings(database_url) |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let connection = postgres.connection(database)
 
-      let assert Ok(Nil) = with_lock(connection, 731_001, store.ReturnSession)
-      held(connection, 731_001) |> should.equal(True)
+  let assert Ok(Nil) = with_lock(connection, 731_001, store.ReturnSession)
+  held(connection, 731_001) |> should.equal(True)
 
-      let assert Ok(Nil) = with_lock(connection, 731_002, store.RetireSession)
-      released(connection, 731_002, 100) |> should.equal(True)
-    }
-  }
+  let assert Ok(Nil) = with_lock(connection, 731_002, store.RetireSession)
+  released(connection, 731_002, 100) |> should.equal(True)
 }
 
 fn with_lock(

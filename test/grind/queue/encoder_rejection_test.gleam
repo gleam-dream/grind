@@ -18,55 +18,14 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/support/lease_queries
 import grind/support/worker_failure.{
   type LookupFailure, AccountMissing, decode_lookup_failure,
   encode_lookup_failure,
 }
 import pog
-
-pub fn postgres_rejected_input_writes_nothing_on_every_submit_path_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_rejected_input_test(database_url)
-  }
-}
-
-pub fn postgres_rejected_output_ends_runtime_failed_without_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_rejected_output_test(database_url)
-  }
-}
-
-pub fn postgres_rejected_error_ends_runtime_failed_without_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_rejected_error_test(database_url)
-  }
-}
-
-pub fn postgres_rejected_resolution_value_writes_nothing_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_rejected_resolution_test(database_url)
-  }
-}
-
-pub fn postgres_nul_output_ends_runtime_failed_without_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_nul_output_test(database_url)
-  }
-}
-
-pub fn postgres_nul_discard_reason_keeps_the_disposition_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_nul_discard_reason_test(database_url)
-  }
-}
 
 /// Accepts only non-negative integers.
 fn non_negative(value: Int) -> Result(json.Json, String) {
@@ -112,15 +71,6 @@ fn checked_worker(
   worker.with_queue_handler(definition, handler)
 }
 
-fn with_database(database_url: String, next: fn(postgres.Database) -> Nil) {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  next(database)
-}
-
 fn with_consumer(
   database: postgres.Database,
   queue_name: String,
@@ -164,7 +114,8 @@ fn rejected() -> Result(value, submission.SubmitError(input, output, error)) {
   Error(submission.InvalidInput("must be at least 0"))
 }
 
-fn run_rejected_input_test(database_url: String) -> Nil {
+pub fn postgres_rejected_input_writes_nothing_on_every_submit_path_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let worker_id = "encoder-rejection.input." <> suffix
@@ -252,7 +203,8 @@ fn run_rejected_input_test(database_url: String) -> Nil {
   jobs_for(database, worker_id) |> should.equal(1)
 }
 
-fn run_rejected_output_test(database_url: String) -> Nil {
+pub fn postgres_rejected_output_ends_runtime_failed_without_retry_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let queue_name = "encoder-rejection-output-" <> suffix
@@ -279,7 +231,8 @@ fn run_rejected_output_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
 }
 
-fn run_rejected_error_test(database_url: String) -> Nil {
+pub fn postgres_rejected_error_ends_runtime_failed_without_retry_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let queue_name = "encoder-rejection-error-" <> suffix
@@ -306,7 +259,8 @@ fn run_rejected_error_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
 }
 
-fn run_rejected_resolution_test(database_url: String) -> Nil {
+pub fn postgres_rejected_resolution_value_writes_nothing_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let queue_name = "encoder-rejection-resolution-" <> suffix
@@ -358,7 +312,8 @@ fn run_rejected_resolution_test(database_url: String) -> Nil {
   |> should.equal(Ok(postgres.ResolutionApplied(job.Succeeded)))
 }
 
-fn run_nul_output_test(database_url: String) -> Nil {
+pub fn postgres_nul_output_ends_runtime_failed_without_retry_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let queue_name = "encoder-rejection-nul-output-" <> suffix
@@ -392,7 +347,8 @@ fn run_nul_output_test(database_url: String) -> Nil {
 /// PostgreSQL refuses with `22021`. The acknowledgement keeps the handler's
 /// disposition with a Grind-authored description instead of retrying a
 /// write that can never commit.
-fn run_nul_discard_reason_test(database_url: String) -> Nil {
+pub fn postgres_nul_discard_reason_keeps_the_disposition_test() {
+  use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
   let suffix = int.to_string(unique_test_run_id())
   let queue_name = "encoder-rejection-nul-discard-" <> suffix

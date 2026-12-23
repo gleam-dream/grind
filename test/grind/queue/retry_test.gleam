@@ -12,7 +12,8 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{RetryPolicyInvoked}
 import grind/support/queue_timing.{database_time_milliseconds}
 import grind/support/worker_failure.{
@@ -21,33 +22,9 @@ import grind/support/worker_failure.{
 import one_shot
 import pog
 
-pub fn postgres_business_failure_is_scheduled_before_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_business_retry_test(database_url)
-  }
-}
-
 pub fn postgres_default_retry_backoff_is_persisted_at_database_time_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_default_retry_backoff_test(database_url)
-  }
-}
-
-pub fn postgres_retry_delay_maximum_commits_without_precision_loss_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_retry_delay_maximum_test(database_url)
-  }
-}
-
-fn run_default_retry_backoff_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "default-retry-input-v1",
@@ -117,12 +94,9 @@ fn run_default_retry_backoff_test(database_url: String) -> Nil {
   queue.process_one(consumer) |> should.equal(Ok(False))
 }
 
-fn run_retry_delay_maximum_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_retry_delay_maximum_commits_without_precision_loss_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "maximum-delay-input-v1",
@@ -201,19 +175,8 @@ fn database_time_microseconds(connection: pog.Connection) -> Int {
 }
 
 pub fn postgres_retry_policy_can_decline_without_an_error_codec_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_retry_declined_without_error_codec_test(database_url)
-  }
-}
-
-fn run_retry_declined_without_error_codec_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "retry-declined-input-v1",
@@ -332,12 +295,9 @@ fn run_retry_declined_without_error_codec_test(database_url: String) -> Nil {
   ])
 }
 
-fn run_business_retry_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_business_failure_is_scheduled_before_retry_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "business-retry-input-v1",

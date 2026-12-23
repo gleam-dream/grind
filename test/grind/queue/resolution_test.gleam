@@ -14,25 +14,16 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{WorkerInvoked}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import pog
 
 pub fn postgres_uncertain_replay_requires_audited_resolution_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_uncertain_resolution_test(database_url)
-  }
-}
-
-fn run_uncertain_resolution_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("resolve-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -155,18 +146,8 @@ fn run_uncertain_resolution_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_resolution_command_binds_typed_payload_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_resolution_payload_test(database_url)
-  }
-}
-
-fn run_resolution_payload_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "resolution-payload-input-v1",
@@ -246,13 +227,7 @@ fn run_resolution_payload_test(database_url: String) -> Nil {
 /// `Error(ReconciliationNotRequired)` — and only one resolution row and one
 /// state transition (one redelivery) must exist.
 pub fn postgres_resolution_concurrent_same_outcome_applied_once_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_resolution_concurrent_test(database_url)
-  }
-}
-
-fn run_resolution_concurrent_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   use entries <- with_unique_databases(database_url, [
     "grind_resolution_concurrent_a_" <> suffix,

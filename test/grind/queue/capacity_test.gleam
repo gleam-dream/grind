@@ -12,8 +12,9 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/support/job_state.{job_finished_at_ms, wait_for_job_state}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{CapacityWorkerStarted}
@@ -24,25 +25,8 @@ import pog
 import sinal
 
 pub fn postgres_consumer_enforces_configured_capacity_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_consumer_capacity_test(database_url)
-  }
-}
-
-pub fn postgres_automatic_consumer_fills_only_available_slots_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_automatic_consumer_capacity_test(database_url)
-  }
-}
-
-fn run_consumer_capacity_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("capacity-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -137,12 +121,9 @@ fn run_consumer_capacity_test(database_url: String) -> Nil {
   postgres.state(database, third_handle) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_automatic_consumer_capacity_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_consumer_fills_only_available_slots_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "auto-capacity-input-v1",
@@ -219,21 +200,8 @@ fn run_automatic_consumer_capacity_test(database_url: String) -> Nil {
 /// `active` was fully empty, so free capacity went unused for as long as any
 /// one attempt kept running.
 pub fn postgres_automatic_consumer_polls_while_capacity_free_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_consumer_polls_while_capacity_free_test(database_url)
-  }
-}
-
-fn run_automatic_consumer_polls_while_capacity_free_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "auto-free-capacity-input-v1",
@@ -303,16 +271,6 @@ fn run_automatic_consumer_polls_while_capacity_free_test(
   |> should.equal(True)
 }
 
-pub fn postgres_automatic_consumer_drains_backlog_without_per_interval_ceiling_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_consumer_drains_backlog_without_per_interval_ceiling_test(
-        database_url,
-      )
-  }
-}
-
 /// Oban-like automatic polling: with a backlog well beyond
 /// `maximum_concurrency` and a deliberately long `poll_interval`, every free
 /// slot keeps refilling as soon as a claim succeeds instead of waiting for
@@ -325,14 +283,9 @@ pub fn postgres_automatic_consumer_drains_backlog_without_per_interval_ceiling_t
 /// the test process's local wall clock or a blind sleep: `finished_at` on
 /// every one of the 50 rows is read back and compared against a `t0`
 /// timestamp read from the same database connection right after submission.
-fn run_automatic_consumer_drains_backlog_without_per_interval_ceiling_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_consumer_drains_backlog_without_per_interval_ceiling_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "auto-backlog-drain-input-v1",
@@ -483,14 +436,6 @@ fn max_finished_at_ms_for_queue(
   })
 }
 
-pub fn postgres_automatic_consumer_waits_full_interval_when_idle_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_consumer_waits_full_interval_when_idle_test(database_url)
-  }
-}
-
 /// Companion to the backlog-drain fix above: an idle automatic consumer
 /// (no due job at all) must still back off to the full `poll_interval`
 /// between claim attempts rather than busy-looping now that a successful
@@ -499,14 +444,9 @@ pub fn postgres_automatic_consumer_waits_full_interval_when_idle_test() {
 /// `Poll` tick — not immediately (which a busy loop would do) and not many
 /// intervals later either — measured from the database's own clock on both
 /// ends (submission and `finished_at`).
-fn run_automatic_consumer_waits_full_interval_when_idle_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_consumer_waits_full_interval_when_idle_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "auto-idle-wait-input-v1",
@@ -562,14 +502,6 @@ fn run_automatic_consumer_waits_full_interval_when_idle_test(
   should.be_true(elapsed < 2 * poll_interval_ms)
 }
 
-pub fn postgres_automatic_fill_does_not_hot_loop_on_claim_error_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_fill_does_not_hot_loop_on_claim_error_test(database_url)
-  }
-}
-
 /// Regression coverage for the `FillSlots`-message refactor
 /// (`fill_automatic_slots`/`request_fill`): a
 /// claim that fails outright (not merely "found nothing") must still yield
@@ -587,14 +519,9 @@ pub fn postgres_automatic_fill_does_not_hot_loop_on_claim_error_test() {
 /// stay at `poll_count + 1` (the immediate startup poll, plus one more per
 /// `Poll` timer tick) — never noticeably higher, which is what a hot loop
 /// would produce.
-fn run_automatic_fill_does_not_hot_loop_on_claim_error_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_fill_does_not_hot_loop_on_claim_error_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "fill-hot-loop-input-v1",
@@ -694,21 +621,11 @@ type BatchClaimObservation {
 /// statements counted before the capacity sample that reports eight active
 /// attempts are exactly the statements that filled those slots.
 pub fn postgres_automatic_consumer_claims_free_slots_in_one_statement_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_batch_claim_test(database_url)
-  }
-}
-
-fn run_batch_claim_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let queue_name =
     "consumer-capacity-batch-" <> int.to_string(unique_test_run_id())
   let slots = 8
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "batch-capacity-input-v1",

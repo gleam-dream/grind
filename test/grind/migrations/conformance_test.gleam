@@ -19,6 +19,8 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
+import grind/support/env.{with_url}
 import grind/support/migration_fixtures.{grind_catalog_digest}
 import pog
 import simplifile
@@ -319,11 +321,7 @@ fn run_cigogne_e2e_test(e2e_url: String, fresh_url: String) -> Nil {
   // exact same steps — cigogne's own real DDL execution produced the exact
   // same schema `migrate` itself would have, not merely "a schema that
   // happens to pass validation".
-  let assert Ok(fresh_validated) =
-    postgres.settings(fresh_url) |> postgres.validate
-  let assert Ok(fresh_database) = postgres.start(fresh_validated)
-  use <- exception.defer(fn() { postgres.close(fresh_database) })
-  let assert Ok(Nil) = postgres.migrate(fresh_database)
+  use fresh_database <- with_database(fresh_url)
   grind_catalog_digest(connection)
   |> should.equal(grind_catalog_digest(postgres.connection(fresh_database)))
 
@@ -477,13 +475,7 @@ fn await_migrate_waiting_on_cigogne(
 /// blocked by Cigogne's backend. Committing the test transaction releases
 /// Cigogne to finish, after which `migrate` re-reads v12 and skips it.
 pub fn cigogne_apply_serializes_with_concurrent_migrate_test() {
-  case cigogne_concurrent_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cigogne_concurrent_test(database_url)
-  }
-}
-
-fn run_cigogne_concurrent_test(database_url: String) -> Nil {
+  use database_url <- with_url(cigogne_concurrent_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
