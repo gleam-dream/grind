@@ -26,6 +26,7 @@ import grind/queue
 import grind/support/diagnostics
 import grind/support/env.{queue_database_url}
 import grind/support/observers.{detach}
+import grind/support/syncrep
 import grind/telemetry
 import grind/worker
 import pog
@@ -240,6 +241,51 @@ pub fn a_refused_row_never_asks_the_settlement_again_test() {
   drain(asked) |> list.length |> should.equal(1)
 }
 
+/// A stored answer is due because it is stored. A settlement clears the due
+/// time after its decision, and that must not hide the job from the settler.
+pub fn an_answer_without_a_due_time_is_still_ended_test() {
+  use observer <- with_database
+  let queue_name = unique("answer-due")
+  let table = rows_table(observer, queue_name)
+  let runs = process.new_subject()
+  let worker = discarding(queue_name, runs) |> ending_into(table)
+  let id = answered(observer, worker, table)
+  is_held(observer, id) |> should.be_false
+  change(observer, id, "settle_at = NULL")
+  repair(observer, table)
+
+  use _ <- polling(worker)
+  await_state(observer, id, "discarded", ended_within_ms)
+  count_rows(observer, table) |> should.equal(1)
+  drain(runs) |> list.length |> should.equal(1)
+}
+
+/// A newer node may store a cause that this one has never heard of. It must
+/// not guess how the job ends.
+pub fn an_unknown_cause_ends_nothing_test() {
+  use observer <- with_database
+  let queue_name = unique("answer-unknown")
+  let table = rows_table(observer, queue_name)
+  let runs = process.new_subject()
+  let worker = discarding(queue_name, runs) |> ending_into(table)
+  let id = answered(observer, worker, table)
+  is_held(observer, id) |> should.be_false
+  change(observer, id, "failure_cause = 'from_a_newer_grind', settle_at = NULL")
+  repair(observer, table)
+
+  use jobs <- polling(worker)
+  process.sleep(1000)
+  stored_state(observer, id) |> should.equal("executing")
+  let ended =
+    pog.transaction(postgres.connection(observer), fn(transaction) {
+      admin.end_answered_in(jobs, transaction, job_id: id)
+    })
+  let assert Error(pog.TransactionRolledBack(admin.Unavailable(_))) = ended
+  stored_state(observer, id) |> should.equal("executing")
+  count_rows(observer, table) |> should.equal(0)
+  drain(runs) |> list.length |> should.equal(1)
+}
+
 // -- 2. An answer whose code is gone ----------------------------------------------
 
 /// The older version of a rolling deploy knows the worker but not its ending.
@@ -349,6 +395,50 @@ pub fn a_receipt_reads_executing_until_the_job_ends_test() {
   await_state(observer, job.id(handle), "discarded", ended_within_ms)
   read() |> should.equal(job.Discarded)
   process.receive(acknowledged, within: 0) |> should.equal(Error(Nil))
+}
+
+/// The answer commits and its reply is lost. The receipt names the state the
+/// job will end in, but the event must say what the job is now.
+pub fn a_lost_reply_does_not_announce_the_end_test() {
+  use observer <- with_database
+  let connection = postgres.connection(observer)
+  syncrep.require_syncrep_cluster_configured(connection)
+  let queue_name = unique("answer-lost-reply")
+  let table = rows_table(observer, queue_name)
+  let #(acknowledged, attachment) =
+    diagnostics.capture(telemetry.acknowledged(), fn(metadata) {
+      metadata.ref.queue == queue_name
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  let started = process.new_subject()
+  let worker =
+    responding(queue_name, process.new_subject(), fn() {
+      let release = process.new_subject()
+      process.send(started, release)
+      let assert Ok(Nil) = process.receive(release, within: 5000)
+      worker.Discarded("nothing to import")
+    })
+    |> ending_into(table)
+  use _, handle <- running(worker)
+  let id = job.id(handle)
+  let assert Ok(release) = process.receive(started, within: 5000)
+  use <- exception.defer(syncrep.install_syncrep_reply_trigger(
+    connection,
+    "grind_test_stored_answer_reply_lost",
+    "grind_job_acknowledgements",
+    "NEW.job_id = " <> int.to_string(id),
+  ))
+
+  process.send(release, Nil)
+  let assert Ok(backend) =
+    syncrep.wait_for_syncrep_trigger_backend(connection, 300)
+  syncrep.terminate_backend(connection, backend) |> should.be_true
+
+  let assert Ok(#(_, event)) = process.receive(acknowledged, within: 10_000)
+  event.confirmation |> should.equal(telemetry.Reconciled)
+  event.committed_state |> should.equal(job.Executing)
+  repair(observer, table)
+  await_state(observer, id, "discarded", ended_within_ms)
 }
 
 // -- 4. A later cancellation ------------------------------------------------------
@@ -598,6 +688,15 @@ fn is_held(database: postgres.Database, id: Int) -> Bool {
     "attempt_owner IS NOT NULL OR lease_expires_at IS NOT NULL",
     decode.bool,
   )
+}
+
+fn change(database: postgres.Database, id: Int, columns: String) -> Nil {
+  let assert Ok(pog.Returned(count: 1, ..)) =
+    pog.query(
+      "UPDATE grind_jobs SET " <> columns <> " WHERE id = " <> int.to_string(id),
+    )
+    |> pog.execute(on: postgres.connection(database))
+  Nil
 }
 
 fn read(
