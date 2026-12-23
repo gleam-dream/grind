@@ -1,0 +1,50 @@
+# Store a job's answer before its ending
+
+<a id="adr-0026"></a>
+
+## Decision
+
+- A job ends without success in two steps. One statement stores the **answer**: the cause, the error and the bare reason. One statement, `finish`, ends the job with the stored answer. Both live in `src/grind/internal/answer.gleam`, and every way to end a job without success goes through them, except `contract_mismatch` at a claim.
+- A stored answer is a row in state `executing` without an owner. No other row has that form, because a claim always writes an owner. The answer is due because it is stored: `settle_at` only postpones the next try.
+- For a worker without an ending, both statements run in one transaction. For a worker with one (`worker.with_ending`), the attempt or the settlement stores the answer and is done, and its slot is free. The settler of the queue then runs the function and `finish` in one transaction.
+- A try that refuses, crashes or hangs commits nothing and is repeated after one lease, doubling up to the larger of one hour and one lease. Neither the handler nor the settlement runs for it.
+- The rule of [ADR-0024](0024-keep-a-completed-attempts-result-over-a-pending-cancellation.md) is written once, in the store statement. A cancellation after that changes nothing and returns `CancellationRequested`.
+- Only `answer.read` makes a stored answer from a row. It fails for a cause it does not know and for columns no answer has, so an answer of a newer Grind waits for a node that can read it.
+- `ended.Cause` carries its data: the typed error, the snooze count, the reason, or who cancelled. The error is read back from storage. A worker with an ending decodes each error it encodes before storing it, and one that does not read back is a refused result.
+- A settlement's `ConfirmFailure` stores its answer in its own commit and runs the ending as an attempt's failure does. The ending gets `SettledAsFailed`, with whether a cancellation was pending.
+- Several endings of one worker compose, in order, in one transaction.
+- Both of the settler's takes compare the job's whole contract: worker, version and codec versions.
+- No ending runs when a person ends the job, by cancelling one that waits or through `grind/admin`. `admin.end_answered_in` ends a job with its stored answer in the operator's transaction, when no node can run its ending.
+- `acknowledged` and `resolved` say `Executing` while the answer waits, also when a receipt proves it. `[grind, job, ended]` says that the job is over. `[grind, diagnostic, unrunnable_jobs]` reports answers that a node cannot end.
+- There is no migration and no schema change.
+- This replaces [ADR-0025](0025-write-with-a-jobs-ending-in-its-acknowledgement.md), except for the conditions the function runs under: `READ COMMITTED` pinned by the first statement, the application's `search_path`, the check that the transaction is still Grind's, the storage deadline, and the job's row locked before the application's.
+
+## Rationale
+
+- A handler's answer is known once. ADR-0025 committed it together with the application's rows, so a refused row threw the answer away, and after one to two leases the work ran again. With replays allowed, a row that is always refused ran the handler once per replay. A stored answer cannot be lost that way.
+- `executing` already means "not over" to every reader. A state of its own would break each caller that matches on the states, and need a migration.
+- One statement that stores and one that ends leave no second place that could apply the cancellation rule or name a final state differently.
+- The function's own process has no link to the settler. The function may start linked processes, and a crash of one must end that try and not the settler, which serves the other jobs of the queue.
+
+## Trade-offs
+
+- A failure of a worker without an ending costs one more statement in its transaction. In three rounds of 10,000 jobs the difference was smaller than the noise.
+- The rows of an ending commit shortly after the answer, not with it. Until then the job is `executing`, which is true.
+- An ending that always refuses keeps its job `executing` until the function is fixed or an operator ends the job. There is no limit after which the job turns `uncertain`: that would ask an operator for a decision that already exists.
+- A node that registers the worker without the ending ends the jobs it runs or settles without the application's rows. Grind does not check this. `worker.with_ending` documents the choice when adding an ending.
+- A function that sends `COMMIT` keeps the writes before it while the job does not end, and the next try writes them again. The function's documentation forbids it.
+- Every consumer that polls on its own runs a settler, for the report on answers nobody ends.
+- While the whole database is down nothing can be stored. The attempt keeps its answer in memory and repeats the acknowledgement, as before.
+
+## Alternatives
+
+- **Run the ending for every way a job ends.** Rejected for now: a caller that cancels, a submit-only node and an operator do not know whether the worker has an ending, so that fact would have to be stored. A flag on the job set at its claim closes none of the paths fully, needs a schema version, and would make a cancelled job wait for a node with its unique key taken.
+- **A `CHECK` constraint on a stored answer.** Not adopted: it needs the same migration, and would make each new cause one.
+- **Read the cause back into `cancelled` when it is unknown.** Rejected: it would end a job with an answer nobody gave.
+- **Causes without data and accessors beside them,** as in ADR-0025. Rejected: which accessor holds something depended on the cause, a rule every caller had to remember. A new cause breaks a match either way.
+
+## Evidence
+
+- `test/grind/ending/stored_answer_test.gleam` drives a running queue: for each failing cause a refused row leaves the answer waiting, a later try ends the job with its row, and the handler ran once. It also covers a settlement's answer, an unknown cause, a node without the ending, a lost reply, a later cancellation and the operator's command. All 19 tests failed before this decision was built.
+- `test/grind/ending/ending_test.gleam` runs one try at a time: each cause with its data, each failure of the function, and lost commit replies.
+- `test/grind/ending/settler_test.gleam` covers composed endings, the events, the report, `admin.settle_due` and `testing.drain`. It checks that a job ends with the same row whether its answer waited or not.

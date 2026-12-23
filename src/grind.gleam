@@ -1387,8 +1387,10 @@ fn describe_decode_error(error: json.DecodeError) -> String {
 pub type CancelResult {
   /// The job had not started; it is cancelled.
   CancelledBeforeRun
-  /// The job is running. Its handler's `worker.cancellation` fires at the
-  /// attempt's next lease renewal. If the handler still returns
+  /// The job is running, or its answer waits for its ending
+  /// (`worker.with_ending`). An answer that is stored stays: nothing changes,
+  /// and the job ends with that answer. A running handler's
+  /// `worker.cancellation` fires at the attempt's next lease renewal. If the handler still returns
   /// `Succeeded`, or Grind refuses the result it returned (`Failed` with
   /// `RuntimeFailure`), that outcome commits and the request lapses: the
   /// handler ran to its end, and cancelling cannot undo it. A handler that
@@ -1418,6 +1420,12 @@ pub type CancelError {
 /// running job's handler is told through `worker.cancellation`. An uncertain
 /// job retains its evidence and records intent, including on repeated calls.
 /// Cancellation does not prove that an external effect was prevented.
+///
+/// Cancelling a job that waits runs no ending function
+/// (`worker.with_ending`), so a row of yours still says that the work is
+/// pending. Write it after this returns `CancelledBeforeRun` or
+/// `AlreadyCancelled`. If your process can stop in between, call `cancel`
+/// again and then write it.
 pub fn cancel(
   grind: Grind,
   handle: JobHandle(input, output, error),

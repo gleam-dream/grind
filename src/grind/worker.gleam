@@ -474,6 +474,8 @@ pub fn with_abandonment(
 ///   a later take retries only if the job is still due.
 /// - `ConfirmFailure` on a worker without an error codec ends the job as a
 ///   failure with no stored error, as the handler's own `Failed` does.
+///   When the worker has an ending (`with_ending`), the failure is stored and
+///   the job ends with the ending's rows in a later commit.
 ///   `AuthorizeReplay` while a cancellation is pending declines the job for
 ///   an operator and rolls back what `settle` wrote, follow-up jobs
 ///   included, so check `abandoned.cancellation_requested` first. Bound
@@ -485,7 +487,8 @@ pub fn with_abandonment(
 /// - The decision is recorded as a resolution with the id
 ///   `grind-settlement:<job id>:<attempt id>`; do not use that prefix for
 ///   your own resolution ids.
-/// - A consumer that polls on its own settles due jobs once per poll
+/// - A node settles a job only when it registers the same worker, version and
+///   codec versions. A consumer that polls on its own does so once per poll
 ///   interval. Where consumers are polled by hand or not at all, call
 ///   `admin.settle_due`. Test the function itself with
 ///   `grind/testing.abandoned`.
@@ -530,50 +533,72 @@ pub fn with_settlement(
 /// Writes the application's own rows in the transaction that ends the
 /// worker's job without success, so both commit or neither does.
 ///
-/// An attempt ends its job without success when the handler returns
-/// `Discarded` or `Cancelled`, when it fails and is not retried, when it
-/// snoozes past the limit, when a cancellation is pending and it does not
-/// succeed, and when Grind refuses its output or error. Grind then calls
-/// `write` with the open transaction and what is ending (`grind/ended`). It
-/// does not call it for a success, a retry or a snooze, for an input the
-/// worker cannot decode, or where no attempt ends the job: a cancellation of
-/// a job that is not running, a settlement and an operator's resolution.
+/// When the handler or the settlement answers without success, Grind first
+/// stores that answer. The queue's settler then calls `write` with an open
+/// transaction and the job (`grind/ended`), and ends the job in the same
+/// commit. Until then the job is `Executing`. **Neither the handler nor the
+/// settlement runs again because `write` refuses.**
+///
+/// It runs for every `ended.Cause`: the last attempt, a declined retry, the
+/// snooze limit, a result Grind refuses, a discard, a cancellation of a job
+/// that ran, and a settlement's `ConfirmFailure`. It does not run for a success,
+/// a retry or a snooze, nor in these cases:
+///
+/// - **A person ends the job,** by cancelling one that waits or through
+///   `grind/admin`. Your row then still says what it said before, usually that
+///   the work is pending, although no job will do it. Whoever ends the job must
+///   write the row, or something of yours must look for such rows.
+/// - **The stored input does not decode,** or the job ends
+///   `ContractMismatch`. The function needs the decoded input.
+/// - **A node whose worker has no ending runs or settles the job.** Adding an
+///   ending to a worker that is already deployed: keep its version, and until
+///   the last old node stops, a job that fails on an old node, or that an old
+///   node settles, ends without your row. Or give it a new version, and jobs
+///   queued under the old version wait until a node registers that version.
+///   Grind does not check this.
 ///
 /// `write` runs under the application's `search_path` (on a runtime built
 /// from a database URL, Grind's own schema, so qualify your tables) and
 /// `READ COMMITTED`, with the job's row locked, within the storage deadline:
 ///
-/// - Write only on `transaction`. **`write` may run more than once** for one
-///   ending; every run but the committed one is rolled back, and an effect
-///   outside the transaction is not. Submit a follow-up job with
-///   `grind.submit_in` for anything else, such as a message or an event.
+/// - Write only on `transaction`. **`write` may run more than once**; every
+///   run but the committed one is rolled back, and an effect outside the
+///   transaction is not. Submit a follow-up job with `grind.submit_in` for
+///   anything else, such as a message or an event.
 /// - Do not commit, roll back or change the session. Grind refuses a
 ///   transaction that `write` ended or replaced. A `COMMIT` inside `write`
-///   commits the ending with the writes made before it.
+///   keeps the writes made before it, the job does not end, and the next try
+///   writes them again.
 /// - The job's row is locked first and yours after it. A transaction that
-///   locks your row and then this running job's takes them in the opposite
-///   order and can deadlock with it; PostgreSQL ends one of the two.
-/// - Return `Error(reason)` to refuse. Nothing commits, and the attempt
-///   tries the ending again, a third of the queue's lease later, without
-///   running the handler. A crash, a failed statement and a `write` that
-///   outlives the storage deadline do the same. Each reports
-///   `telemetry.ending_failed`, which carries the kind of failure and not
-///   `reason`.
-/// - A refusal that lasts one to two leases loses the attempt. The job is
-///   then an abandoned one: `ReplayAfterLeaseExpiry` **runs the handler
-///   again**, and `HoldUncertain` holds the job `uncertain` for
-///   `with_settlement` or an operator, although its result was known.
+///   locks your row and then this job's takes them in the opposite order and
+///   can deadlock with it; PostgreSQL ends one of the two.
+/// - Return `Error(reason)` to refuse. Nothing commits, and Grind tries again
+///   after one lease of the queue, doubling up to the larger of one hour and
+///   one lease. A crash, a failed statement, a refusal at `COMMIT` and a
+///   `write` that outlives the storage deadline do the same. Each reports
+///   `telemetry.ending_failed` with the kind of failure and not `reason`.
 ///
-/// The handler's process hands `write`, with everything it captures, to the
-/// attempt when the handler returns. Test the function itself with
-/// `grind/testing.ended`.
+/// A second `with_ending` adds to the first: both run in that order in the one
+/// transaction.
+///
+/// The worker needs an error codec, which must read back what it encodes. An
+/// error that it cannot read back ends the job as `ResultRefused`, at any
+/// attempt. For a settlement, such an error declines the job, which stays
+/// uncertain for an operator.
+///
+/// A node ends an answer only when it registers the same worker, version and
+/// codec versions with an ending. `telemetry.unrunnable_jobs` reports answers
+/// that a node cannot end. When no node can, use `admin.end_answered_in`. Where
+/// consumers are polled by hand or not at all, call `admin.settle_due`. Test the
+/// function itself with `grind/testing.ended`.
 ///
 /// ```gleam
 /// worker.responding("invoice.import", input:, output:, handle: import)
+/// |> worker.with_error_codec(import_error_codec)
 /// |> worker.with_ending(fn(transaction, job) {
 ///   pog.query("UPDATE imports SET set_aside = $2 WHERE id = $1")
 ///   |> pog.parameter(pog.int(ended.input(job)))
-///   |> pog.parameter(pog.text(ended.reason(job)))
+///   |> pog.parameter(pog.text(describe(ended.cause(job))))
 ///   |> pog.execute(on: transaction)
 ///   |> result.replace(Nil)
 ///   |> result.map_error(string.inspect)

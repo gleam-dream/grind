@@ -216,7 +216,7 @@ The [runnable transaction example](examples/usage/src/grind_usage/transactions.g
 
 ## Writing with a job's ending
 
-A job that ends without success often has a row of the application's to set aside with it. Written by the handler, that row commits before the job does, so a crash between the two leaves them disagreeing, and a last attempt, a cancellation or a refused output is decided only after the handler returned. `worker.with_ending` gives the worker a function that Grind runs inside the transaction that ends the job:
+A job that ends without success often has a row of the application's to set aside with it. Written by the handler, that row commits before the job does, so a crash between the two leaves them disagreeing, and a last attempt, a cancellation or a refused output is decided only after the handler returned. `worker.with_ending` gives the worker a function that Grind runs inside the transaction that ends the job. The cause carries what is known about it, such as the error:
 
 <!-- prettier-ignore-start -->
 
@@ -228,7 +228,25 @@ worker.responding(
   output: id(),
   handle: fn(_context, _id) { worker.Discarded("the invoice has no lines") },
 )
+|> worker.with_error_codec(text())
 |> worker.with_ending(set_aside(imports))
+```
+
+<!-- snips: examples/usage/src/grind_usage/endings.gleam#describe-cause -->
+```gleam
+fn describe(cause: ended.Cause(String)) -> String {
+  case cause {
+    ended.BudgetExhausted(error)
+    | ended.RetryDeclined(error)
+    | ended.SettledAsFailed(error:, ..) -> error
+    ended.SnoozeLimitReached(reason:, ..)
+    | ended.ResultRefused(reason)
+    | ended.Discarded(reason)
+    | ended.Cancelled(ended.ByHandler(reason)) -> reason
+    ended.Cancelled(ended.ByCaller) -> "cancelled"
+  }
+}
+
 ```
 
 <!-- snips: examples/usage/src/grind_usage/endings.gleam#set-aside -->
@@ -236,7 +254,7 @@ worker.responding(
 fn(transaction, job) {
   pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
   |> pog.parameter(pog.int(ended.input(job)))
-  |> pog.parameter(pog.text(ended.reason(job)))
+  |> pog.parameter(pog.text(describe(ended.cause(job))))
   |> pog.execute(on: transaction)
   |> result.replace(Nil)
   |> result.map_error(string.inspect)
@@ -245,11 +263,13 @@ fn(transaction, job) {
 
 <!-- prettier-ignore-end -->
 
-The write and the ending commit together or not at all.
+The write and the end of the job commit together or not at all.
 
-- Grind calls it when an attempt ends its job `discarded`, `cancelled` or failed. It does not call it for a success, or for a job no attempt ends: one cancelled while it waits, settled or resolved by an operator.
+- **Your work does not run again because the write fails.** Grind first stores what the handler or the settlement answered. The queue's settler then runs the function and ends the job in one commit. If the function refuses or crashes, only that step is tried again, after one lease and then less often. Until it succeeds the job is `Executing`.
+- It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
-- Returning `Error` rolls the transaction back, and the attempt tries again without running the handler. After one to two leases of refusals the attempt is lost: `ReplayAfterLeaseExpiry` then runs the handler again, and `HoldUncertain` holds the job. `telemetry.ending_failed` reports each refusal.
+- `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.
+- Give the worker a new version when you add an ending to one that is already deployed, or accept that jobs which older nodes end during the deploy have no row.
 - Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
 ## When a job is left uncertain

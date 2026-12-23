@@ -52,7 +52,8 @@ pub type State {
   Scheduled
   /// Failed and waiting to retry.
   Retryable
-  /// Claimed by a consumer and running.
+  /// Claimed by a consumer and running, or answered and waiting for its
+  /// worker's ending (see `grind/worker.with_ending`).
   Executing
   Succeeded
   /// Failed terminally: attempts ran out, the retry policy declined, or the

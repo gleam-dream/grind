@@ -4,7 +4,7 @@
 import gleam/dynamic/decode
 import gleam/io
 import gleam/json
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -20,14 +20,34 @@ fn id() -> worker.Codec(Int) {
   worker.codec(worker.infallible(json.int), decode.int)
 }
 
+fn text() -> worker.Codec(String) {
+  worker.codec(worker.infallible(json.string), decode.string)
+}
+
+// snips-start: describe-cause
+fn describe(cause: ended.Cause(String)) -> String {
+  case cause {
+    ended.BudgetExhausted(error)
+    | ended.RetryDeclined(error)
+    | ended.SettledAsFailed(error:, ..) -> error
+    ended.SnoozeLimitReached(reason:, ..)
+    | ended.ResultRefused(reason)
+    | ended.Discarded(reason)
+    | ended.Cancelled(ended.ByHandler(reason)) -> reason
+    ended.Cancelled(ended.ByCaller) -> "cancelled"
+  }
+}
+
+// snips-end: describe-cause
+
 fn set_aside(
   imports: String,
-) -> fn(pog.Connection, ended.Ended(Int, Nil)) -> Result(Nil, String) {
+) -> fn(pog.Connection, ended.Ended(Int, String)) -> Result(Nil, String) {
   // snips-start: set-aside
   fn(transaction, job) {
     pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
     |> pog.parameter(pog.int(ended.input(job)))
-    |> pog.parameter(pog.text(ended.reason(job)))
+    |> pog.parameter(pog.text(describe(ended.cause(job))))
     |> pog.execute(on: transaction)
     |> result.replace(Nil)
     |> result.map_error(string.inspect)
@@ -38,7 +58,7 @@ fn set_aside(
 fn import_invoice(
   queue: String,
   imports: String,
-) -> worker.Worker(Int, Int, Nil) {
+) -> worker.Worker(Int, Int, String) {
   // snips-start: declare-ending
   worker.responding(
     "invoice.import",
@@ -46,6 +66,7 @@ fn import_invoice(
     output: id(),
     handle: fn(_context, _id) { worker.Discarded("the invoice has no lines") },
   )
+  |> worker.with_error_codec(text())
   |> worker.with_ending(set_aside(imports))
   // snips-end: declare-ending
   |> worker.with_queue(queue)
@@ -78,10 +99,7 @@ pub fn run(url: String) -> Nil {
       job_id: 1,
       input: 8,
       attempt: 20,
-      cause: ended.BudgetExhausted,
-      error: None,
-      reason: "the provider refused the file",
-      description: "the provider refused the file",
+      cause: ended.BudgetExhausted("the provider refused the file"),
     )
   let assert Ok(Nil) = pog.transaction(db, set_aside(imports)(_, job))
   let assert Some("the provider refused the file") = reason(db, imports, 8)

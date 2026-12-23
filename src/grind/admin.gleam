@@ -88,8 +88,8 @@ pub type JobSummary {
 
 /// The settlement mark of a job that an abandoned attempt left uncertain
 /// (see `grind/worker.with_settlement`), or the tries to end an `Executing` job
-/// whose answer is stored (see `grind/worker.with_ending`). Read it with `mark_attempt_id`,
-/// `mark_due_at` and `mark_tries`.
+/// whose answer is stored (see `grind/worker.with_ending`). Read it with
+/// `mark_attempt_id`, `mark_due_at` and `mark_tries`.
 pub opaque type SettlementMark {
   SettlementMark(attempt_id: Int, due_at: Option(Timestamp), tries: Int)
 }
@@ -631,7 +631,9 @@ pub type AcknowledgementReceipt {
 
 /// Reads the receipt of the acknowledgement `command_id`, from a
 /// `[grind, job, acknowledged]` event or a diagnostic, to settle whether it
-/// committed.
+/// committed. While the answer waits for its worker's ending
+/// (`grind/worker.with_ending`), `committed_state` is `Executing` without a
+/// cause, because the job is not over.
 pub fn reconcile_acknowledgement(
   grind: Grind,
   handle: JobHandle(input, output, error),
