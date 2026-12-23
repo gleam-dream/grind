@@ -1166,17 +1166,19 @@ fn run_acknowledgement(
       store.transaction_measured(connection, acknowledge_in(_, None))
       |> observe
     Some(write) -> {
-      let end = end_with(database, claim, execution, proposal, write)
       let acknowledged =
         application_write.run_linked(
           within: postgres.statement_deadline_ms(database) + 1000,
           transaction: fn(committing) {
             use transaction <- store.transaction_measured(connection)
-            use Nil <- result.try(
-              ending.pin_isolation(transaction)
+            use open <- result.try(
+              application_write.open(transaction)
               |> result.map_error(postgres.QueueAckFailed),
             )
-            use commit <- result.map(acknowledge_in(transaction, Some(end)))
+            use commit <- result.map(acknowledge_in(
+              transaction,
+              Some(end_with(database, claim, execution, proposal, write, open)),
+            ))
             // From here COMMIT may be sent: an acknowledgement ended after
             // this point has an unknown outcome, not a failed one.
             process.send(committing, Nil)
@@ -1298,13 +1300,14 @@ fn end_with(
   execution: worker.Execution,
   proposal: attempt_acknowledgement.AckProposal,
   write: worker.BoundEnding,
+  open: application_write.Open,
 ) -> attempt_acknowledgement.End {
-  fn(transaction, committed_state, description) {
+  fn(committed_state, description) {
     case ended_cause(committed_state, execution) {
       None -> Ok(Nil)
       Some(cause) ->
         ending.run(
-          transaction,
+          open,
           postgres.installation(database),
           postgres.statement_deadline_ms(database),
           write,

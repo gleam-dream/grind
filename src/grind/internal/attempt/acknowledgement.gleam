@@ -146,7 +146,7 @@ fn reconcile_unknown_ack(
 /// given the state and description the job's row now has. It does nothing
 /// for a state that is no ending of its worker's.
 pub type End =
-  fn(pog.Connection, String, Option(String)) -> Result(Nil, ending.Failure)
+  fn(String, Option(String)) -> Result(Nil, ending.Failure)
 
 /// Commits `proposal` under the attempt's fence with its receipt. `end` runs
 /// between the two writes: after the fenced update, so a stale attempt never
@@ -398,7 +398,7 @@ pub fn acknowledge_transaction(
               case end {
                 None -> insert()
                 Some(end) ->
-                  case end(connection, committed_state, committed_description) {
+                  case end(committed_state, committed_description) {
                     Error(failure) -> Error(postgres.QueueEndingFailed(failure))
                     Ok(Nil) -> insert() |> result.map_error(after_ending)
                   }

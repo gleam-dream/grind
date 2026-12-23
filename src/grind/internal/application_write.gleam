@@ -1,14 +1,18 @@
 //// Runs a function of the application inside a transaction of Grind's: a
 //// declared settlement or a worker's ending. The function gets the
-//// application's `search_path`, Grind checks afterwards that the
-//// transaction is still its own, and the whole transaction runs in a linked
-//// process with a deadline, so a function that hangs does not hold its
-//// caller.
+//// application's `search_path` under `READ COMMITTED`, Grind checks
+//// afterwards that the transaction is still its own, and the whole
+//// transaction runs in a linked process with a deadline, so a function that
+//// hangs does not hold its caller.
 
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
+import grind/internal/job
+import grind/internal/postgres/resolution_transaction
+import grind/internal/sql
 import grind/internal/store
 import pog
 
@@ -60,8 +64,55 @@ fn sent(committing: process.Subject(Nil)) -> Bool {
   process.receive(committing, within: 0) == Ok(Nil)
 }
 
-/// The id of the open transaction, for `still_open`.
-pub fn transaction_id(
+/// A transaction pinned to `READ COMMITTED`, the only kind `call` runs a
+/// function in.
+pub opaque type Open {
+  Open(transaction: pog.Connection, id: String)
+}
+
+/// Pins the transaction to `READ COMMITTED`, which the function may rely on
+/// and `grind.submit_in` requires, even where a pooler dropped the startup
+/// parameter that pins the session. Must be the transaction's first call.
+pub fn open(transaction: pog.Connection) -> Result(Open, pog.QueryError) {
+  use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
+  use id <- result.map(transaction_id(transaction))
+  Open(transaction:, id:)
+}
+
+/// Why the transaction of a `call` must roll back.
+pub type CallError(error) {
+  /// The function returned this error.
+  Returned(error)
+  /// One of its statements failed and it went on as if it had not.
+  Aborted
+  /// It ended the transaction, or replaced it with another.
+  Ended
+  /// A statement of Grind's around the function failed.
+  StorageFailed(reason: String)
+}
+
+/// Runs `function` under the application's `search_path`, checks that the
+/// transaction is still the one `open` pinned, and scopes it to Grind again.
+/// An error the function returns wins over what it did to the transaction.
+pub fn call(
+  open: Open,
+  installation: job.Installation,
+  deadline_ms: Int,
+  function: fn(pog.Connection) -> Result(a, error),
+) -> Result(a, CallError(error)) {
+  let Open(transaction:, id:) = open
+  use Nil <- result.try(
+    enter_application(transaction)
+    |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
+  )
+  use value <- result.try(function(transaction) |> result.map_error(Returned))
+  use Nil <- result.try(still_open(transaction, id))
+  resolution_transaction.enter(transaction, installation, deadline_ms)
+  |> result.replace(value)
+  |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) })
+}
+
+fn transaction_id(
   transaction: pog.Connection,
 ) -> Result(String, pog.QueryError) {
   pog.query("SELECT pg_current_xact_id()::text")
@@ -78,7 +129,7 @@ pub fn transaction_id(
 /// Sets the application's `search_path`, saved by the managed checkout,
 /// for the rest of the transaction. A pool Grind owns alone has none, and
 /// the function sees Grind's schema.
-pub fn enter_application(
+fn enter_application(
   transaction: pog.Connection,
 ) -> Result(Nil, pog.QueryError) {
   case application_search_path() {
@@ -91,19 +142,10 @@ pub fn enter_application(
   }
 }
 
-/// What a function did to the transaction it was given.
-pub type Broken {
-  /// One of its statements failed and it went on as if it had not.
-  Aborted
-  /// It ended the transaction, or replaced it with another.
-  Ended
-}
-
-/// Checks that the transaction `id` names is still open and usable.
-pub fn still_open(
+fn still_open(
   transaction: pog.Connection,
   id: String,
-) -> Result(Nil, Broken) {
+) -> Result(Nil, CallError(error)) {
   case transaction_id(transaction) {
     Ok(current) if current == id -> Ok(Nil)
     Error(pog.PostgresqlError(code: "25P02", ..)) -> Error(Aborted)

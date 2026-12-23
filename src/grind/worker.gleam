@@ -454,8 +454,8 @@ pub fn with_abandonment(
 /// The queue's consumer calls `settle` with an open transaction on the
 /// runtime's pool and the abandoned job (`grind/abandoned`). It runs under
 /// the application's `search_path` (on a runtime built from a database URL,
-/// Grind's own schema, so qualify your tables), with the job's row locked,
-/// within the storage deadline:
+/// Grind's own schema, so qualify your tables) and `READ COMMITTED`, with the
+/// job's row locked, within the storage deadline:
 ///
 /// - Make only short database writes on `transaction`. Do not commit, roll
 ///   back or change its session.
