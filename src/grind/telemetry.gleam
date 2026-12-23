@@ -134,28 +134,18 @@ pub type AcknowledgedMetadata {
   )
 }
 
-/// How a job with an ending ended. It carries no text: reasons are the
-/// application's own words, which its ending function receives.
-pub type JobEndedCause {
-  JobBudgetExhausted
-  JobRetryDeclined
-  JobSettledAsFailed
-  JobSnoozeLimitReached
-  JobResultRefused
-  JobDiscarded
-  JobCancelled
-}
-
 /// `[grind, job, ended]` metadata: a job whose worker has an ending
 /// (`worker.with_ending`) is over, and the rows its ending wrote are
 /// committed. `attempt` is the job's last attempt and `ending_try` the try
-/// that ended it, from 1.
+/// that ended it, from 1. `failure_cause` is why a handler's failure was its
+/// last one, as in `acknowledged`; it is `None` for every other end, also when a
+/// settlement confirmed the failure, which the job's `resolved` event says.
 pub type JobEndedMetadata {
   JobEndedMetadata(
     ref: JobRef,
     attempt: AttemptRef,
     final_state: job.State,
-    cause: JobEndedCause,
+    failure_cause: Option(job.TerminalCause),
     ending_try: Int,
   )
 }
@@ -758,21 +748,9 @@ fn ended_metadata_fields() -> fields.Fields(JobEndedMetadata) {
   use final_state <- fields.include(state_field("final_state"), get: fn(m) {
     m.final_state
   })
-  use cause <- fields.include(
-    fields.enum(
-      "cause",
-      [
-        JobBudgetExhausted,
-        JobRetryDeclined,
-        JobSettledAsFailed,
-        JobSnoozeLimitReached,
-        JobResultRefused,
-        JobDiscarded,
-        JobCancelled,
-      ],
-      job_ended_cause_to_string,
-    ),
-    get: fn(m) { m.cause },
+  use failure_cause <- fields.include(
+    fields.optional(failure_cause_field()),
+    get: fn(m) { m.failure_cause },
   )
   use ending_try <- fields.include(fields.int("ending_try"), get: fn(m) {
     m.ending_try
@@ -781,21 +759,9 @@ fn ended_metadata_fields() -> fields.Fields(JobEndedMetadata) {
     ref:,
     attempt:,
     final_state:,
-    cause:,
+    failure_cause:,
     ending_try:,
   ))
-}
-
-fn job_ended_cause_to_string(cause: JobEndedCause) -> String {
-  case cause {
-    JobBudgetExhausted -> "budget_exhausted"
-    JobRetryDeclined -> "retry_declined"
-    JobSettledAsFailed -> "settled_as_failed"
-    JobSnoozeLimitReached -> "snooze_limit_reached"
-    JobResultRefused -> "result_refused"
-    JobDiscarded -> "discarded"
-    JobCancelled -> "cancelled"
-  }
 }
 
 /// The `[grind, job, admitted]` event descriptor: one committed admission

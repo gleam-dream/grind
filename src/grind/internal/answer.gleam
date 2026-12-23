@@ -147,14 +147,13 @@ pub fn final_state(stored: Stored) -> job.State {
 }
 
 /// The `failure_cause` that the finished job and the attempt's receipt keep.
-pub fn final_cause(stored: Stored) -> Option(String) {
+pub fn final_cause(stored: Stored) -> Option(worker.BusinessFailureCause) {
   case stored.cause {
     StoredBudgetExhausted -> Some(worker.BudgetExhausted)
     StoredRetryDeclined -> Some(worker.RetryDeclined)
     StoredSnoozeLimitReached -> Some(worker.SnoozeLimitReached)
     _ -> None
   }
-  |> option.map(worker.business_failure_cause_to_string)
 }
 
 /// The description of the finished job. Grind's own words are added here.
@@ -420,7 +419,10 @@ pub fn finish(
   )
   |> pog.parameter(pog.int(job_id))
   |> pog.parameter(pog.text(job.state_to_stored(final_state(stored))))
-  |> pog.parameter(pog.nullable(pog.text, final_cause(stored)))
+  |> pog.parameter(pog.nullable(
+    pog.text,
+    final_cause(stored) |> option.map(worker.business_failure_cause_to_string),
+  ))
   |> pog.parameter(pog.text(final_text(stored)))
   |> pog.parameter(pog.text(cause))
   |> pog.returning(decode.field(0, decode.int, decode.success))

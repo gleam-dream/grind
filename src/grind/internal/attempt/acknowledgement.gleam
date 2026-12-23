@@ -294,7 +294,8 @@ fn answer_error(error: answer.Error) -> postgres.QueueRunError {
 fn written_answer(stored: answer.Stored, waits waits: Bool) -> Written {
   Written(
     final_state: job.state_to_stored(answer.final_state(stored)),
-    failure_cause: answer.final_cause(stored),
+    failure_cause: answer.final_cause(stored)
+      |> option.map(worker.business_failure_cause_to_string),
     available_at_unix_ms: None,
     waits:,
   )

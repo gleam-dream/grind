@@ -164,7 +164,6 @@ pub fn postgres_the_function_reads_the_job_that_is_ending_test() {
   let assert [ending] = drain(seen)
   ended.job_id(ending) |> should.equal(id(claimed))
   ended.input(ending) |> should.equal("discard")
-  ended.attempt(ending) |> should.equal(1)
   ended.correlation(ending)
   |> should.equal(
     attempt.diagnostic_context(claimed.claim, queue, owner).ref.correlation,
@@ -670,12 +669,10 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
     testing.ended(
       job_id: 7,
       input: "import 12",
-      attempt: 3,
       cause: ended.SnoozeLimitReached(snoozes: 4, reason: "not ready"),
     )
   ended.job_id(ending) |> should.equal(7)
   ended.input(ending) |> should.equal("import 12")
-  ended.attempt(ending) |> should.equal(3)
   ended.cause(ending)
   |> should.equal(ended.SnoozeLimitReached(snoozes: 4, reason: "not ready"))
   ended.correlation(ending)

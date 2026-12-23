@@ -385,13 +385,11 @@ pub fn with_correlation(
 pub fn ended(
   job_id job_id: Int,
   input input: input,
-  attempt attempt: Int,
   cause cause: ended.Cause(error),
 ) -> Ended(input, error) {
   ended.new(
     job_id:,
     input:,
-    attempt:,
     cause:,
     correlation: correlation.from_key("grind-job-" <> int.to_string(job_id)),
   )

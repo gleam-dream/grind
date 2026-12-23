@@ -26,7 +26,6 @@ pub opaque type Ended(input, error) {
   Ended(
     job_id: Int,
     input: input,
-    attempt: Int,
     cause: Cause(error),
     correlation: Correlation,
   )
@@ -37,11 +36,10 @@ pub opaque type Ended(input, error) {
 pub fn new(
   job_id job_id: Int,
   input input: input,
-  attempt attempt: Int,
   cause cause: Cause(error),
   correlation correlation: Correlation,
 ) -> Ended(input, error) {
-  Ended(job_id:, input:, attempt:, cause:, correlation:)
+  Ended(job_id:, input:, cause:, correlation:)
 }
 
 /// Why the job ends without success, with what is known about it. An error is
@@ -85,11 +83,6 @@ pub fn job_id(ended: Ended(input, error)) -> Int {
 /// The job's input, decoded with the worker's input codec.
 pub fn input(ended: Ended(input, error)) -> input {
   ended.input
-}
-
-/// The business attempt number of the job's last attempt, from 1.
-pub fn attempt(ended: Ended(input, error)) -> Int {
-  ended.attempt
 }
 
 /// Why the job ends. It is fixed when the answer is stored: a cancellation

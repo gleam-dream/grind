@@ -41,7 +41,6 @@ pub type Facts {
   Facts(
     job_id: Int,
     encoded_input: String,
-    attempt: Int,
     answer: Stored,
     correlation: Correlation,
   )
@@ -69,11 +68,10 @@ pub fn erase(definition: Worker(input, output, error)) -> Option(End) {
       let input_decoder = definition.input.decoder
       let error_decoder = codec.decoder
       Some(fn(transaction, facts) {
-        let Facts(job_id:, encoded_input:, attempt:, answer:, correlation:) =
-          facts
+        let Facts(job_id:, encoded_input:, answer:, correlation:) = facts
         use input <- result.try(decoded(encoded_input, input_decoder))
         use cause <- result.try(cause(answer, error_decoder))
-        let ended = ended.new(job_id:, input:, attempt:, cause:, correlation:)
+        let ended = ended.new(job_id:, input:, cause:, correlation:)
         case exception.rescue(fn() { write(transaction, ended) }) {
           Ok(Ok(Nil)) -> Ok(Nil)
           Ok(Error(reason)) -> Error(FunctionFailed(reason))
@@ -302,7 +300,6 @@ fn try_once(
         Facts(
           job_id:,
           encoded_input:,
-          attempt: taken.attempt.attempt,
           answer: stored,
           correlation: taken.correlation,
         ),
@@ -454,28 +451,13 @@ fn observe(database: Database, taken: Taken, outcome: Outcome) -> Nil {
             ref:,
             attempt: taken.attempt,
             final_state: convert.state(answer.final_state(stored)),
-            cause: ended_cause(answer.cause(stored)),
+            failure_cause: answer.final_cause(stored)
+              |> option.map(convert.terminal_cause),
             ending_try: taken.ending_try,
           ),
         )
       Nil
     }
-  }
-}
-
-fn ended_cause(cause: answer.StoredCause) -> telemetry.JobEndedCause {
-  case cause {
-    answer.StoredBudgetExhausted -> telemetry.JobBudgetExhausted
-    answer.StoredRetryDeclined -> telemetry.JobRetryDeclined
-    answer.StoredSettled | answer.StoredSettledCancelling ->
-      telemetry.JobSettledAsFailed
-    answer.StoredSnoozeLimitReached -> telemetry.JobSnoozeLimitReached
-    answer.StoredOutputRefused
-    | answer.StoredErrorRefused
-    | answer.StoredInputUnreadable -> telemetry.JobResultRefused
-    answer.StoredDiscarded -> telemetry.JobDiscarded
-    answer.StoredCancelled | answer.StoredCancelledByCaller ->
-      telemetry.JobCancelled
   }
 }
 
