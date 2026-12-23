@@ -275,7 +275,7 @@ pub fn postgres_migration_refuses_missing_owned_artifacts_test() {
       )
       run_missing_schema_artifact_test(sequence, "grind_attempts_id_seq", True)
       // The exact object-count shape a dropped `grind_unique_submissions`
-      // leaves behind is identical to a never-migrated schema v11 install
+      // leaves behind is identical to a never-migrated schema v10 install
       // (four tables, the same attempt sequence). This proves the two are
       // not confused: a real v11 install missing only this table still
       // fails closed as `IncompatibleSchema`, not as the friendly
