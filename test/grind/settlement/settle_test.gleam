@@ -414,7 +414,10 @@ pub fn postgres_late_acknowledgement_cannot_contradict_the_settlement_test() {
     settlement.settle_next(database, registry_of(name, agent), lease_ms)
 
   // The abandoned attempt's process returns and acknowledges success.
-  let assert Error(_) =
+  let assert Error(postgres.QueueAckStale(
+    _,
+    postgres.AckStateChanged(job.BusinessFailed),
+  )) =
     attempt.acknowledge(
       database,
       name,

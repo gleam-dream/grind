@@ -355,6 +355,48 @@ fn kill_ack_backends_until_uncertain(
   }
 }
 
+/// Another node decided the job while this one could not renew its lease, so
+/// the row has no lease when the handler's result arrives.
+pub fn a_late_acknowledgement_of_a_decided_job_frees_its_slot_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let queue_name = "late-ack-slot"
+  let started = process.new_subject()
+  let definition =
+    int_string_worker("late.ack.slot", fn(value) {
+      let release = process.new_subject()
+      process.send(started, #(value, release))
+      let _ = process.receive(release, within: 10_000)
+      Ok(int.to_string(value))
+    })
+  let assert Ok(workers) = registry.new(queue_name)
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(late) = postgres.submit(database, queue_name, definition, 1)
+  let assert Ok(policy) =
+    queue.default_policy()
+    |> queue.with_poll_interval(20)
+    |> queue.validate_policy
+  let assert Ok(consumer) = queue.start(database, workers, policy)
+  use <- exception.defer(fn() {
+    let _ = queue.stop(consumer)
+    Nil
+  })
+  let assert Ok(#(1, release)) = process.receive(started, within: 5000)
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE grind_jobs SET state = 'business_failed', attempt_owner = NULL, lease_expires_at = NULL, finished_at = clock_timestamp() WHERE id = $1",
+    )
+    |> pog.parameter(pog.int(job.id_value(late)))
+    |> pog.execute(on: postgres.connection(database))
+  let assert Ok(_) = postgres.submit(database, queue_name, definition, 2)
+
+  process.send(release, Nil)
+
+  let assert Ok(#(2, release)) = process.receive(started, within: 20_000)
+  process.send(release, Nil)
+  postgres.state(database, late) |> should.equal(Ok(job.BusinessFailed))
+}
+
 /// A genuinely successful ack whose reply is lost after
 /// PostgreSQL has already committed locally. The disposable cluster is
 /// started with `synchronous_standby_names=grind_never_standby` and
