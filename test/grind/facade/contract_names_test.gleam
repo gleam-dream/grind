@@ -2,6 +2,7 @@
 //// `stored` is what the job holds, `registered` what the worker declares.
 
 import exception
+import gleam/option.{None}
 import gleam/time/duration
 import gleeunit/should
 import grind
@@ -48,6 +49,14 @@ pub fn a_read_and_an_event_agree_on_codec_versions_test() {
   })
   let _ = testing.drain(jobs, queue:, limit: 1, within: duration.seconds(20))
 
+  grind.outcome(jobs, handle)
+  |> should.equal(
+    Ok(grind.Failed(
+      grind.ContractMismatch,
+      None,
+      "stored output codec version old does not match registered version new",
+    )),
+  )
   let assert Error(error) = grind.bind(jobs, deployed("new"), job.id(handle))
   error
   |> should.equal(grind.CodecMismatch(

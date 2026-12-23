@@ -66,130 +66,68 @@ pub fn resolve_uncertain(
   request: Request(output, error),
 ) -> Result(ResolutionResult, ResolutionError) {
   use command <- result.try(prepare(handle, request))
-  let ResolutionCommand(
-    decision:,
-    id:,
-    queue:,
-    worker_id:,
-    worker_version:,
-    resolution_id:,
-    resolved_by:,
-    ..,
-  ) = command
   case
     store.transaction_safely(connection, fn(transaction) {
       reconcile_transaction(transaction, command)
     })
   {
     Ok(result) -> {
-      case resolution_decision_of_stored(decision) {
-        Error(Nil) -> Nil
-        Ok(decision) -> {
-          let #(committed_state, confirmation) = case result {
-            ResolutionApplied(state) -> #(state, telemetry.Replied)
-            ResolutionAlreadyApplied(state) -> #(state, telemetry.Reconciled)
-          }
-          emit_resolved(
-            fwd,
-            events.read_correlation(connection, id),
-            queue,
-            id,
-            worker_id,
-            worker_version,
-            decision,
-            committed_state,
-            resolution_id,
-            resolved_by,
-            confirmation,
-          )
-        }
+      let #(committed_state, confirmation) = case result {
+        ResolutionApplied(state) -> #(state, telemetry.Replied)
+        ResolutionAlreadyApplied(state) -> #(state, telemetry.Reconciled)
       }
+      emit_resolved(
+        fwd,
+        events.read_correlation(connection, command.id),
+        command,
+        committed_state,
+        confirmation,
+      )
       Ok(result)
     }
     Error(pog.TransactionQueryError(_)) ->
-      Error(ResolutionCommitUnknown(resolution_id))
+      Error(ResolutionCommitUnknown(command.resolution_id))
     Error(pog.TransactionRolledBack(error)) -> Error(error)
   }
 }
 
-/// Builds and forwards `[grind, job, resolved]` from a proven-committed
-/// `ResolutionResult`. Called only from `resolve_uncertain`, strictly after
-/// `transaction_safely` has already returned — never from inside a
-/// transaction callback. `ResolutionApplied` is this call's own fresh commit
-/// (`Replied`); `ResolutionAlreadyApplied` is a prior commit of this exact
-/// `resolution_id` proven by a receipt read (`Reconciled`) — see
-/// `resolution_receipt_outcome`.
-/// `[grind, job, resolved]` for a declared settlement's resolution, after
-/// the settlement's transaction committed with this call's reply.
-pub fn emit_settled(
+/// Builds and forwards `[grind, job, resolved]` for a committed resolution.
+/// Call it only after the transaction returned, never from inside its
+/// callback. `Replied` means this call's own commit, `Reconciled` a commit of
+/// the same `resolution_id` that a receipt proves.
+pub fn emit_resolved(
   fwd: Forwarder,
   correlation: Correlation,
   command: ResolutionCommand,
   committed_state: State,
-) -> Nil {
-  let ResolutionCommand(
-    decision:,
-    id:,
-    queue:,
-    worker_id:,
-    worker_version:,
-    resolution_id:,
-    resolved_by:,
-    ..,
-  ) = command
-  case resolution_decision_of_stored(decision) {
-    Error(Nil) -> Nil
-    Ok(decision) ->
-      emit_resolved(
-        fwd,
-        correlation,
-        queue,
-        id,
-        worker_id,
-        worker_version,
-        decision,
-        committed_state,
-        resolution_id,
-        resolved_by,
-        telemetry.Replied,
-      )
-  }
-}
-
-fn emit_resolved(
-  fwd: Forwarder,
-  correlation: Correlation,
-  queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  decision: telemetry.ResolutionDecision,
-  committed_state: State,
-  resolution_id: String,
-  resolved_by: String,
   confirmation: telemetry.Confirmation,
 ) -> Nil {
-  let _ =
-    forwarder.emit(
-      fwd,
-      telemetry.resolved(),
-      events.job_measurements(),
-      telemetry.ResolvedMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
-        decision:,
-        committed_state: convert.state(committed_state),
-        resolution_id:,
-        resolved_by:,
-        confirmation:,
-      ),
-    )
-  Nil
+  case resolution_decision_of_stored(command.decision) {
+    Error(Nil) -> Nil
+    Ok(decision) -> {
+      let _ =
+        forwarder.emit(
+          fwd,
+          telemetry.resolved(),
+          events.job_measurements(),
+          telemetry.ResolvedMetadata(
+            ref: telemetry.JobRef(
+              job_id: command.id,
+              queue: command.queue,
+              worker_id: command.worker_id,
+              worker_version: command.worker_version,
+              correlation:,
+            ),
+            decision:,
+            committed_state: convert.state(committed_state),
+            resolution_id: command.resolution_id,
+            resolved_by: command.resolved_by,
+            confirmation:,
+          ),
+        )
+      Nil
+    }
+  }
 }
 
 fn resolution_decision_of_stored(

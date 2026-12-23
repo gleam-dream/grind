@@ -459,11 +459,12 @@ fn try_once(
     })
   case outcome {
     Ok(CommitResolved(state, command)) -> {
-      resolution.emit_settled(
+      resolution.emit_resolved(
         postgres.forwarder(database),
         events.correlation(job_id, taken.correlation),
         command,
         state,
+        telemetry.Replied,
       )
       Settled(job_id, state)
     }

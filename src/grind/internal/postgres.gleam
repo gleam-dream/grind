@@ -40,7 +40,6 @@ import grind/internal/unique_admission
 import grind/internal/worker.{type Worker}
 import grind/telemetry
 import pog
-import sinal/correlation.{type Correlation}
 import sinal/forwarder.{type Forwarder}
 
 /// Pure PostgreSQL pool settings. Validation does not acquire a resource.
@@ -1287,32 +1286,9 @@ pub fn admit(
       spec,
     )
   {
-    Ok(unique_admission.Commit(
-      outcome:,
-      committed_state:,
-      available_at_unix_ms:,
-      via_receipt_match:,
-    )) -> {
-      let confirmation = case via_receipt_match {
-        True -> telemetry.Reconciled
-        False -> telemetry.Replied
-      }
-      let worker.Metadata(id: worker_id, worker_version:, ..) =
-        worker.metadata(spec.worker)
-      let job_id = admission_job_id(outcome)
-      emit_admitted(
-        forwarder,
-        events.correlation(job_id, spec.correlation),
-        spec.queue,
-        job_id,
-        worker_id,
-        worker_version,
-        committed_state,
-        available_at_unix_ms,
-        Some(submission.submission_id_value(spec.submission_id)),
-        confirmation,
-      )
-      Ok(outcome)
+    Ok(commit) -> {
+      emit_admitted(forwarder, spec, commit)
+      Ok(commit.outcome)
     }
     Error(error) -> Error(error)
   }
@@ -1344,32 +1320,8 @@ pub fn admit_many(
     specs,
   ))
   list.map2(commits, specs, fn(commit, spec) {
-    let unique_admission.Commit(
-      outcome:,
-      committed_state:,
-      available_at_unix_ms:,
-      via_receipt_match:,
-    ) = commit
-    let confirmation = case via_receipt_match {
-      True -> telemetry.Reconciled
-      False -> telemetry.Replied
-    }
-    let worker.Metadata(id: worker_id, worker_version:, ..) =
-      worker.metadata(spec.worker)
-    let job_id = admission_job_id(outcome)
-    emit_admitted(
-      forwarder,
-      events.correlation(job_id, spec.correlation),
-      spec.queue,
-      job_id,
-      worker_id,
-      worker_version,
-      committed_state,
-      available_at_unix_ms,
-      Some(submission.submission_id_value(spec.submission_id)),
-      confirmation,
-    )
-    outcome
+    emit_admitted(forwarder, spec, commit)
+    commit.outcome
   })
   |> Ok
 }
@@ -1407,16 +1359,12 @@ pub fn admit_in(
 /// `Reconciled`; a new admission uses `Replied`.
 fn emit_admitted(
   fwd: Forwarder,
-  correlation: Correlation,
-  queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  committed_state: State,
-  available_at_unix_ms: Option(Int),
-  submission_id: Option(String),
-  confirmation: telemetry.Confirmation,
+  spec: unique_admission.Spec(input, output, error),
+  commit: unique_admission.Commit(input, output, error),
 ) -> Nil {
+  let worker.Metadata(id: worker_id, worker_version:, ..) =
+    worker.metadata(spec.worker)
+  let job_id = admission_job_id(commit.outcome)
   let _ =
     forwarder.emit(
       fwd,
@@ -1425,15 +1373,15 @@ fn emit_admitted(
       telemetry.AdmittedMetadata(
         ref: telemetry.JobRef(
           job_id:,
-          queue:,
+          queue: spec.queue,
           worker_id:,
           worker_version:,
-          correlation:,
+          correlation: events.correlation(job_id, spec.correlation),
         ),
-        committed_state: convert.state(committed_state),
-        available_at_unix_ms:,
-        submission_id:,
-        confirmation:,
+        committed_state: convert.state(commit.committed_state),
+        available_at_unix_ms: commit.available_at_unix_ms,
+        submission_id: Some(submission.submission_id_value(spec.submission_id)),
+        confirmation: events.confirmation(commit.via_receipt_match),
       ),
     )
   Nil
@@ -1636,11 +1584,13 @@ pub fn cancel(
             Some(outcome), Ok(previous_state) ->
               emit_cancellation(
                 forwarder,
-                events.read_correlation(connection, id),
-                queue,
-                id,
-                worker_id,
-                worker_version,
+                telemetry.JobRef(
+                  job_id: id,
+                  queue:,
+                  worker_id:,
+                  worker_version:,
+                  correlation: events.read_correlation(connection, id),
+                ),
                 previous_state,
                 outcome,
               )
@@ -1670,11 +1620,7 @@ fn cancellation_outcome_of(
 
 fn emit_cancellation(
   fwd: Forwarder,
-  correlation: Correlation,
-  queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
+  ref: telemetry.JobRef,
   previous_state: State,
   outcome: telemetry.CancellationOutcome,
 ) -> Nil {
@@ -1684,13 +1630,7 @@ fn emit_cancellation(
       telemetry.cancellation_decided(),
       events.job_measurements(),
       telemetry.CancellationMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
+        ref:,
         previous_state: convert.state(previous_state),
         outcome:,
       ),
