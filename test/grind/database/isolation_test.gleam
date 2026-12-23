@@ -126,7 +126,7 @@ pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
   // A's own connection is invisible to schema B's own sweep.
   let assert Ok(_) =
     pog.query(
-      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, state, available_at, attempt_id, attempt_epoch, attempt_owner, lease_expires_at, attempt_count) VALUES ('quarantine-default', 'schema.isolation', 'v1', 'schema-isolation-input-v1', '99'::jsonb, 'schema-isolation-output-v1', 'executing', clock_timestamp(), nextval('grind_attempts_id_seq'), 1, 'schema-iso-owner', clock_timestamp() - interval '1 hour', 1)",
+      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, state, available_at, attempt_id, attempt_epoch, attempt_owner, lease_expires_at, attempt_count) VALUES ('quarantine-default', 'schema.isolation', 'v1', 'schema.isolation-input-v1', '99'::jsonb, 'schema.isolation-output-v1', 'executing', clock_timestamp(), nextval('grind_attempts_id_seq'), 1, 'schema-iso-owner', clock_timestamp() - interval '1 hour', 1)",
     )
     |> pog.execute(on: connection_a)
   postgres.quarantine_expired(database_b, limit: 100) |> should.equal(Ok(0))
@@ -136,7 +136,7 @@ pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
   // `prune_finished` call against schema B.
   let assert Ok(_) =
     pog.query(
-      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, output, state, available_at, finished_at) VALUES ('prune-default', 'schema.isolation', 'v1', 'schema-isolation-input-v1', '1'::jsonb, 'schema-isolation-output-v1', '\"done\"'::jsonb, 'succeeded', clock_timestamp(), clock_timestamp() - interval '1 hour')",
+      "INSERT INTO grind_jobs (queue, worker_id, worker_version, input_version, input, output_version, output, state, available_at, finished_at) VALUES ('prune-default', 'schema.isolation', 'v1', 'schema.isolation-input-v1', '1'::jsonb, 'schema.isolation-output-v1', '\"done\"'::jsonb, 'succeeded', clock_timestamp(), clock_timestamp() - interval '1 hour')",
     )
     |> pog.execute(on: connection_a)
   postgres.prune_finished(database_b, older_than_ms: 1, limit: 100)
