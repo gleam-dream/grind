@@ -149,12 +149,13 @@ pub fn postgres_an_output_the_database_refuses_commits_with_the_write_test() {
   let seen = process.new_subject()
   let claimed =
     claim(database, plain(queue) |> writing(table, seen), "anything")
+  let executed = attempt.execute_claim_inline(claimed.claim)
 
   attempt.acknowledge(
     database,
     queue,
     owner,
-    claimed.claim,
+    attempt.returned(claimed.claim, executed),
     definition.ExecutedSuccess("1", "\"\\u0000\""),
   )
   |> should.equal(Ok(True))
@@ -917,14 +918,14 @@ fn through_a_proxy(
 fn finish_traced(
   claimed: Claimed,
 ) -> #(Result(Bool, postgres.QueueRunError), List(String), Int) {
-  let execution = attempt.execute_claim_inline(claimed.claim)
+  let executed = attempt.execute_claim_inline(claimed.claim)
   statements_and_spawns(fn() {
     attempt.acknowledge(
       claimed.database,
       claimed.queue,
       owner,
-      claimed.claim,
-      execution,
+      attempt.returned(claimed.claim, executed),
+      executed.execution,
     )
   })
 }

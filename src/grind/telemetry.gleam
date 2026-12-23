@@ -1031,10 +1031,13 @@ pub type EndingFailure {
 }
 
 /// `[grind, diagnostic, ending_failed]` metadata: an attempt whose
-/// acknowledgement committed nothing because of its worker's ending
-/// function. The attempt tries the acknowledgement again without running the
-/// handler until its lease expires; the job is then recovered as an
-/// abandoned attempt.
+/// acknowledgement was not confirmed because of its worker's ending
+/// function. This does not prove a rollback: a function that sent `COMMIT`
+/// itself committed the job's ending and the writes before it, whatever
+/// `failure` says. Otherwise nothing committed. The attempt tries the
+/// acknowledgement again without running the handler. It stops when it finds
+/// the job already ended, or when its lease expires; a job still executing
+/// is then recovered as an abandoned attempt.
 pub type EndingFailedMetadata {
   EndingFailedMetadata(context: AttemptContext, failure: EndingFailure)
 }

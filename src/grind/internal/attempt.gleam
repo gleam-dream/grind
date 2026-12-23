@@ -37,10 +37,11 @@ pub opaque type ClaimedJob {
   ClaimedJob(
     claim: Claim,
     queue: String,
-    run: fn(worker.Context) -> worker.Execution,
+    run: fn(worker.Context) -> worker.Executed,
     timeout_ms: Option(Int),
     abandonment: worker.Abandonment,
-    ending: Option(ending.Write),
+    /// The worker's ending function, once its handler has returned.
+    ending: Option(worker.BoundEnding),
     connection: pog.Connection,
   )
 }
@@ -150,22 +151,27 @@ pub fn claim_batch(
 pub fn execute_claim(
   claimed: ClaimedJob,
   context: worker.Context,
-) -> worker.Execution {
+) -> worker.Executed {
   let ClaimedJob(run:, ..) = claimed
   run(context)
 }
 
 /// The claim once its handler closure has gone to the handler process: the
-/// same fence, policies, ending function and connection, without the rest of
-/// the worker. The attempt actor keeps this, so a running job's handler lives
-/// only in its own process.
+/// same fence, policies and connection, without the worker. The attempt actor
+/// keeps this, so a running job's worker lives only in its handler's process.
 /// Executing it again is a programming error and panics.
 pub fn handed_off(claimed: ClaimedJob) -> ClaimedJob {
   ClaimedJob(..claimed, run: already_handed_off)
 }
 
-fn already_handed_off(_context: worker.Context) -> worker.Execution {
+fn already_handed_off(_context: worker.Context) -> worker.Executed {
   panic as "grind: this claim's handler already went to its handler process"
+}
+
+/// The claim of a handler that returned, with the ending function its
+/// acknowledgement may call.
+pub fn returned(claimed: ClaimedJob, executed: worker.Executed) -> ClaimedJob {
+  ClaimedJob(..handed_off(claimed), ending: executed.ending)
 }
 
 /// The worker's handler timeout, `None` when it has none.
@@ -210,7 +216,7 @@ pub fn claim_context(
 /// cancellation never fires and that has no deadline. The consumer runs
 /// handlers through its attempt process instead; tests drive claims with
 /// this.
-pub fn execute_claim_inline(claimed: ClaimedJob) -> worker.Execution {
+pub fn execute_claim_inline(claimed: ClaimedJob) -> worker.Executed {
   execute_claim(claimed, claim_context(claimed, process.new_selector(), None))
 }
 
@@ -780,7 +786,6 @@ fn claimed_job(
       run:,
       timeout_ms:,
       abandonment:,
-      ending:,
       ..,
     )) ->
       case
@@ -805,7 +810,7 @@ fn claimed_job(
             },
             timeout_ms:,
             abandonment:,
-            ending:,
+            ending: None,
             connection: postgres.connection(database),
           ))
         }
@@ -1388,7 +1393,7 @@ fn run_acknowledgement(
 fn ending_for(
   claimed: ClaimedJob,
   execution: worker.Execution,
-) -> Option(ending.Write) {
+) -> Option(worker.BoundEnding) {
   case execution {
     worker.ExecutedBusinessFailure(_, _, _, _)
     | worker.ExecutedRetryable(_, _, _, _)
@@ -1410,7 +1415,7 @@ fn end_with(
   claim: Claim,
   execution: worker.Execution,
   proposal: attempt_acknowledgement.AckProposal,
-  write: ending.Write,
+  write: worker.BoundEnding,
 ) -> attempt_acknowledgement.End {
   fn(transaction, committed_state, description) {
     case ended_cause(committed_state, execution) {
@@ -1421,17 +1426,10 @@ fn end_with(
           postgres.installation(database),
           postgres.statement_deadline_ms(database),
           write,
-          ending.Request(
+          worker.EndingFacts(
             job_id: claim.id,
-            input_version: claim.input_version,
-            encoded_input: claim.encoded_input,
             attempt: claim.current_attempt,
             cause:,
-            error_version: claim.error_version,
-            encoded_error: case committed_state {
-              "business_failed" -> proposal.error
-              _ -> None
-            },
             reason: ending_reason(execution, proposal),
             description: option.unwrap(description, ""),
             correlation: events.correlation(claim.id, claim.correlation),

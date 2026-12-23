@@ -13,8 +13,8 @@ import grind
 import grind/abandoned
 import grind/ended
 import grind/ending/support.{
-  count_rows, drain, insert_row, is_repaired, repair, rows_table, string_codec,
-  unique, with_database,
+  count_rows, count_rows_in, drain, insert_row, is_repaired, repair, rows_table,
+  string_codec, unique, with_database,
 }
 import grind/facade/support as facade
 import grind/internal/postgres
@@ -191,10 +191,9 @@ pub fn facade_a_shutdown_during_the_ending_leaves_both_or_neither_test() {
   let _ = grind.stop(jobs)
   await_end(function)
 
-  let written = count_rows(observer, table)
-  case settled_state(observer, id) {
-    "discarded" -> written |> should.equal(1)
-    state -> #(state, written) |> should.equal(#("executing", 0))
+  case settled(observer, id, table) {
+    #("discarded", written) -> written |> should.equal(1)
+    unended -> unended |> should.equal(#("executing", 0))
   }
 }
 
@@ -219,10 +218,9 @@ pub fn facade_a_queue_crash_during_the_ending_writes_once_test() {
   process.kill(crashed)
   await_end(function)
 
-  case settled_state(observer, id) {
-    "discarded" -> Nil
-    state ->
-      #(state, count_rows(observer, table)) |> should.equal(#("executing", 0))
+  case settled(observer, id, table) {
+    #("discarded", written) -> written |> should.equal(1)
+    unended -> unended |> should.equal(#("executing", 0))
   }
   await_state(observer, id, "discarded", 30_000)
   let _ = grind.stop(jobs)
@@ -296,21 +294,32 @@ fn running(
 }
 
 fn stored_state(database: postgres.Database, id: Int) -> String {
-  read_state(database, id, "")
+  read_state(postgres.connection(database), id, "")
 }
 
-/// The job's state once no transaction holds its row.
-fn settled_state(database: postgres.Database, id: Int) -> String {
-  read_state(database, id, " FOR UPDATE")
+/// The job's state and the rows its ending wrote, once no transaction holds
+/// the job's row. The row stays locked while the rows are counted, so no
+/// ending commits between the two reads.
+fn settled(
+  database: postgres.Database,
+  id: Int,
+  table: String,
+) -> #(String, Int) {
+  let assert Ok(read) =
+    pog.transaction(postgres.connection(database), fn(transaction) {
+      let state = read_state(transaction, id, " FOR UPDATE")
+      Ok(#(state, count_rows_in(transaction, table)))
+    })
+  read
 }
 
-fn read_state(database: postgres.Database, id: Int, locking: String) -> String {
+fn read_state(connection: pog.Connection, id: Int, locking: String) -> String {
   let assert Ok(pog.Returned(rows: [state], ..)) =
     pog.query(
       "SELECT state FROM grind_jobs WHERE id = " <> int.to_string(id) <> locking,
     )
     |> pog.returning(decode.field(0, decode.string, decode.success))
-    |> pog.execute(on: postgres.connection(database))
+    |> pog.execute(on: connection)
   state
 }
 

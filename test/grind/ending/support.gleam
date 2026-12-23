@@ -118,7 +118,12 @@ pub fn insert_row(
 }
 
 pub fn count_rows(database: postgres.Database, table: String) -> Int {
-  count(database, "SELECT count(*) FROM " <> table <> " WHERE job_id > 0")
+  count_rows_in(postgres.connection(database), table)
+}
+
+/// The same count, inside an open transaction.
+pub fn count_rows_in(connection: pog.Connection, table: String) -> Int {
+  count(connection, "SELECT count(*) FROM " <> table <> " WHERE job_id > 0")
 }
 
 /// Marks what made an ending function fail as repaired. The mark is a row
@@ -138,17 +143,17 @@ pub fn is_repaired(transaction: pog.Connection, table: String) -> Bool {
 
 pub fn receipts(database: postgres.Database, job_id: Int) -> Int {
   count(
-    database,
+    postgres.connection(database),
     "SELECT count(*) FROM grind_job_acknowledgements WHERE job_id = "
       <> int.to_string(job_id),
   )
 }
 
-fn count(database: postgres.Database, sql: String) -> Int {
+fn count(connection: pog.Connection, sql: String) -> Int {
   let assert Ok(pog.Returned(rows: [count], ..)) =
     pog.query(sql)
     |> pog.returning(decode.field(0, decode.int, decode.success))
-    |> pog.execute(on: postgres.connection(database))
+    |> pog.execute(on: connection)
   count
 }
 
@@ -187,12 +192,13 @@ pub fn claim_again(
 /// Runs the handler and acknowledges its result, as an attempt does.
 pub fn finish(claimed: Claimed) -> Result(Bool, postgres.QueueRunError) {
   let Claimed(database:, queue:, claim:, ..) = claimed
+  let executed = attempt.execute_claim_inline(claim)
   attempt.acknowledge(
     database,
     queue,
     owner,
-    attempt.handed_off(claim),
-    attempt.execute_claim_inline(claim),
+    attempt.returned(claim, executed),
+    executed.execution,
   )
 }
 

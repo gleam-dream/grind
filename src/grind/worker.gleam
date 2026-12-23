@@ -564,8 +564,9 @@ pub fn with_settlement(
 ///   again**, and `HoldUncertain` holds the job `uncertain` for
 ///   `with_settlement` or an operator, although its result was known.
 ///
-/// The attempt keeps `write`, with everything it captures, while the
-/// handler runs. Test the function itself with `grind/testing.ended`.
+/// The handler's process hands `write`, with everything it captures, to the
+/// attempt when the handler returns. Test the function itself with
+/// `grind/testing.ended`.
 ///
 /// ```gleam
 /// worker.responding("invoice.import", input:, output:, handle: import)

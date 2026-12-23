@@ -3,9 +3,8 @@
 //// coordinator through the attempt supervisor and the attempt actor into the
 //// handler process, so everything the definition captures is copied with
 //// every job. Only the handler
-//// keeps it: the attempt actor drops it once the handler starts, except for
-//// the worker's ending function, and the lease renewer gets only the attempt
-//// fence.
+//// keeps it: the attempt actor drops it once the handler starts, and the
+//// lease renewer gets only the attempt fence.
 
 import exception
 import gleam/dynamic
@@ -22,6 +21,7 @@ import grind/internal/attempt
 import grind/internal/postgres
 import grind/internal/queue/worker as queue_worker
 import grind/internal/registry
+import grind/internal/worker as definition
 import grind/support/env.{queue_database_url}
 import grind/worker
 
@@ -222,34 +222,55 @@ pub fn postgres_attempt_actor_holds_no_worker_after_start_test() {
   should.be_true(kept.heap < captured / 2)
 }
 
-/// The attempt actor acknowledges, so it keeps the ending function while the
-/// handler runs: one copy of what the function captures, and still nothing
-/// of the handler.
-pub fn postgres_attempt_actor_keeps_only_the_ending_after_start_test() {
-  use kept, claimed, captured <- run_attempt("copy.ending.small", fn(worker, _) {
-    worker.with_ending(worker, fn(_, _) { Ok(Nil) })
-  })
-  should.be_true(claimed > captured)
-  should.be_true(claimed < captured + 16_384)
-  should.be_true(kept.state < 8192)
-  should.be_true(kept.heap < captured / 2)
-
-  use kept, claimed, captured <- run_attempt(
-    "copy.ending.large",
-    fn(worker, entries) {
-      worker.with_ending(worker, fn(_, _) {
-        case list.length(entries) {
-          0 -> Error("no entries")
-          _ -> Ok(Nil)
-        }
-      })
-    },
-  )
+/// The ending function travels with the handler, and the attempt actor gets
+/// it back only when the handler returns.
+pub fn postgres_attempt_actor_holds_no_ending_while_the_handler_runs_test() {
+  use kept, claimed, captured <- run_attempt("copy.ending", ending_with_entries)
   // One copy for the handler and one for the ending.
   should.be_true(claimed > 2 * captured)
   should.be_true(claimed < 2 * captured + 16_384)
-  should.be_true(kept.state > captured)
-  should.be_true(kept.state < captured + 8192)
+  should.be_true(kept.state < 8192)
+  should.be_true(kept.heap < captured / 2)
+}
+
+pub fn a_returning_handler_hands_back_only_its_ending_test() {
+  let captured = flat_bytes(built_catalogue())
+  let plain = capturing_worker("copy.returned")
+  let small = worker.with_ending(plain, fn(_, _) { Ok(Nil) })
+  let large = ending_with_entries(plain, built_catalogue())
+
+  should.be_true(flat_bytes(executed(plain)) < 1024)
+  should.be_true(flat_bytes(executed(small)) < 2048)
+  should.be_true(flat_bytes(executed(large)) > captured)
+  should.be_true(flat_bytes(executed(large)) < captured + 2048)
+}
+
+fn ending_with_entries(
+  worker: worker.Worker(String, String, Nil),
+  entries: List(String),
+) -> worker.Worker(String, String, Nil) {
+  worker.with_ending(worker, fn(_, _) {
+    case list.length(entries) {
+      0 -> Error("no entries")
+      _ -> Ok(Nil)
+    }
+  })
+}
+
+fn executed(worker: worker.Worker(String, String, Nil)) -> definition.Executed {
+  definition.execute_encoded(
+    worker,
+    definition.codec_version(worker.input),
+    "\"key\"",
+    definition.synthetic_context(
+      job_id: 1,
+      attempt: 1,
+      max_attempts: 1,
+      snooze_count: 0,
+      queue: "copy-cost",
+    ),
+    1_048_576,
+  )
 }
 
 /// The bytes an attempt actor holds while its handler runs.

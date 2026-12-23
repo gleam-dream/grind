@@ -44,7 +44,7 @@ pub type WorkerMessage {
   /// The renewer saw a committed cancellation for this attempt.
   CancelRequested
   HandlerReady(cancel: process.Subject(Nil))
-  HandlerFinished(worker.Execution)
+  HandlerFinished(worker.Executed)
   HandlerTimedOut
   /// A process linked to this attempt process exited: its handler, or the
   /// supervisor that is stopping it.
@@ -160,9 +160,14 @@ fn handle(
         ),
       )
     }
-    HandlerFinished(execution), Running(timer:, ..) -> {
+    HandlerFinished(executed), Running(timer:, ..) -> {
       cancel_timer(timer)
-      begin_acknowledgement(state, execution)
+      let request = state.request
+      let claimed = attempt.returned(request.claimed, executed)
+      begin_acknowledgement(
+        WorkerState(..state, request: WorkerRequest(..request, claimed:)),
+        executed.execution,
+      )
     }
     HandlerTimedOut, Running(handler:, ..) -> {
       process.unlink(handler)
@@ -234,8 +239,8 @@ fn start_handler(
       process.send(self, HandlerReady(cancel))
       let cancellation = process.new_selector() |> process.select(cancel)
       let context = attempt.claim_context(claimed, cancellation, deadline)
-      let execution = attempt.execute_claim(claimed, context)
-      process.send(self, HandlerFinished(execution))
+      let executed = attempt.execute_claim(claimed, context)
+      process.send(self, HandlerFinished(executed))
     })
   let timer = case timeout_ms {
     Some(ms) -> Some(process.send_after(self, ms, HandlerTimedOut))
