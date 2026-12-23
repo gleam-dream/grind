@@ -511,6 +511,46 @@ pub fn postgres_repeated_stop_after_coordinator_gone_reports_without_drain_test(
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedWithoutDrain))
 }
 
+pub fn a_later_shutdown_request_keeps_the_first_deadline_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let started = process.new_subject()
+  let definition =
+    int_string_worker("shared.grace", fn(value) {
+      process.send(started, Nil)
+      process.sleep(30_000)
+      Ok(int.to_string(value))
+    })
+  let assert Ok(workers) = registry.new("shared-grace")
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(_) = postgres.submit(database, "shared-grace", definition, 1)
+  let assert Ok(policy) =
+    queue.default_policy()
+    |> queue.with_poll_interval(20)
+    |> queue.with_shutdown_grace(4000)
+    |> queue.validate_policy
+  let assert Ok(consumer) = queue.start(database, workers, policy)
+  use <- exception.defer(fn() {
+    let _ = queue.stop(consumer)
+    Nil
+  })
+  let assert Ok(Nil) = process.receive(started, within: 5000)
+
+  let first = process.new_subject()
+  let later = process.new_subject()
+  let assert Ok(Nil) = queue.begin_shutdown_for_test(consumer, first)
+  process.sleep(2000)
+  let assert Ok(Nil) = queue.begin_shutdown_for_test(consumer, later)
+
+  process.receive(first, within: 3500)
+  |> should.equal(Ok(queue.ShutdownForced(1)))
+  // Both answers come from one timer, so the later one is already here.
+  process.receive(later, within: 500)
+  |> should.equal(Ok(queue.ShutdownForced(1)))
+  let assert Ok(coordinator) = queue.coordinator_pid(consumer)
+  process.kill(coordinator)
+}
+
 pub fn postgres_stale_shutdown_grace_timer_does_not_end_a_later_drain_early_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
