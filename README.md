@@ -266,11 +266,11 @@ fn(transaction, job) {
 The write and the end of the job commit together or not at all.
 
 - **Your work does not run again because the write fails.** Grind first stores what the handler or the settlement answered. It then runs the function and ends the job in one commit, on one connection of the pool. The first try after a handler runs in that attempt's slot. The queue's settler runs later tries and the endings of settled jobs, one at a time and without a slot. If the function refuses or crashes, only that step is tried again, after one lease and then less often. Until it succeeds the job is `Executing`.
-- It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
+- It runs when the handler or a settlement ends the job without success. It does not run for a success. Six rarer paths end a job without it, such as the cancellation of a job that waits, or a server that still runs older code; the documentation of `worker.with_ending` lists them. Whoever cancels such a job, or ends one through `grind/admin`, must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
 - `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.
 - Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued, and `telemetry.unrunnable_jobs` reports them.
-- Give the worker a new version when you add an ending to one that is already deployed, or accept that jobs which older nodes end during the deploy have no row.
+- There are two ways to add an ending to a worker that is already live. Keep its version, and accept that jobs which end on an old server during the deploy have no row. Or give it a new version, and its jobs wait for a new server; register the old version beside it until the old jobs are finished.
 - Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
 ## When a job is left uncertain
