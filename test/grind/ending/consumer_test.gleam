@@ -1,6 +1,5 @@
-//// A worker's ending function under a running queue: what a refusal costs,
-//// where a lasting one leaves the job, and what a shutdown or a crash of
-//// the queue does while the function runs.
+//// A worker's ending function under a running queue: what a refusal costs, and
+//// what a shutdown or a crash of the queue does while the function runs.
 
 import exception
 import gleam/dynamic/decode
@@ -10,7 +9,6 @@ import gleam/list
 import gleam/time/duration
 import gleeunit/should
 import grind
-import grind/abandoned
 import grind/ended
 import grind/ending/support.{
   count_rows, count_rows_in, drain, insert_row, is_repaired, repair, rows_table,
@@ -28,8 +26,8 @@ import grind/telemetry
 import grind/worker
 import pog
 
-/// The shortest lease the storage deadline allows: the attempt retries a
-/// refused ending every two seconds.
+/// The shortest lease the storage deadline allows, and the wait before the
+/// second try of an ending.
 const lease_ms = 6000
 
 pub fn facade_a_refused_ending_does_not_run_the_handler_again_test() {
@@ -48,7 +46,7 @@ pub fn facade_a_refused_ending_does_not_run_the_handler_again_test() {
     })
   let #(failures, attachment) =
     diagnostics.capture(telemetry.ending_failed(), fn(metadata) {
-      metadata.context.ref.queue == queue_name
+      metadata.ref.queue == queue_name
     })
   use <- exception.defer(fn() { detach(attachment) })
   use jobs, id <- running(refusing, grace_ms: 1000)
@@ -85,12 +83,14 @@ pub fn facade_a_job_submitted_from_the_ending_runs_once_test() {
     |> worker.with_queue(queue_name)
   let name = process.new_name("ending_follow_up_grind")
   let jobs = grind.named(name)
+  let why = fn(ending) {
+    let assert ended.Discarded(reason) = ended.cause(ending)
+    reason
+  }
   let ending =
     discarding(queue_name, process.new_subject())
     |> worker.with_ending(fn(transaction, ending) {
-      case
-        grind.submit_in(jobs, transaction, job.new(tell, ended.reason(ending)))
-      {
+      case grind.submit_in(jobs, transaction, job.new(tell, why(ending))) {
         Error(error) -> Error(grind.describe_submit_error(error))
         Ok(_) -> {
           process.send(submitted, Nil)
@@ -129,50 +129,6 @@ pub fn facade_a_job_submitted_from_the_ending_runs_once_test() {
   stored_state(observer, job.id(handle)) |> should.equal("discarded")
   count_rows(observer, table) |> should.equal(1)
   process.receive(told, within: 500) |> should.equal(Error(Nil))
-}
-
-/// The job is held for its result to be settled, although the handler
-/// discarded it.
-pub fn facade_a_lasting_refusal_reaches_the_settlement_test() {
-  use observer <- with_database
-  let queue_name = unique("ending-refused-hold")
-  let table = rows_table(observer, queue_name)
-  let runs = process.new_subject()
-  let causes = process.new_subject()
-  let refusing =
-    discarding(queue_name, runs)
-    |> worker.with_ending(refuse(table))
-    |> worker.with_settlement(fn(_, held) {
-      process.send(causes, abandoned.cause(held))
-      Ok(worker.LeaveUncertain("the import could not be set aside"))
-    })
-  use jobs, id <- running(refusing, grace_ms: 1000)
-
-  process.receive(causes, within: 40_000)
-  |> should.equal(Ok(abandoned.LeaseExpired))
-  let _ = grind.stop(jobs)
-
-  stored_state(observer, id) |> should.equal("uncertain")
-  count_rows(observer, table) |> should.equal(0)
-  drain(runs) |> list.length |> should.equal(1)
-}
-
-pub fn facade_a_lasting_refusal_replays_the_handler_then_holds_test() {
-  use observer <- with_database
-  let queue_name = unique("ending-refused-replay")
-  let table = rows_table(observer, queue_name)
-  let runs = process.new_subject()
-  let refusing =
-    discarding(queue_name, runs)
-    |> worker.with_abandonment(worker.ReplayAfterLeaseExpiry(max_replays: 1))
-    |> worker.with_ending(refuse(table))
-  use jobs, id <- running(refusing, grace_ms: 1000)
-
-  await_state(observer, id, "uncertain", 40_000)
-  let _ = grind.stop(jobs)
-
-  count_rows(observer, table) |> should.equal(0)
-  drain(runs) |> list.length |> should.equal(2)
 }
 
 /// The grace expires while the function runs. Both writes commit or neither.
@@ -233,7 +189,7 @@ pub fn facade_a_queue_crash_during_the_ending_writes_once_test() {
 fn discarding(
   queue_name: String,
   runs: process.Subject(Nil),
-) -> worker.Worker(String, String, Nil) {
+) -> worker.Worker(String, String, String) {
   worker.responding(
     "ending.discarding",
     input: string_codec(),
@@ -244,15 +200,7 @@ fn discarding(
     },
   )
   |> worker.with_queue(queue_name)
-}
-
-fn refuse(
-  table: String,
-) -> fn(pog.Connection, ended.Ended(String, Nil)) -> Result(Nil, String) {
-  fn(transaction, ending) {
-    let assert Ok(Nil) = insert_row(transaction, table, ended.job_id(ending))
-    Error("the import is locked")
-  }
+  |> worker.with_error_codec(string_codec())
 }
 
 /// Writes its row, reports its process, and returns 700 ms later.
@@ -260,7 +208,7 @@ fn slowly(
   table: String,
   entered: process.Subject(process.Pid),
   traps_exits: Bool,
-) -> fn(pog.Connection, ended.Ended(String, Nil)) -> Result(Nil, String) {
+) -> fn(pog.Connection, ended.Ended(String, String)) -> Result(Nil, String) {
   fn(transaction, ending) {
     process.trap_exits(traps_exits)
     let written = insert_row(transaction, table, ended.job_id(ending))
@@ -272,7 +220,7 @@ fn slowly(
 
 /// Runs one job of `worker` in a runtime of its own.
 fn running(
-  worker: worker.Worker(String, String, Nil),
+  worker: worker.Worker(String, String, String),
   grace_ms grace_ms: Int,
   run run: fn(grind.Grind, Int) -> Nil,
 ) -> Nil {

@@ -19,12 +19,12 @@ import gleam/result
 import gleam/string
 import grind/internal/application_write
 import grind/internal/diagnostics
+import grind/internal/due.{type Contract}
 import grind/internal/events
 import grind/internal/job.{type State}
 import grind/internal/postgres.{type Database}
 import grind/internal/postgres/resolution
 import grind/internal/postgres/resolution_queries.{type ResolutionCommand}
-import grind/internal/registry.{type Registry}
 import grind/internal/settlement/declared
 import grind/internal/store
 import grind/internal/worker
@@ -87,50 +87,22 @@ type Taken {
   Taken(
     job_id: Int,
     queue: String,
-    worker_id: String,
-    worker_version: String,
+    contract: Contract,
     attempt_id: Int,
     settlement_try: Int,
     correlation: Option(String),
   )
 }
 
-const retry_cap_ms = 3_600_000
-
-/// Takes and tries the next due job of `workers`' queue. A take that fails
-/// returns the storage error and changes nothing.
+/// Takes and tries the next due job of `queue` that `settling` can settle,
+/// never one in `already`: a round that runs one try per job passes the jobs
+/// it already tried, which a short lease may have made due again. A take that
+/// fails returns the storage error and changes nothing.
 pub fn settle_next(
   database: Database,
-  workers: Registry,
-  lease_ms: Int,
-) -> Result(Outcome, pog.QueryError) {
-  settle_next_except(database, workers, lease_ms, [])
-}
-
-/// `settle_next`, never taking a job in `already`: a round that runs one try
-/// per job passes the jobs it already tried, which a short lease may have
-/// made due again.
-pub fn settle_next_except(
-  database: Database,
-  workers: Registry,
-  lease_ms: Int,
-  already: List(Int),
-) -> Result(Outcome, pog.QueryError) {
-  settle_next_of(
-    database,
-    registry.queue(workers),
-    registry.settlements(workers),
-    lease_ms,
-    already,
-  )
-}
-
-/// `settle_next_except` given only the queue and its workers' settlements
-/// (`registry.settlements`), so a caller that holds no registry can run it.
-pub fn settle_next_of(
-  database: Database,
   queue: String,
-  settling: List(#(String, String, declared.Settle)),
+  settling: List(#(Contract, declared.Settle)),
+  has_ending: fn(Contract) -> Bool,
   lease_ms: Int,
   already: List(Int),
 ) -> Result(Outcome, pog.QueryError) {
@@ -141,66 +113,42 @@ pub fn settle_next_of(
       case taken {
         None -> NothingDue
         Some(taken) -> {
-          let assert Ok(#(_, _, settle)) =
-            list.find(settling, fn(entry) {
-              entry.0 == taken.worker_id && entry.1 == taken.worker_version
-            })
-          run_try(database, taken, settle)
+          let assert Ok(settle) = due.for_contract(settling, taken.contract)
+          run_try(database, taken, settle, has_ending(taken.contract))
         }
       }
     }
   }
 }
 
-/// Marks the jobs of `workers`' queue that a node of the previous release
-/// held uncertain by lease expiry without a mark: uncertain, no
-/// acknowledgement receipt for the retained attempt, and no mark for it.
-/// It also marks the jobs held that way before schema 14, which adds the
-/// mark without a backfill. Returns how many it marked.
+/// Marks the jobs of `queue` that a node of the previous release held
+/// uncertain by lease expiry without a mark: uncertain, no acknowledgement
+/// receipt for the retained attempt, and no mark for it. It also marks the
+/// jobs held that way before schema 14, which adds the mark without a
+/// backfill. Returns how many it marked.
 pub fn recognise_unmarked(
   database: Database,
-  workers: Registry,
-) -> Result(Int, pog.QueryError) {
-  recognise_unmarked_of(
-    database,
-    registry.queue(workers),
-    registry.settlements(workers),
-  )
-}
-
-/// `recognise_unmarked` given only the queue and its workers' settlements.
-pub fn recognise_unmarked_of(
-  database: Database,
   queue: String,
-  settling: List(#(String, String, declared.Settle)),
+  settling: List(#(Contract, declared.Settle)),
 ) -> Result(Int, pog.QueryError) {
   case settling {
     [] -> Ok(0)
     _ ->
       pog.query(
-        "UPDATE grind_jobs AS job SET settle_attempt_id = job.attempt_id, settle_at = clock_timestamp(), settle_tries = 0 WHERE job.queue = $1 AND job.state = 'uncertain' AND job.attempt_id IS NOT NULL AND job.settle_attempt_id IS DISTINCT FROM job.attempt_id AND (job.worker_id, job.worker_version) IN (SELECT * FROM unnest($2::text[], $3::text[])) AND NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) RETURNING job.id",
+        "UPDATE grind_jobs AS job SET settle_attempt_id = job.attempt_id, settle_at = clock_timestamp(), settle_tries = 0 WHERE job.queue = $1 AND job.state = 'uncertain' AND job.attempt_id IS NOT NULL AND job.settle_attempt_id IS DISTINCT FROM job.attempt_id AND "
+        <> due.fits_sql("$2")
+        <> " AND NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) RETURNING job.id",
       )
       |> pog.parameter(pog.text(queue))
-      |> identities(settling)
+      |> pog.parameter(contracts(settling))
       |> pog.returning(decode.field(0, decode.int, decode.success))
       |> store.execute_safely(on: postgres.connection(database))
       |> result.map(fn(returned) { list.length(returned.rows) })
   }
 }
 
-fn identities(
-  query: pog.Query(a),
-  settling: List(#(String, String, declared.Settle)),
-) -> pog.Query(a) {
-  query
-  |> pog.parameter(pog.array(
-    pog.text,
-    list.map(settling, fn(entry) { entry.0 }),
-  ))
-  |> pog.parameter(pog.array(
-    pog.text,
-    list.map(settling, fn(entry) { entry.1 }),
-  ))
+fn contracts(settling: List(#(Contract, declared.Settle))) -> pog.Value {
+  due.contracts(list.map(settling, fn(entry) { entry.0 }))
 }
 
 /// Takes the earliest due job of a declared worker version. A job is due
@@ -210,31 +158,33 @@ fn identities(
 fn take(
   database: Database,
   queue: String,
-  settling: List(#(String, String, declared.Settle)),
+  settling: List(#(Contract, declared.Settle)),
   lease_ms: Int,
   already: List(Int),
 ) -> Result(Option(Taken), pog.QueryError) {
   pog.query(
-    "UPDATE grind_jobs AS job SET settle_at = clock_timestamp() + make_interval(secs => GREATEST(LEAST($4::float8 * power(2::float8, LEAST(job.settle_tries, 40)::float8), GREATEST($5::float8, $4::float8)), $4::float8) / 1000.0), settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs WHERE queue = $1 AND state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp() AND (worker_id, worker_version) IN (SELECT * FROM unnest($2::text[], $3::text[])) AND NOT (id = ANY($6::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.worker_id, job.worker_version, job.settle_attempt_id, job.settle_tries, job.correlation",
+    "UPDATE grind_jobs AS job SET settle_at = "
+    <> due.postponed_sql("job.settle_tries", "$3")
+    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp() AND "
+    <> due.fits_sql("$2")
+    <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
+    <> due.contract_columns,
   )
   |> pog.parameter(pog.text(queue))
-  |> identities(settling)
+  |> pog.parameter(contracts(settling))
   |> pog.parameter(pog.int(lease_ms))
-  |> pog.parameter(pog.int(retry_cap_ms))
   |> pog.parameter(pog.array(pog.int, already))
   |> pog.returning({
     use job_id <- decode.field(0, decode.int)
     use queue <- decode.field(1, decode.string)
-    use worker_id <- decode.field(2, decode.string)
-    use worker_version <- decode.field(3, decode.string)
-    use attempt_id <- decode.field(4, decode.int)
-    use settlement_try <- decode.field(5, decode.int)
-    use correlation <- decode.field(6, decode.optional(decode.string))
+    use attempt_id <- decode.field(2, decode.int)
+    use settlement_try <- decode.field(3, decode.int)
+    use correlation <- decode.field(4, decode.optional(decode.string))
+    use contract <- decode.then(due.contract_decoder(5))
     decode.success(Taken(
       job_id:,
       queue:,
-      worker_id:,
-      worker_version:,
+      contract:,
       attempt_id:,
       settlement_try:,
       correlation:,
@@ -255,9 +205,10 @@ fn run_try(
   database: Database,
   taken: Taken,
   settle: declared.Settle,
+  has_ending: Bool,
 ) -> Outcome {
   let started_us = diagnostics.monotonic_us()
-  let outcome = run_linked_try(database, taken, settle)
+  let outcome = run_linked_try(database, taken, settle, has_ending)
   observe(database, taken, outcome, diagnostics.monotonic_us() - started_us)
   outcome
 }
@@ -294,8 +245,8 @@ fn observe(
             ref: telemetry.JobRef(
               job_id: taken.job_id,
               queue: taken.queue,
-              worker_id: taken.worker_id,
-              worker_version: taken.worker_version,
+              worker_id: taken.contract.worker_id,
+              worker_version: taken.contract.worker_version,
               correlation: events.correlation(taken.job_id, taken.correlation),
             ),
             attempt_id: taken.attempt_id,
@@ -323,13 +274,14 @@ fn run_linked_try(
   database: Database,
   taken: Taken,
   settle: declared.Settle,
+  has_ending: Bool,
 ) -> Outcome {
   let deadline_ms = postgres.statement_deadline_ms(database) + 1000
   case
     application_write.run_linked(
       within: deadline_ms,
       transaction: fn(committing) {
-        try_once(database, taken, settle, committing)
+        try_once(database, taken, settle, has_ending, committing)
       },
     )
   {
@@ -379,6 +331,7 @@ fn try_once(
   database: Database,
   taken: Taken,
   settle: declared.Settle,
+  has_ending: Bool,
   committing: process.Subject(Nil),
 ) -> Outcome {
   let Taken(job_id:, attempt_id:, ..) = taken
@@ -419,7 +372,7 @@ fn try_once(
       let commit = case decided {
         declared.Resolve(command) -> {
           use state <- result.try(
-            resolution.apply_fresh_in(transaction, command)
+            resolution.apply_fresh_in(transaction, command, has_ending)
             |> result.map_error(fn(error) {
               Failed(Refused(string.inspect(error)))
             }),

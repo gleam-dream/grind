@@ -132,7 +132,7 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
   let reply = process.new_subject()
   let _ =
     process.spawn_unlinked(fn() {
-      let execution = attempt.execute_claim_inline(claimed).execution
+      let execution = attempt.execute_claim_inline(claimed)
       let ack_result =
         attempt.acknowledge(
           database,
@@ -264,7 +264,7 @@ pub fn a_lost_reply_with_another_proposals_receipt_is_a_conflict_test() {
   let owner = "ack-lost-conflict-owner"
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database, queue_name, workers, owner, 30_000)
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   let this_job = "NEW.job_id = " <> int.to_string(job.id_value(handle))
   use <- exception.defer(install_trigger(
     connection,
@@ -321,7 +321,7 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
       "ack-receipt-owner",
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   process.receive(invocation, within: 1000) |> should.equal(Ok(WorkerInvoked))
   attempt.acknowledge(
     database,
@@ -589,7 +589,7 @@ pub fn postgres_ack_duplicate_reports_ok_under_pinned_isolation_test() {
     postgres.submit(database_a, test_queue, definition, 8)
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database_a, test_queue, workers, attempt_owner, 30_000)
-  let execution = attempt.execute_claim_inline(claimed).execution
+  let execution = attempt.execute_claim_inline(claimed)
   let #(job_id, _, _) = attempt.claim_identity(claimed)
 
   let lock_key = unique_test_lock_key(4)

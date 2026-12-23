@@ -21,8 +21,8 @@ import gleam/otp/static_supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import grind/internal/answer
 import grind/internal/convert
-import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type JobHandle, type State}
 import grind/internal/lease
@@ -1007,6 +1007,23 @@ pub fn resolve_uncertain_in(
   |> resolution_result
 }
 
+/// Ends a job with its stored answer in the caller's transaction. Like
+/// `resolve_uncertain_in`, it emits nothing and never commits.
+pub fn end_answered_in(
+  database: Database,
+  tx: pog.Connection,
+  job_id: Int,
+) -> Result(ResolutionResult, ResolutionError) {
+  postgres_resolution.end_answered_in(
+    tx,
+    database.installation,
+    database.statement_deadline_ms,
+    job_id,
+  )
+  |> result.map(postgres_resolution.ResolutionApplied)
+  |> resolution_result
+}
+
 fn checked_resolution(
   database: Database,
   handle: JobHandle(input, output, error),
@@ -1578,8 +1595,8 @@ pub fn cancel(
       {
         Ok(#(result, previous_state)) -> {
           case
-            cancellation_outcome_of(result),
-            job.state_of_stored(previous_state)
+            cancellation_outcome_of(result, previous_state),
+            job.state_of_stored(previous_state.state)
           {
             Some(outcome), Ok(previous_state) ->
               emit_cancellation(
@@ -1610,10 +1627,16 @@ pub fn cancel(
 /// operator listing continue to expose its retained Uncertain disposition.
 fn cancellation_outcome_of(
   result: CancellationResult,
+  previous: Previous,
 ) -> Option(telemetry.CancellationOutcome) {
   case result {
     CancelledBeforeRun -> Some(telemetry.CancellationDecidedBeforeRun)
-    CancellationRequested -> Some(telemetry.CancellationDecidedWhileRunning)
+    CancellationRequested ->
+      case previous.answered {
+        // The stored answer decides the job, and nothing was written.
+        True -> None
+        False -> Some(telemetry.CancellationDecidedWhileRunning)
+      }
     AlreadyCancelled | AlreadyUncertain | AlreadyFinished(_) -> None
   }
 }
@@ -1644,7 +1667,7 @@ fn cancel_transaction(
   queue: String,
   worker_id: String,
   worker_version: String,
-) -> Result(#(CancellationResult, String), CancellationError) {
+) -> Result(#(CancellationResult, Previous), CancellationError) {
   use returned <- result.try(
     case
       store.call_safely(connection, fn(connection) {
@@ -1663,6 +1686,7 @@ fn cancel_transaction(
         worker_id: stored_worker,
         worker_version: stored_version,
         state:,
+        answered:,
       ),
     ] ->
       case stored_queue == queue {
@@ -1671,12 +1695,13 @@ fn cancel_transaction(
           case stored_worker == worker_id && stored_version == worker_version {
             False -> Error(CancellationWorkerContractMismatch)
             True -> {
+              let previous = Previous(state:, answered:)
               use result <- result.try(cancel_locked_state(
                 connection,
                 id,
-                state,
+                previous,
               ))
-              Ok(#(result, state))
+              Ok(#(result, previous))
             }
           }
       }
@@ -1684,28 +1709,29 @@ fn cancel_transaction(
   }
 }
 
+/// The locked row before the cancellation: its state, and whether its answer
+/// is stored and waits for an ending.
+type Previous {
+  Previous(state: String, answered: Bool)
+}
+
 fn cancel_locked_state(
   connection: pog.Connection,
   id: Int,
-  state: String,
+  previous: Previous,
 ) -> Result(CancellationResult, CancellationError) {
+  let Previous(state:, answered:) = previous
   case state {
-    "queued" | "scheduled" | "retryable" -> {
-      use returned <- result.try(
-        case
-          store.call_safely(connection, fn(connection) {
-            sql.cancel_before_run(connection, id)
-          })
-        {
-          Error(error) -> Error(CancellationQueryFailed(error))
-          Ok(returned) -> Ok(returned)
-        },
-      )
-      case returned.rows {
-        [_] -> Ok(CancelledBeforeRun)
-        _ -> Error(CancellationWriteRejected)
+    // A stored answer is final: the job ends with it, not with this request.
+    "executing" if answered -> Ok(CancellationRequested)
+    "queued" | "scheduled" | "retryable" ->
+      case answer.cancel_waiting(connection, id) {
+        Ok(Some(_)) -> Ok(CancelledBeforeRun)
+        Ok(None) | Error(answer.Unreadable(_)) ->
+          Error(CancellationWriteRejected)
+        Error(answer.QueryFailed(error)) ->
+          Error(CancellationQueryFailed(error))
       }
-    }
     "executing" | "uncertain" -> {
       use returned <- result.try(
         case
@@ -1766,11 +1792,6 @@ pub type QueueRunError {
   /// reasoning `submission.NotCommitted`'s doc comment gives for the
   /// uniqueness-admission path. Safe to retry the same acknowledgement.
   QueueAckFailed(pog.QueryError)
-  /// The worker's ending function kept the acknowledgement from committing.
-  /// Nothing committed; safe to retry the same acknowledgement. A separate
-  /// variant, so that a data exception of the function's own SQL never reads
-  /// as one of the proposed result.
-  QueueEndingFailed(ending.Failure)
   /// The ACK transaction may have committed although its reply was lost.
   /// Reconcile this stable command ID before considering any replay.
   QueueAckUnknown(command_id: String, proposed: worker.Execution)
@@ -2262,8 +2283,9 @@ pub type JobRow {
     finished_at_us: Option(Int),
     failure_description: Option(String),
     correlation: Option(String),
-    /// The settlement mark: the attempt it names, its due time in Unix
-    /// microseconds when still due, and the tries taken.
+    /// The settlement mark, or the same facts of a stored answer: the
+    /// attempt, its due time in Unix microseconds when still due, and the
+    /// tries taken.
     settlement: Option(#(Int, Option(Int), Int)),
   )
 }
@@ -2293,7 +2315,7 @@ pub fn list_jobs(
       let Database(connection:, ..) = database
       let query =
         pog.query(
-          "SELECT id, queue, worker_id, worker_version, state, attempt_count, max_attempts, snooze_count, replay_count, (extract(epoch FROM inserted_at) * 1000000)::bigint, (extract(epoch FROM available_at) * 1000000)::bigint, (extract(epoch FROM finished_at) * 1000000)::bigint, failure_description, correlation, settle_attempt_id, CASE WHEN state = 'uncertain' AND settle_attempt_id = attempt_id THEN (extract(epoch FROM settle_at) * 1000000)::bigint END, settle_tries FROM grind_jobs WHERE id > $1 AND ($2::text IS NULL OR queue = $2) AND ($3::text IS NULL OR state = $3) ORDER BY id LIMIT $4",
+          "SELECT id, queue, worker_id, worker_version, state, attempt_count, max_attempts, snooze_count, replay_count, (extract(epoch FROM inserted_at) * 1000000)::bigint, (extract(epoch FROM available_at) * 1000000)::bigint, (extract(epoch FROM finished_at) * 1000000)::bigint, failure_description, correlation, CASE WHEN state = 'executing' AND attempt_owner IS NULL THEN attempt_id ELSE settle_attempt_id END, CASE WHEN state = 'uncertain' AND settle_attempt_id = attempt_id THEN (extract(epoch FROM settle_at) * 1000000)::bigint WHEN state = 'executing' AND attempt_owner IS NULL THEN (extract(epoch FROM COALESCE(settle_at, statement_timestamp())) * 1000000)::bigint END, CASE WHEN state = 'executing' AND attempt_owner IS NULL AND settle_at IS NULL THEN 0 ELSE settle_tries END FROM grind_jobs WHERE id > $1 AND ($2::text IS NULL OR queue = $2) AND ($3::text IS NULL OR state = $3) ORDER BY id LIMIT $4",
         )
         |> pog.parameter(pog.int(after_id))
         |> pog.parameter(pog.nullable(pog.text, queue))

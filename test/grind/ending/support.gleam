@@ -12,8 +12,10 @@ import gleam/result
 import gleam/string
 import gleam/time/duration
 import grind/internal/attempt
+import grind/internal/ending
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/registry
 import grind/support/env.{queue_database_url, unique_test_run_id}
 import grind/worker
@@ -164,6 +166,7 @@ pub type Claimed {
     queue: String,
     handle: job.JobHandle(String, String, String),
     claim: attempt.ClaimedJob,
+    duties: registry.Duties,
   )
 }
 
@@ -174,32 +177,40 @@ pub fn claim(
 ) -> Claimed {
   let queue = definition.queue
   let assert Ok(handle) = postgres.submit(database, queue, definition, input)
-  Claimed(database:, queue:, handle:, claim: claim_again(database, definition))
+  claimed_again(database, definition, handle)
 }
 
-/// Claims the queue's next due job.
-pub fn claim_again(
+/// Claims the queue's next due job, which is `handle`'s.
+pub fn claimed_again(
   database: postgres.Database,
   definition: worker.Worker(String, String, String),
-) -> attempt.ClaimedJob {
-  let assert Ok(workers) = registry.new(definition.queue)
+  handle: job.JobHandle(String, String, String),
+) -> Claimed {
+  let queue = definition.queue
+  let assert Ok(workers) = registry.new(queue)
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(Some(claim)) =
-    attempt.claim_one(database, definition.queue, workers, owner, lease_ms)
-  claim
+    attempt.claim_one(database, queue, workers, owner, lease_ms)
+  Claimed(database:, queue:, handle:, claim:, duties: registry.duties(workers))
+}
+
+/// Runs one try of the queue's next due ending, as its settler does.
+pub fn try_ending(claimed: Claimed) -> ending.Outcome {
+  let assert Ok(outcome) =
+    settler.end_one(claimed.database, claimed.duties, lease_ms, [])
+  outcome
+}
+
+/// Makes a postponed ending due now.
+pub fn make_due(claimed: Claimed) -> Nil {
+  update_job(claimed, "settle_at = clock_timestamp()")
 }
 
 /// Runs the handler and acknowledges its result, as an attempt does.
 pub fn finish(claimed: Claimed) -> Result(Bool, postgres.QueueRunError) {
   let Claimed(database:, queue:, claim:, ..) = claimed
   let executed = attempt.execute_claim_inline(claim)
-  attempt.acknowledge(
-    database,
-    queue,
-    owner,
-    attempt.returned(claim, executed),
-    executed.execution,
-  )
+  attempt.acknowledge(database, queue, owner, claim, executed)
 }
 
 pub fn id(claimed: Claimed) -> Int {

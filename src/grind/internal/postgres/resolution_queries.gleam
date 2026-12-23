@@ -4,7 +4,6 @@
 
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
-import grind/internal/terminal
 import pog
 
 pub type ResolutionCommand {
@@ -161,6 +160,8 @@ pub fn insert_resolution_query(
   insert
 }
 
+/// Applies a confirmed success or a replay. A confirmed failure is an answer
+/// (`grind/internal/answer.settled`).
 pub fn update_resolution_query(
   command: ResolutionCommand,
   attempt_id: Int,
@@ -174,8 +175,6 @@ pub fn update_resolution_query(
     worker_version:,
     target_state:,
     encoded_output:,
-    encoded_error:,
-    failure_description:,
     ..,
   ) = command
   // The job's output and error contract versions are fixed at admission and
@@ -185,14 +184,10 @@ pub fn update_resolution_query(
   // contract.
   let update =
     pog.query(
-      "UPDATE grind_jobs SET state = $1, output = $2::jsonb, error = $3::jsonb, failure_description = $4, failure_cause = NULL, attempt_id = CASE WHEN $1 = 'queued' THEN NULL ELSE attempt_id END, attempt_owner = NULL, lease_expires_at = NULL, available_at = CASE WHEN $1 = 'queued' THEN clock_timestamp() ELSE available_at END, finished_at = CASE WHEN $1 IN ("
-      <> terminal.states_sql()
-      <> ") THEN clock_timestamp() ELSE NULL END WHERE id = $5 AND queue = $6 AND worker_id = $7 AND worker_version = $8 AND state = 'uncertain' AND attempt_id = $9 AND attempt_epoch = $10 AND attempt_owner = $11 RETURNING state",
+      "UPDATE grind_jobs SET state = $1, output = $2::jsonb, error = NULL, failure_description = NULL, failure_cause = NULL, attempt_id = CASE WHEN $1 = 'queued' THEN NULL ELSE attempt_id END, attempt_owner = NULL, lease_expires_at = NULL, available_at = CASE WHEN $1 = 'queued' THEN clock_timestamp() ELSE available_at END, finished_at = CASE WHEN $1 <> 'queued' THEN clock_timestamp() END WHERE id = $3 AND queue = $4 AND worker_id = $5 AND worker_version = $6 AND state = 'uncertain' AND attempt_id = $7 AND attempt_epoch = $8 AND attempt_owner = $9 RETURNING state",
     )
     |> pog.parameter(pog.text(target_state))
     |> pog.parameter(pog.nullable(pog.text, encoded_output))
-    |> pog.parameter(pog.nullable(pog.text, encoded_error))
-    |> pog.parameter(pog.nullable(pog.text, failure_description))
     |> pog.parameter(pog.int(id))
     |> pog.parameter(pog.text(queue))
     |> pog.parameter(pog.text(worker_id))

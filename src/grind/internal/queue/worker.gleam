@@ -44,7 +44,7 @@ pub type WorkerMessage {
   /// The renewer saw a committed cancellation for this attempt.
   CancelRequested
   HandlerReady(cancel: process.Subject(Nil))
-  HandlerFinished(worker.Executed)
+  HandlerFinished(worker.Execution)
   HandlerTimedOut
   /// A process linked to this attempt process exited: its handler, or the
   /// supervisor that is stopping it.
@@ -160,14 +160,9 @@ fn handle(
         ),
       )
     }
-    HandlerFinished(executed), Running(timer:, ..) -> {
+    HandlerFinished(execution), Running(timer:, ..) -> {
       cancel_timer(timer)
-      let request = state.request
-      let claimed = attempt.returned(request.claimed, executed)
-      begin_acknowledgement(
-        WorkerState(..state, request: WorkerRequest(..request, claimed:)),
-        executed.execution,
-      )
+      begin_acknowledgement(state, execution)
     }
     HandlerTimedOut, Running(handler:, ..) -> {
       process.unlink(handler)
@@ -380,8 +375,6 @@ fn acknowledge(
         Some(_) -> complete(state, result)
         None -> retry(state, execution, telemetry.RetryAfterFailure)
       }
-    True, Error(postgres.QueueEndingFailed(_)) ->
-      retry(state, execution, telemetry.RetryAfterFailure)
     _, _ -> complete(state, result)
   }
 }

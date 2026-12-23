@@ -145,10 +145,22 @@ pub fn new(pool: pog.Config) -> Config {
 
 /// Registers a worker. Its queue runs on this node unless consumers are
 /// off; a submit-only node registers no workers.
+///
+/// Panics for a worker with an ending (`worker.with_ending`) and no error codec:
+/// the ending reads the job's stored error.
 pub fn with_worker(
   config: Config,
   worker: Worker(input, output, error),
 ) -> Config {
+  case worker.ending, worker.error {
+    Some(_), None ->
+      panic as {
+        "grind: worker "
+        <> worker.id
+        <> " has an ending and no error codec; add worker.with_error_codec"
+      }
+    _, _ -> Nil
+  }
   let registration =
     Registration(
       id: worker.id,

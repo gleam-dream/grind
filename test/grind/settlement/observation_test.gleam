@@ -13,6 +13,7 @@ import grind/abandoned as abandonment
 import grind/internal/attempt
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/registry
 import grind/internal/settlement
 import grind/job as public_job
@@ -72,7 +73,7 @@ pub fn postgres_settlement_reports_each_try_test() {
   let assert Ok(_) = postgres.quarantine_expired(database, limit: 10_000)
 
   let assert Ok(settlement.TryFailed(_, _)) =
-    settlement.settle_next(database, workers, 30_000)
+    settler.settle_one(database, registry.duties(workers), 30_000, [])
   let assert Ok(#(measurements, failed)) =
     diagnostics.await(tried, fn(_) { True }, 1000)
   failed.ref.job_id |> should.equal(job.id_value(handle))
@@ -88,7 +89,7 @@ pub fn postgres_settlement_reports_each_try_test() {
     |> pog.parameter(pog.int(id))
     |> pog.execute(on: postgres.connection(database))
   let assert Ok(settlement.Settled(_, job.BusinessFailed)) =
-    settlement.settle_next(database, workers, 30_000)
+    settler.settle_one(database, registry.duties(workers), 30_000, [])
   let assert Ok(#(_, applied)) =
     diagnostics.await(resolved, fn(_) { True }, 1000)
   applied.ref.job_id |> should.equal(job.id_value(handle))

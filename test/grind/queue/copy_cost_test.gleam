@@ -257,7 +257,9 @@ fn ending_with_entries(
   })
 }
 
-fn executed(worker: worker.Worker(String, String, Nil)) -> definition.Executed {
+fn executed(
+  worker: worker.Worker(String, String, Nil),
+) -> definition.Execution {
   definition.execute_encoded(
     worker,
     definition.codec_version(worker.input),

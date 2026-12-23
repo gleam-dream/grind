@@ -1,8 +1,10 @@
 //// Audited resolution of uncertain jobs. The receipt check, row lock,
 //// fenced write, and commit result stay in one transaction protocol.
 
+import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import grind/internal/answer
 import grind/internal/convert
 import grind/internal/events
 import grind/internal/job.{type JobHandle, type State, Queued, Scheduled}
@@ -68,7 +70,7 @@ pub fn resolve_uncertain(
   use command <- result.try(prepare(handle, request))
   case
     store.transaction_safely(connection, fn(transaction) {
-      reconcile_transaction(transaction, command)
+      reconcile_transaction(transaction, command, False)
     })
   {
     Ok(result) -> {
@@ -145,12 +147,14 @@ fn resolution_decision_of_stored(
 /// to its schema, for a declared settlement. Only a fresh application
 /// counts: a receipt already applied under the same identity is
 /// `ReconciliationNotRequired`, so the caller rolls its own writes back
-/// rather than committing them a second time.
+/// rather than committing them a second time. A confirmed failure of a worker
+/// that `has_ending` stays stored for the settler, and the job `Executing`.
 pub fn apply_fresh_in(
   transaction: pog.Connection,
   command: ResolutionCommand,
+  has_ending: Bool,
 ) -> Result(State, ResolutionError) {
-  case reconcile_transaction(transaction, command) {
+  case reconcile_transaction(transaction, command, has_ending) {
     Ok(ResolutionApplied(state)) -> Ok(state)
     Ok(ResolutionAlreadyApplied(_)) -> Error(ReconciliationNotRequired)
     Error(error) -> Error(error)
@@ -160,11 +164,12 @@ pub fn apply_fresh_in(
 fn reconcile_transaction(
   connection: pog.Connection,
   command: ResolutionCommand,
+  has_ending: Bool,
 ) -> Result(ResolutionResult, ResolutionError) {
   case resolution_receipt_outcome(connection, command) {
     Error(error) -> Error(error)
     Ok(Some(result)) -> Ok(result)
-    Ok(None) -> apply_uncertain_resolution(connection, command)
+    Ok(None) -> apply_uncertain_resolution(connection, command, has_ending)
   }
 }
 
@@ -292,6 +297,7 @@ fn resolution_state(state: String) -> Result(State, ResolutionError) {
 fn apply_uncertain_resolution(
   connection: pog.Connection,
   command: ResolutionCommand,
+  has_ending: Bool,
 ) -> Result(ResolutionResult, ResolutionError) {
   let ResolutionCommand(
     id:,
@@ -385,6 +391,7 @@ fn apply_uncertain_resolution(
                             attempt_id,
                             attempt_epoch,
                             attempt_owner,
+                            has_ending,
                           )
                         _, _, _ -> Error(ResolutionAttemptMetadataMissing)
                       }
@@ -401,6 +408,7 @@ fn write_resolution(
   attempt_id: Int,
   attempt_epoch: Int,
   attempt_owner: String,
+  has_ending: Bool,
 ) -> Result(ResolutionResult, ResolutionError) {
   let insert =
     postgres_resolution_queries.insert_resolution_query(
@@ -417,6 +425,70 @@ fn write_resolution(
         _ -> Error(ResolutionWriteRejected)
       }
   })
+  case command.decision {
+    "confirm_business_failure" -> {
+      use stored <- result.try(
+        answer.settled(
+          connection,
+          command.id,
+          attempt_id,
+          command.encoded_error,
+          option.unwrap(command.failure_description, ""),
+        )
+        |> result.map_error(answer_error),
+      )
+      case stored, has_ending {
+        None, _ -> Error(ResolutionWriteRejected)
+        Some(_), True -> Ok(ResolutionApplied(job.Executing))
+        Some(stored), False ->
+          finish(connection, command.id, stored)
+          |> result.map(ResolutionApplied)
+      }
+    }
+    _ ->
+      write_success_or_replay(
+        connection,
+        command,
+        attempt_id,
+        attempt_epoch,
+        attempt_owner,
+      )
+  }
+}
+
+fn finish(
+  connection: pog.Connection,
+  job_id: Int,
+  stored: answer.Stored,
+) -> Result(State, ResolutionError) {
+  case answer.finish(connection, job_id, stored) {
+    Ok(True) -> Ok(answer.final_state(stored))
+    Ok(False) -> Error(ResolutionWriteRejected)
+    Error(error) -> Error(answer_error(error))
+  }
+}
+
+fn answer_error(error: answer.Error) -> ResolutionError {
+  ReconciliationQueryFailed(case error {
+    answer.QueryFailed(error) -> error
+    answer.Unreadable(reason) ->
+      pog.UnexpectedResultType([
+        decode.DecodeError(
+          expected: "an answer that this version of Grind knows",
+          found: reason,
+          path: ["failure_cause"],
+        ),
+      ])
+  })
+}
+
+fn write_success_or_replay(
+  connection: pog.Connection,
+  command: ResolutionCommand,
+  attempt_id: Int,
+  attempt_epoch: Int,
+  attempt_owner: String,
+) -> Result(ResolutionResult, ResolutionError) {
   let update =
     postgres_resolution_queries.update_resolution_query(
       command,
@@ -569,6 +641,36 @@ pub fn resolve_uncertain_in(
   request: Request(output, error),
 ) -> Result(ResolutionResult, ResolutionError) {
   use command <- result.try(prepare(handle, request))
+  use <- in_borrowed(tx, installation, statement_deadline_ms)
+  reconcile_transaction(tx, command, False)
+}
+
+/// Ends a job with the answer it stores, without its worker's ending, inside a
+/// transaction of the caller. The answer is not changed.
+pub fn end_answered_in(
+  tx: pog.Connection,
+  installation: job.Installation,
+  statement_deadline_ms: Int,
+  job_id: Int,
+) -> Result(State, ResolutionError) {
+  use <- in_borrowed(tx, installation, statement_deadline_ms)
+  use stored <- result.try(
+    answer.lock(tx, job_id) |> result.map_error(answer_error),
+  )
+  case stored {
+    None -> Error(ReconciliationNotRequired)
+    Some(stored) -> finish(tx, job_id, stored)
+  }
+}
+
+/// Runs statements of Grind's inside a transaction of the caller, and restores
+/// its settings after a success.
+fn in_borrowed(
+  tx: pog.Connection,
+  installation: job.Installation,
+  statement_deadline_ms: Int,
+  run: fn() -> Result(a, ResolutionError),
+) -> Result(a, ResolutionError) {
   use settings <- result.try(
     resolution_transaction.enter(tx, installation, statement_deadline_ms)
     |> result.map_error(fn(error) {
@@ -582,7 +684,7 @@ pub fn resolve_uncertain_in(
       }
     }),
   )
-  let outcome = reconcile_transaction(tx, command)
+  let outcome = run()
   let restored = resolution_transaction.restore(tx, settings)
   case outcome, restored {
     Error(error), _ -> Error(error)

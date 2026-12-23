@@ -25,7 +25,7 @@
 
 import gleam/erlang/process
 import gleam/int
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/duration.{type Duration}
@@ -34,6 +34,8 @@ import grind.{type Grind}
 import grind/abandoned.{type Abandoned}
 import grind/ended.{type Ended}
 import grind/internal/consumer
+import grind/internal/queue/settler
+import grind/internal/registry
 import grind/internal/runtime
 import grind/internal/worker as definition
 import grind/worker.{type Context, type Response, type Worker}
@@ -180,7 +182,9 @@ type DrainMessage {
 }
 
 /// Claims and runs up to `limit` due jobs from `queue`, one at a time, and
-/// returns how many ran. Stops early when no job is due. Fails with
+/// returns how many ran. It also runs the endings of the jobs that are answered
+/// (`grind/worker.with_ending`), so each job reaches its final state unless its
+/// ending refuses. Stops early when no job is due. Fails with
 /// `DrainTimedOut` when `within` elapses first. The jobs run in a process
 /// the drain starts, which receives the queue's workers; the calling
 /// process receives none.
@@ -206,7 +210,12 @@ pub fn drain(
           case consumer.start(database, plan.workers, plan.manual) {
             Error(error) -> Error(string.inspect(error))
             Ok(started) -> {
-              let outcome = drain_loop(started, reply, limit)
+              let duties = registry.duties(plan.workers)
+              let lease_ms = consumer.lease_duration_ms(plan.policy)
+              let end = fn() {
+                settler.end_due(database, duties, lease_ms, limit)
+              }
+              let outcome = drain_loop(started, end, reply, limit)
               let _ = consumer.stop(started)
               outcome
             }
@@ -223,16 +232,20 @@ pub fn drain(
 
 fn drain_loop(
   started: consumer.Consumer,
+  end: fn() -> Result(Int, pog.QueryError),
   reply: process.Subject(DrainMessage),
   remaining: Int,
 ) -> Result(Nil, String) {
+  // The job that ran last ends before the next one is claimed, so a job that
+  // its ending submits is drained too.
+  use _ <- result.try(end() |> result.map_error(string.inspect))
   case remaining <= 0 {
     True -> Ok(Nil)
     False ->
       case consumer.process_one(started) {
         Ok(True) -> {
           process.send(reply, Processed)
-          drain_loop(started, reply, remaining - 1)
+          drain_loop(started, end, reply, remaining - 1)
         }
         Ok(False) -> Ok(Nil)
         Error(error) -> Error(string.inspect(error))
@@ -379,32 +392,18 @@ pub fn with_correlation(
 
 /// An ending for testing a function given to `worker.with_ending` directly:
 /// call the function with it and a transaction. Its correlation is the one
-/// Grind derives from the job id. Grind sets an `error` only for a failure
-/// of a worker with an error codec.
+/// Grind derives from the job id.
 pub fn ended(
   job_id job_id: Int,
   input input: input,
   attempt attempt: Int,
-  cause cause: ended.Cause,
-  error error: Option(error),
-  reason reason: String,
-  description description: String,
+  cause cause: ended.Cause(error),
 ) -> Ended(input, error) {
-  ended.from_definition(definition.Ended(
+  ended.new(
     job_id:,
     input:,
     attempt:,
-    cause: case cause {
-      ended.BudgetExhausted -> definition.EndedBudgetExhausted
-      ended.RetryDeclined -> definition.EndedRetryDeclined
-      ended.SnoozeLimitReached -> definition.EndedSnoozeLimitReached
-      ended.ResultRefused -> definition.EndedResultRefused
-      ended.Discarded -> definition.EndedDiscarded
-      ended.Cancelled -> definition.EndedCancelled
-    },
-    error:,
-    reason:,
-    description:,
+    cause:,
     correlation: correlation.from_key("grind-job-" <> int.to_string(job_id)),
-  ))
+  )
 }

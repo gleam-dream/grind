@@ -63,15 +63,28 @@ fn queue_entries() -> List(#(String, Dynamic)) {
 }
 
 fn context_entries() -> List(#(String, Dynamic)) {
-  list.append(queue_entries(), [
-    #("job_id", dynamic.int(41)),
-    #("worker_id", dynamic.string("wire.worker")),
-    #("worker_version", dynamic.string("v1")),
-    #("correlation", dynamic.string("wire-correlation")),
+  list.append(job_entries(), [
+    #("node", dynamic.string("node@host")),
+    #("consumer", dynamic.string("consumer-17")),
+  ])
+}
+
+fn job_entries() -> List(#(String, Dynamic)) {
+  list.append(ref_entries(), [
     #("attempt_id", dynamic.int(72)),
     #("epoch", dynamic.int(3)),
     #("attempt", dynamic.int(2)),
   ])
+}
+
+fn ref_entries() -> List(#(String, Dynamic)) {
+  [
+    #("queue", dynamic.string("wire.queue")),
+    #("job_id", dynamic.int(41)),
+    #("worker_id", dynamic.string("wire.worker")),
+    #("worker_version", dynamic.string("v1")),
+    #("correlation", dynamic.string("wire-correlation")),
+  ]
 }
 
 // Native maps are captured independently of the typed decoder. Exact equality
@@ -449,21 +462,55 @@ pub fn ending_failed_native_contract_test() {
     #(telemetry.EndingFunctionCrashed, "function_crashed"),
     #(telemetry.EndingFunctionTimedOut, "function_timed_out"),
     #(telemetry.EndingTransactionEnded, "transaction_ended"),
+    #(telemetry.EndingUndecodable, "undecodable"),
     #(telemetry.EndingStorageFailed, "storage_failed"),
+    #(telemetry.EndingCommitUnknown, "commit_unknown"),
   ])
   let base =
     native_map(
-      list.append(context_entries(), [#("failure", dynamic.string(name))]),
+      list.append(job_entries(), [
+        #("ending_try", dynamic.int(2)),
+        #("failure", dynamic.string(name)),
+      ]),
     )
   round_trip(
     event,
     "ending_failed",
     telemetry.JobMeasurements(1, 99),
-    telemetry.EndingFailedMetadata(context(), failure),
+    telemetry.EndingFailedMetadata(context().ref, context().attempt, 2, failure),
     measurements,
     base,
   )
   rejects_enum(event, measurements, base, "failure")
+}
+
+pub fn unrunnable_jobs_native_contract_test() {
+  let event = telemetry.unrunnable_jobs()
+  let measurements = native_map([#("count", dynamic.int(7))])
+  let base =
+    native_map(
+      list.append(ref_entries(), [
+        #("work", dynamic.string("unended")),
+        #("input_version", dynamic.string("in-v1")),
+        #("output_version", dynamic.string("out-v1")),
+        #("error_version", dynamic.string("err-v1")),
+      ]),
+    )
+  round_trip(
+    event,
+    "unrunnable_jobs",
+    telemetry.UnrunnableJobsMeasurements(7),
+    telemetry.UnrunnableJobsMetadata(
+      work: telemetry.Unended,
+      example: context().ref,
+      input_version: "in-v1",
+      output_version: "out-v1",
+      error_version: Some("err-v1"),
+    ),
+    measurements,
+    base,
+  )
+  rejects_enum(event, measurements, base, "work")
 }
 
 pub fn capacity_native_contract_test() {

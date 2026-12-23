@@ -621,20 +621,20 @@ fn consumer_supervisor(
       postgres.statement_deadline_ms(database),
     ))
     |> static_supervisor.add(child)
-  // Only a consumer that polls on its own and declares a settlement runs a
-  // settler (docs/design/design.typ, "Settler").
-  case polling, registry.settlements(workers) {
-    PollEvery(interval_ms), [_, ..] ->
+  // Only a consumer that polls on its own runs a settler
+  // (docs/design/design.typ, "Settler").
+  case polling {
+    PollEvery(interval_ms) ->
       static_supervisor.add(
         supervisor,
         queue_settler.supervised(
           database,
-          workers,
+          registry.duties(workers),
           lease_duration_ms,
           interval_ms,
         ),
       )
-    _, _ -> supervisor
+    Manual -> supervisor
   }
 }
 

@@ -1,25 +1,25 @@
 //// The transaction that ends a job together with its worker's own write
-//// (docs/design/design.typ, "Writing with a job's ending"), one
-//// acknowledgement at a time.
+//// (docs/design/design.typ, "Answers and endings"): one acknowledgement that
+//// stores the answer, then one try at a time.
 
 import exception
 import fault_proxy
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
 import grind/ended
 import grind/ending/support.{
-  type Claimed, claim, claim_again, count_rows, drain, finish, id, insert_row,
-  is_repaired, owner, plain, receipts, repair, rows_table, state, string_codec,
-  unique, update_job, with_database, with_settings, with_short_deadline,
-  with_url,
+  type Claimed, claim, claimed_again, count_rows, drain, finish, id, insert_row,
+  is_repaired, make_due, owner, plain, receipts, repair, rows_table, state,
+  try_ending, unique, update_job, with_database, with_settings,
+  with_short_deadline, with_url,
 }
 import grind/internal/attempt
+import grind/internal/ending
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/worker as definition
@@ -39,10 +39,8 @@ pub fn postgres_a_discard_commits_with_the_write_test() {
   ends("discard", "discard", fn(w) { w }, fn(_) { Nil })
   |> committed_as(Ending(
     job.Discarded,
-    ended.Discarded,
-    None,
-    "nothing to import",
-    "nothing to import",
+    ended.Discarded("nothing to import"),
+    Some("nothing to import"),
   ))
 }
 
@@ -50,10 +48,8 @@ pub fn postgres_the_last_attempt_commits_with_the_write_test() {
   ends("exhausted", "fail", worker.with_max_attempts(_, 1), fn(_) { Nil })
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.BudgetExhausted,
-    Some("rejected by the provider"),
-    "worker returned an application error",
-    "worker returned an application error",
+    ended.BudgetExhausted("rejected by the provider"),
+    Some("worker returned an application error"),
   ))
 }
 
@@ -66,10 +62,8 @@ pub fn postgres_a_declined_retry_commits_with_the_write_test() {
   )
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.RetryDeclined,
-    Some("rejected by the provider"),
-    "worker returned an application error",
-    "worker returned an application error",
+    ended.RetryDeclined("rejected by the provider"),
+    Some("worker returned an application error"),
   ))
 }
 
@@ -77,10 +71,8 @@ pub fn postgres_the_snooze_limit_commits_with_the_write_test() {
   ends("snoozes", "snooze", worker.with_max_snoozes(_, 0), fn(_) { Nil })
   |> committed_as(Ending(
     job.BusinessFailed,
-    ended.SnoozeLimitReached,
-    None,
-    "not ready",
-    "snooze limit of 0 reached: not ready",
+    ended.SnoozeLimitReached(snoozes: 0, reason: "not ready"),
+    Some("snooze limit reached after 0 snoozes: not ready"),
   ))
 }
 
@@ -88,30 +80,22 @@ pub fn postgres_a_cancelling_handler_commits_with_the_write_test() {
   ends("cancels", "cancel", fn(w) { w }, fn(_) { Nil })
   |> committed_as(Ending(
     job.Cancelled,
-    ended.Cancelled,
-    None,
-    "withdrawn",
-    "withdrawn",
+    ended.Cancelled(ended.ByHandler("withdrawn")),
+    Some("withdrawn"),
   ))
 }
 
 /// The handler asked for a retry, a snooze or a terminal failure; what
 /// commits is the cancellation.
 pub fn postgres_a_pending_cancellation_commits_with_the_write_test() {
-  use #(input, reason) <- list.each([
-    #("fail", "worker returned an application error"),
-    #("snooze", "not ready"),
-    #("discard", "nothing to import"),
-  ])
+  use input <- list.each(["fail", "snooze", "discard", "cancel"])
   ends("pending-" <> input, input, fn(w) { w }, fn(claimed) {
     update_job(claimed, "cancel_requested_at = clock_timestamp()")
   })
   |> committed_as(Ending(
     job.Cancelled,
-    ended.Cancelled,
-    None,
-    reason,
-    "cancelled by caller",
+    ended.Cancelled(ended.ByCaller),
+    Some("cancelled by caller"),
   ))
 }
 
@@ -119,29 +103,27 @@ pub fn postgres_an_output_the_codec_refuses_commits_with_the_write_test() {
   ends("refused", "unstorable", fn(w) { w }, fn(_) { Nil })
   |> committed_as(Ending(
     job.RuntimeFailed,
-    ended.ResultRefused,
-    None,
-    "not a value this worker stores",
-    "output codec rejected the handler's output: not a value this worker stores",
+    ended.ResultRefused("not a value this worker stores"),
+    Some(
+      "output codec rejected the handler's output: not a value this worker stores",
+    ),
   ))
 }
 
 /// The snooze limit was passed too, but the cancellation decided.
-pub fn postgres_a_cancellation_at_the_snooze_limit_keeps_the_reason_test() {
+pub fn postgres_a_cancellation_at_the_snooze_limit_decides_test() {
   ends("pending-limit", "snooze", worker.with_max_snoozes(_, 0), fn(claimed) {
     update_job(claimed, "cancel_requested_at = clock_timestamp()")
   })
   |> committed_as(Ending(
     job.Cancelled,
-    ended.Cancelled,
-    None,
-    "not ready",
-    "cancelled by caller",
+    ended.Cancelled(ended.ByCaller),
+    Some("cancelled by caller"),
   ))
 }
 
-/// PostgreSQL refuses the output before the function runs, so it runs once,
-/// for the runtime failure that commits.
+/// PostgreSQL refuses the output, so the answer that is stored is the
+/// refusal.
 pub fn postgres_an_output_the_database_refuses_commits_with_the_write_test() {
   use database <- with_database
   let queue = unique("ending-db-refused")
@@ -149,19 +131,23 @@ pub fn postgres_an_output_the_database_refuses_commits_with_the_write_test() {
   let seen = process.new_subject()
   let claimed =
     claim(database, plain(queue) |> writing(table, seen), "anything")
-  let executed = attempt.execute_claim_inline(claimed.claim)
 
   attempt.acknowledge(
     database,
     queue,
     owner,
-    attempt.returned(claimed.claim, executed),
+    claimed.claim,
     definition.ExecutedSuccess("1", "\"\\u0000\""),
   )
   |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.RuntimeFailed)
-  drain(seen) |> list.map(ended.cause) |> should.equal([ended.ResultRefused])
+  drain(seen)
+  |> list.map(ended.cause)
+  |> should.equal([
+    ended.ResultRefused(definition.storage_refusal_reason("22P05")),
+  ])
   count_rows(database, table) |> should.equal(1)
 }
 
@@ -173,6 +159,7 @@ pub fn postgres_the_function_reads_the_job_that_is_ending_test() {
   let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
 
   finish(claimed) |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
 
   let assert [ending] = drain(seen)
   ended.job_id(ending) |> should.equal(id(claimed))
@@ -182,65 +169,6 @@ pub fn postgres_the_function_reads_the_job_that_is_ending_test() {
   |> should.equal(
     attempt.diagnostic_context(claimed.claim, queue, owner).ref.correlation,
   )
-}
-
-/// The handler's own value reaches the function, whatever its codec would
-/// read back from storage.
-pub fn postgres_an_error_its_codec_cannot_read_back_is_passed_test() {
-  use database <- with_database
-  let queue = unique("ending-one-way-codec")
-  let table = rows_table(database, queue)
-  let seen = process.new_subject()
-  let one_way =
-    worker.codec(
-      worker.infallible(json.string),
-      decode.failure("", "a value this codec can read"),
-    )
-  let failing =
-    worker.new(
-      "ending.one.way.codec",
-      input: string_codec(),
-      output: string_codec(),
-      perform: fn(_) { Error("rejected") },
-    )
-    |> worker.with_error_codec(one_way)
-    |> worker.with_queue(queue)
-    |> worker.with_max_attempts(1)
-    |> writing(table, seen)
-  let claimed = claim(database, failing, "anything")
-
-  finish(claimed) |> should.equal(Ok(True))
-
-  let assert [ending] = drain(seen)
-  ended.error(ending) |> should.equal(Some("rejected"))
-  ended.cause(ending) |> should.equal(ended.BudgetExhausted)
-  count_rows(database, table) |> should.equal(1)
-}
-
-pub fn postgres_an_error_without_a_codec_is_not_passed_test() {
-  use database <- with_database
-  let queue = unique("ending-no-codec")
-  let seen = process.new_subject()
-  let failing =
-    worker.new(
-      "ending.no.codec",
-      input: string_codec(),
-      output: string_codec(),
-      perform: fn(_) { Error("rejected") },
-    )
-    |> worker.with_queue(queue)
-    |> worker.with_max_attempts(1)
-    |> worker.with_ending(fn(_, ending) {
-      process.send(seen, ending)
-      Ok(Nil)
-    })
-  let claimed = claim(database, failing, "anything")
-
-  finish(claimed) |> should.equal(Ok(True))
-
-  let assert [ending] = drain(seen)
-  ended.error(ending) |> should.equal(None)
-  ended.cause(ending) |> should.equal(ended.BudgetExhausted)
 }
 
 // -- Results that do not call it ---------------------------------------------
@@ -261,6 +189,7 @@ pub fn postgres_other_results_never_call_the_function_test() {
   finish(claimed) |> should.equal(Ok(True))
 
   state(claimed) |> should.equal(expected)
+  try_ending(claimed) |> should.equal(ending.NothingDue)
   drain(seen) |> should.equal([])
   count_rows(database, table) |> should.equal(0)
 }
@@ -276,17 +205,28 @@ pub fn postgres_input_that_does_not_decode_never_calls_the_function_test() {
     pog.query("UPDATE grind_jobs SET input = '7'::jsonb WHERE id = $1")
     |> pog.parameter(pog.int(job.id_value(handle)))
     |> pog.execute(on: postgres.connection(database))
-  let claimed =
-    support.Claimed(
-      database:,
-      queue:,
-      handle:,
-      claim: claim_again(database, worker),
-    )
+  let claimed = claimed_again(database, worker, handle)
 
   finish(claimed) |> should.equal(Ok(True))
 
   state(claimed) |> should.equal(job.RuntimeFailed)
+  try_ending(claimed) |> should.equal(ending.NothingDue)
+  drain(seen) |> should.equal([])
+}
+
+/// The codec changed while the answer waited. The answer stays.
+pub fn postgres_an_answer_whose_input_no_longer_decodes_waits_test() {
+  use database <- with_database
+  let queue = unique("ending-undecodable-later")
+  let table = rows_table(database, queue)
+  let seen = process.new_subject()
+  let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
+  finish(claimed) |> should.equal(Ok(True))
+  update_job(claimed, "input = '7'::jsonb")
+
+  let assert ending.TryFailed(_, ending.Undecodable(_)) = try_ending(claimed)
+
+  state(claimed) |> should.equal(job.Executing)
   drain(seen) |> should.equal([])
 }
 
@@ -317,6 +257,7 @@ pub fn postgres_a_stale_attempt_never_calls_the_function_test() {
   )
   let assert Error(_) = finish(finished)
 
+  try_ending(finished) |> should.equal(ending.NothingDue)
   drain(seen) |> should.equal([])
   count_rows(database, table) |> should.equal(0)
 }
@@ -340,17 +281,14 @@ pub fn postgres_a_raise_changes_nothing_then_commits_test() {
 }
 
 /// The function's process ends without an exception, as when a process it
-/// linked to crashes.
+/// linked to crashes. The settler, for which this one stands in, goes on.
 pub fn postgres_a_linked_crash_changes_nothing_then_commits_test() {
   let write = fn(transaction, table, job_id) {
     let assert Ok(Nil) = insert_row(transaction, table, job_id)
     process.kill(process.self())
     Ok(Nil)
   }
-  // The attempt process traps exits; this one stands in for it.
-  process.trap_exits(True)
   fails_then_ends("linked", write, telemetry.EndingFunctionCrashed)
-  process.trap_exits(False)
 }
 
 pub fn postgres_a_hang_changes_nothing_then_commits_test() {
@@ -382,9 +320,9 @@ pub fn postgres_a_replaced_transaction_changes_nothing_test() {
   fails_then_ends("replaced", write, telemetry.EndingTransactionEnded)
 }
 
-/// Grind cannot take back a COMMIT the function sends. It carries the job's
-/// ending with it, so the two still agree, and nothing after it commits.
-pub fn postgres_a_function_that_commits_ends_the_job_with_its_write_test() {
+/// Grind cannot take back a COMMIT the function sends. The writes before it
+/// are kept, nothing after it commits, and the answer waits for the next try.
+pub fn postgres_a_function_that_commits_keeps_the_answer_test() {
   use database <- with_database
   let queue = unique("ending-commits")
   let table = rows_table(database, queue)
@@ -404,17 +342,18 @@ pub fn postgres_a_function_that_commits_ends_the_job_with_its_write_test() {
       "discard",
     )
 
-  let assert Error(_) = finish(claimed)
-  let assert Error(_) = finish(claimed)
+  finish(claimed) |> should.equal(Ok(True))
+  try_ending(claimed)
+  |> should.equal(ending.TryFailed(id(claimed), ending.TransactionEnded))
 
-  state(claimed) |> should.equal(job.Discarded)
+  state(claimed) |> should.equal(job.Executing)
   count_rows(database, table) |> should.equal(1)
   drain(calls) |> should.equal([Nil])
 }
 
 /// SQLSTATE class 22 from the function's own statement. Grind rewrites a
-/// result PostgreSQL refuses that way as a runtime failure; the handler's
-/// failure is not one.
+/// result PostgreSQL refuses that way as a runtime failure; the stored answer
+/// is not one.
 pub fn postgres_a_data_error_of_the_function_keeps_the_result_test() {
   let divide = fn(transaction) {
     pog.query("SELECT 1 / 0") |> pog.execute(on: transaction)
@@ -474,53 +413,15 @@ pub fn postgres_a_data_error_at_the_commit_keeps_the_result_test() {
     |> pog.execute(on: connection)
   let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
 
-  let assert Error(_) = finish(claimed)
+  finish(claimed) |> should.equal(Ok(True))
+  let assert ending.TryFailed(_, ending.FunctionFailed(_)) = try_ending(claimed)
   state(claimed) |> should.equal(job.Executing)
-  receipts(database, id(claimed)) |> should.equal(0)
 
   let assert Ok(_) =
     pog.query("DROP TRIGGER deferred ON " <> table)
     |> pog.execute(on: connection)
-  finish(claimed) |> should.equal(Ok(True))
-  state(claimed) |> should.equal(job.Discarded)
-  count_rows(database, table) |> should.equal(1)
-}
-
-/// The same error from Grind's own receipt insert. The update before it
-/// already accepted the result, so it is not the result's fault either.
-pub fn postgres_a_data_error_after_the_function_keeps_the_result_test() {
-  use database <- with_database
-  let queue = unique("ending-receipt")
-  let trigger = "ending_receipt_" <> int.to_string(unique_test_run_id())
-  let table = rows_table(database, queue)
-  let seen = process.new_subject()
-  let connection = postgres.connection(database)
-  let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
-  let run = fn(sql) {
-    let assert Ok(_) = pog.query(sql) |> pog.execute(on: connection)
-    Nil
-  }
-  run(
-    "CREATE FUNCTION "
-    <> trigger
-    <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM 1 / 0; RETURN NEW; END $$",
-  )
-  run(
-    "CREATE TRIGGER "
-    <> trigger
-    <> " BEFORE INSERT ON grind_job_acknowledgements FOR EACH ROW WHEN (NEW.job_id = "
-    <> int.to_string(id(claimed))
-    <> ") EXECUTE FUNCTION "
-    <> trigger
-    <> "()",
-  )
-  let first = finish(claimed)
-  run("DROP TRIGGER " <> trigger <> " ON grind_job_acknowledgements")
-
-  let assert Error(postgres.QueueEndingFailed(_)) = first
-  state(claimed) |> should.equal(job.Executing)
-  count_rows(database, table) |> should.equal(0)
-  finish(claimed) |> should.equal(Ok(True))
+  make_due(claimed)
+  let assert ending.Ended(..) = try_ending(claimed)
   state(claimed) |> should.equal(job.Discarded)
   count_rows(database, table) |> should.equal(1)
 }
@@ -529,21 +430,16 @@ pub fn postgres_a_data_error_after_the_function_keeps_the_result_test() {
 
 pub fn postgres_a_lost_commit_reply_applies_the_write_once_test() {
   use #(claimed, proxy, seen, table) <- through_a_proxy("ending-lost-reply")
+  finish(claimed) |> should.equal(Ok(True))
   fault_proxy.arm(
     proxy,
     fault_proxy.Armed(fault_proxy.OnCommit, fault_proxy.DropReply),
     process.new_subject(),
   )
 
-  // The first commit applied both; its receipt answers for it, at once or
-  // on the retry.
-  let first = finish(claimed)
-  case first {
-    Ok(True) | Error(postgres.QueueAckUnknown(..)) -> Nil
-    _ -> panic as string.inspect(first)
-  }
-  finish(claimed) |> should.equal(Ok(True))
-  finish(claimed) |> should.equal(Ok(True))
+  // The commit applied both, so nothing is due any more.
+  try_ending(claimed) |> should.equal(ending.CommitUnknown(id(claimed)))
+  try_ending(claimed) |> should.equal(ending.NothingDue)
 
   state(claimed) |> should.equal(job.Discarded)
   drain(seen) |> list.length |> should.equal(1)
@@ -553,6 +449,7 @@ pub fn postgres_a_lost_commit_reply_applies_the_write_once_test() {
 
 pub fn postgres_a_commit_that_never_arrived_is_applied_by_the_retry_test() {
   use #(claimed, proxy, seen, table) <- through_a_proxy("ending-lost-commit")
+  finish(claimed) |> should.equal(Ok(True))
   let faults = process.new_subject()
   fault_proxy.arm(
     proxy,
@@ -560,7 +457,7 @@ pub fn postgres_a_commit_that_never_arrived_is_applied_by_the_retry_test() {
     faults,
   )
 
-  let assert Error(postgres.QueueAckUnknown(..)) = finish(claimed)
+  try_ending(claimed) |> should.equal(ending.CommitUnknown(id(claimed)))
   let assert Ok(fault_proxy.CommitSeen(_, port)) = process.receive(faults, 0)
   state(claimed) |> should.equal(job.Executing)
   count_rows(claimed.database, table) |> should.equal(0)
@@ -572,7 +469,8 @@ pub fn postgres_a_commit_that_never_arrived_is_applied_by_the_retry_test() {
     |> pog.parameter(pog.int(port))
     |> pog.execute(on: postgres.connection(claimed.database))
 
-  finish(claimed) |> should.equal(Ok(True))
+  make_due(claimed)
+  let assert ending.Ended(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.Discarded)
   drain(seen) |> list.length |> should.equal(2)
@@ -602,13 +500,14 @@ pub fn postgres_a_commit_cut_at_the_deadline_applies_the_write_once_test() {
       "discard",
     )
 
-  let assert Error(postgres.QueueAckUnknown(..)) = finish(claimed)
+  finish(claimed) |> should.equal(Ok(True))
+  try_ending(claimed) |> should.equal(ending.CommitUnknown(id(claimed)))
   let assert Ok(parked) =
     syncrep.wait_for_syncrep_trigger_backend(connection, 200)
   let _ = syncrep.terminate_backend(connection, parked)
   let assert Ok(Nil) = syncrep.wait_for_backend_gone(connection, parked, 500)
 
-  finish(claimed) |> should.equal(Ok(True))
+  try_ending(claimed) |> should.equal(ending.NothingDue)
   state(claimed) |> should.equal(job.Discarded)
   drain(calls) |> should.equal([Nil])
   count_rows(database, table) |> should.equal(1)
@@ -648,12 +547,12 @@ pub fn postgres_the_function_writes_under_the_application_search_path_test() {
     )
 
   finish(claimed) |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.Discarded)
   count_rows(database, "public." <> table) |> should.equal(1)
 }
 
-/// Grind acknowledges under any default isolation level.
 /// As in a settlement, whatever the session's default is. A pooler can drop
 /// the startup parameter that pins it, which the `SET` stands in for.
 pub fn postgres_the_function_runs_under_read_committed_test() {
@@ -680,6 +579,7 @@ pub fn postgres_the_function_runs_under_read_committed_test() {
   isolation(connection) |> should.equal("repeatable read")
 
   finish(claimed) |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
 
   drain(isolations) |> should.equal(["read committed"])
   state(claimed) |> should.equal(job.Discarded)
@@ -696,36 +596,39 @@ fn isolation(connection: pog.Connection) -> String {
 
 // -- What the acknowledgement costs -----------------------------------------------
 
-/// A worker without an ending, and a success of one that has it, send the
-/// same five statements from the attempt's own process.
-pub fn postgres_an_acknowledgement_without_an_ending_is_unchanged_test() {
+/// Storing and ending are two statements in one transaction when no ending
+/// waits. An answer that waits, and a success, cost one.
+pub fn postgres_an_acknowledgement_sends_no_statement_too_many_test() {
   use database <- with_database
   let seen = process.new_subject()
-  let without = unique("ending-none")
-  let with = unique("ending-success")
-  let table = rows_table(database, with)
-  let expected = [
-    "begin",
-    "SELECT command_id",
-    "UPDATE grind_jobs",
-    "INSERT INTO grind_job_acknowledgements",
-    "commit",
-  ]
+  use #(name, with_ending, input, updates) <- list.each([
+    #("none", False, "discard", 2),
+    #("none-done", False, "done", 1),
+    #("waits", True, "discard", 1),
+    #("done", True, "done", 1),
+  ])
+  let queue = unique("ending-cost-" <> name)
+  let table = rows_table(database, queue)
+  let worker = case with_ending {
+    True -> plain(queue) |> writing(table, seen)
+    False -> plain(queue)
+  }
+  let expected =
+    list.flatten([
+      ["begin", "SELECT receipt.command_id"],
+      list.repeat("UPDATE grind_jobs", updates),
+      ["INSERT INTO grind_job_acknowledgements", "commit"],
+    ])
 
   let #(result, statements, spawned) =
-    finish_traced(claim(database, plain(without), "discard"))
-  result |> should.equal(Ok(True))
-  heads(statements, expected) |> should.equal(expected)
-  spawned |> should.equal(0)
+    finish_traced(claim(database, worker, input))
 
-  let #(result, statements, spawned) =
-    finish_traced(claim(database, plain(with) |> writing(table, seen), "done"))
   result |> should.equal(Ok(True))
   heads(statements, expected) |> should.equal(expected)
   spawned |> should.equal(0)
 }
 
-pub fn postgres_an_acknowledgement_leaves_no_message_behind_test() {
+pub fn postgres_a_try_leaves_no_message_behind_test() {
   use database <- with_database
   let queue = unique("ending-mailbox")
   let table = rows_table(database, queue)
@@ -738,9 +641,10 @@ pub fn postgres_an_acknowledgement_leaves_no_message_behind_test() {
         }),
       "discard",
     )
+  finish(claimed) |> should.equal(Ok(True))
   let before = message_queue_len()
 
-  finish(claimed) |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
 
   count_rows(database, table) |> should.equal(1)
   message_queue_len() |> should.equal(before)
@@ -754,19 +658,13 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
       job_id: 7,
       input: "import 12",
       attempt: 3,
-      cause: ended.SnoozeLimitReached,
-      error: Some("rejected"),
-      reason: "not ready",
-      description: "snooze limit of 4 reached: not ready",
+      cause: ended.SnoozeLimitReached(snoozes: 4, reason: "not ready"),
     )
   ended.job_id(ending) |> should.equal(7)
   ended.input(ending) |> should.equal("import 12")
   ended.attempt(ending) |> should.equal(3)
-  ended.cause(ending) |> should.equal(ended.SnoozeLimitReached)
-  ended.error(ending) |> should.equal(Some("rejected"))
-  ended.reason(ending) |> should.equal("not ready")
-  ended.description(ending)
-  |> should.equal("snooze limit of 4 reached: not ready")
+  ended.cause(ending)
+  |> should.equal(ended.SnoozeLimitReached(snoozes: 4, reason: "not ready"))
   ended.correlation(ending)
   |> should.equal(correlation.from_key("grind-job-7"))
 }
@@ -776,10 +674,8 @@ pub fn testing_ended_builds_what_the_function_receives_test() {
 type Ending {
   Ending(
     committed: job.State,
-    cause: ended.Cause,
-    error: Option(String),
-    reason: String,
-    description: String,
+    cause: ended.Cause(String),
+    description: Option(String),
   )
 }
 
@@ -815,6 +711,9 @@ fn ends(
     before_acknowledgement(claimed)
 
     finish(claimed) |> should.equal(Ok(True))
+    state(claimed) |> should.equal(job.Executing)
+    count_rows(database, table) |> should.equal(0)
+    let assert ending.Ended(..) = try_ending(claimed)
 
     count_rows(database, table) |> should.equal(1)
     receipts(database, id(claimed)) |> should.equal(1)
@@ -824,9 +723,7 @@ fn ends(
       Ending(
         committed: state(claimed),
         cause: ended.cause(ending),
-        error: ended.error(ending),
-        reason: ended.reason(ending),
-        description: ended.description(ending),
+        description: description(claimed),
       ),
     )
   })
@@ -840,9 +737,9 @@ fn committed_as(actual: Option(Ending), expected: Ending) -> Nil {
   }
 }
 
-/// The first acknowledgement runs `write` and must leave the job, the row
-/// and the receipt as they were. The second one's function succeeds, and the
-/// handler's own failure commits with the row.
+/// The first try runs `write` and must leave the job, its answer and the row as
+/// they were. The second one's function succeeds, and the handler's own failure
+/// commits with the row.
 fn fails_then_ends(
   name: String,
   write: fn(pog.Connection, String, Int) -> Result(Nil, String),
@@ -863,21 +760,24 @@ fn fails_then_ends(
   let claimed = claim(database, worker, "fail")
   let #(failures, attachment) =
     diagnostics.capture(telemetry.ending_failed(), fn(metadata) {
-      metadata.context.ref.job_id == id(claimed)
+      metadata.ref.job_id == id(claimed)
     })
   use <- exception.defer(fn() { detach(attachment) })
 
-  let assert Error(_) = finish(claimed)
+  finish(claimed) |> should.equal(Ok(True))
+  let assert ending.TryFailed(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.Executing)
   count_rows(database, table) |> should.equal(0)
-  receipts(database, id(claimed)) |> should.equal(0)
   drain(failures)
-  |> list.map(fn(sample) { { sample.1 }.failure })
-  |> should.equal([failure])
+  |> list.map(fn(sample) { #({ sample.1 }.failure, { sample.1 }.ending_try) })
+  |> should.equal([#(failure, 1)])
 
+  // Postponed by one lease.
+  try_ending(claimed) |> should.equal(ending.NothingDue)
   repair(database, table)
-  finish(claimed) |> should.equal(Ok(True))
+  make_due(claimed)
+  let assert ending.Ended(..) = try_ending(claimed)
 
   state(claimed) |> should.equal(job.BusinessFailed)
   count_rows(database, table) |> should.equal(1)
@@ -915,6 +815,19 @@ fn through_a_proxy(
   run(#(claimed, proxy, seen, table))
 }
 
+fn description(claimed: Claimed) -> Option(String) {
+  let assert Ok(pog.Returned(rows: [description], ..)) =
+    pog.query("SELECT failure_description FROM grind_jobs WHERE id = $1")
+    |> pog.parameter(pog.int(id(claimed)))
+    |> pog.returning(decode.field(
+      0,
+      decode.optional(decode.string),
+      decode.success,
+    ))
+    |> pog.execute(on: postgres.connection(claimed.database))
+  description
+}
+
 fn finish_traced(
   claimed: Claimed,
 ) -> #(Result(Bool, postgres.QueueRunError), List(String), Int) {
@@ -924,8 +837,8 @@ fn finish_traced(
       claimed.database,
       claimed.queue,
       owner,
-      attempt.returned(claimed.claim, executed),
-      executed.execution,
+      claimed.claim,
+      executed,
     )
   })
 }

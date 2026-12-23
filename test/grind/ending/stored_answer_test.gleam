@@ -21,6 +21,7 @@ import grind/ending/support.{
 }
 import grind/facade/support as facade
 import grind/internal/postgres
+import grind/internal/worker as definition
 import grind/job
 import grind/queue
 import grind/support/diagnostics
@@ -114,7 +115,7 @@ pub fn a_row_refused_at_commit_never_runs_the_handler_again_test() {
 
 pub fn an_exhausted_budget_ends_with_its_row_test() {
   ends_with_its_row(
-    ended.BudgetExhausted,
+    ended.BudgetExhausted("rejected"),
     "business_failed",
     fn() { worker.Failed("rejected") },
     worker.with_max_attempts(_, 1),
@@ -123,7 +124,7 @@ pub fn an_exhausted_budget_ends_with_its_row_test() {
 
 pub fn a_declined_retry_ends_with_its_row_test() {
   ends_with_its_row(
-    ended.RetryDeclined,
+    ended.RetryDeclined("rejected"),
     "business_failed",
     fn() { worker.Failed("rejected") },
     worker.with_retry_policy(_, fn(_, _) { worker.DoNotRetry }),
@@ -132,7 +133,7 @@ pub fn a_declined_retry_ends_with_its_row_test() {
 
 pub fn the_snooze_limit_ends_with_its_row_test() {
   ends_with_its_row(
-    ended.SnoozeLimitReached,
+    ended.SnoozeLimitReached(snoozes: 0, reason: "not ready"),
     "business_failed",
     fn() { worker.Snoozed(duration.seconds(60), "not ready") },
     worker.with_max_snoozes(_, 0),
@@ -141,7 +142,7 @@ pub fn the_snooze_limit_ends_with_its_row_test() {
 
 pub fn a_refused_result_ends_with_its_row_test() {
   ends_with_its_row(
-    ended.ResultRefused,
+    ended.ResultRefused(definition.jsonb_unstorable_reason),
     "runtime_failed",
     // PostgreSQL cannot store a NUL character.
     fn() { worker.Succeeded("\u{0000}") },
@@ -151,7 +152,7 @@ pub fn a_refused_result_ends_with_its_row_test() {
 
 pub fn a_discard_ends_with_its_row_test() {
   ends_with_its_row(
-    ended.Discarded,
+    ended.Discarded("nothing to import"),
     "discarded",
     fn() { worker.Discarded("nothing to import") },
     fn(worker) { worker },
@@ -161,7 +162,7 @@ pub fn a_discard_ends_with_its_row_test() {
 /// The first row is refused. The answer then waits without an attempt, and a
 /// later try ends the job with its row. The handler runs once.
 fn ends_with_its_row(
-  cause: ended.Cause,
+  cause: ended.Cause(String),
   state: String,
   respond: fn() -> worker.Response(String, String),
   configure: fn(worker.Worker(String, String, String)) ->
@@ -203,6 +204,7 @@ pub fn a_refused_row_never_asks_the_settlement_again_test() {
   let table = rows_table(observer, queue_name)
   let runs = process.new_subject()
   let asked = process.new_subject()
+  let causes = process.new_subject()
   let worker =
     worker.new(
       "answer.settled",
@@ -225,7 +227,10 @@ pub fn a_refused_row_never_asks_the_settlement_again_test() {
         True -> worker.AuthorizeReplay
       })
     })
-    |> ending_into(table)
+    |> worker.with_ending(fn(transaction, ending) {
+      process.send(causes, ended.cause(ending))
+      write(transaction, table, ended.job_id(ending))
+    })
   use jobs, handle <- running(worker)
   let id = job.id(handle)
 
@@ -239,6 +244,14 @@ pub fn a_refused_row_never_asks_the_settlement_again_test() {
   count_rows(observer, table) |> should.equal(1)
   drain(runs) |> list.length |> should.equal(1)
   drain(asked) |> list.length |> should.equal(1)
+  drain(causes)
+  |> list.unique
+  |> should.equal([
+    ended.SettledAsFailed(
+      error: "the provider never answered",
+      cancellation_requested: False,
+    ),
+  ])
 }
 
 /// A stored answer is due because it is stored. A settlement clears the due
@@ -455,13 +468,15 @@ pub fn a_cancellation_after_the_answer_changes_nothing_test() {
       write(transaction, table, ended.job_id(ending))
     })
   use jobs, handle <- running(worker)
-  let assert Ok(ended.Discarded) = process.receive(tried, within: 5000)
+  let assert Ok(ended.Discarded(_)) = process.receive(tried, within: 5000)
 
   grind.cancel(jobs, handle) |> should.equal(Ok(grind.CancellationRequested))
   repair(observer, table)
 
   await_state(observer, job.id(handle), "discarded", ended_within_ms)
-  drain(tried) |> list.unique |> should.equal([ended.Discarded])
+  drain(tried)
+  |> list.unique
+  |> should.equal([ended.Discarded("nothing to import")])
   count_rows(observer, table) |> should.equal(1)
   grind.cancel(jobs, handle)
   |> should.equal(Ok(grind.AlreadyFinished(job.Discarded)))
@@ -490,8 +505,8 @@ pub fn an_unreadable_error_ends_the_job_as_a_refused_result_test() {
     })
   use _, handle <- running(worker)
 
-  process.receive(causes, within: 10_000)
-  |> should.equal(Ok(ended.ResultRefused))
+  let assert Ok(ended.ResultRefused(_)) =
+    process.receive(causes, within: 10_000)
   await_state(observer, job.id(handle), "runtime_failed", ended_within_ms)
   count_rows(observer, table) |> should.equal(1)
 }
@@ -666,7 +681,7 @@ fn answered(
 ) -> Int {
   let #(refused, attachment) =
     diagnostics.capture(telemetry.ending_failed(), fn(metadata) {
-      metadata.context.ref.queue == worker.queue
+      metadata.ref.queue == worker.queue
     })
   use <- exception.defer(fn() { detach(attachment) })
   use _, handle <- running(worker)

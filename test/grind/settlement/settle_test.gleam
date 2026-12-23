@@ -1,4 +1,4 @@
-//// One settlement try at a time, driven by `settlement.settle_next`
+//// One settlement try at a time, driven by `settler.settle_one`
 //// (docs/design/design.typ, "Declared settlement of abandoned jobs").
 //// Leases expire by moving `lease_expires_at` to the database clock, and
 //// the abandoned node is an attempt claimed without running its handler.
@@ -15,6 +15,7 @@ import grind/abandoned as abandonment
 import grind/internal/attempt
 import grind/internal/job
 import grind/internal/postgres
+import grind/internal/queue/settler
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker as definition
@@ -43,7 +44,12 @@ pub fn postgres_declared_failure_commits_with_the_application_writes_test() {
   let #(_, abandoned_attempt) = abandon(database, name, agent)
 
   let assert Ok(settlement.Settled(job_id, job.BusinessFailed)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   job_id |> should.equal(job.id_value(handle))
   postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
@@ -60,7 +66,12 @@ pub fn postgres_declared_failure_commits_with_the_application_writes_test() {
     <> ":"
     <> int.to_string(abandoned_attempt),
   ])
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 }
 
@@ -82,10 +93,20 @@ pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
   let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
   let _ = abandon(database, name, agent)
   let assert Ok(settlement.TryFailed(job_id, _)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
   make_due_now(database, job_id)
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.Declined(job_id)))
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
@@ -97,7 +118,12 @@ pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
     "expired attempt requires outcome reconciliation; an operator must check the provider",
   )
   make_due_now(database, job_id)
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 }
 
@@ -120,24 +146,44 @@ pub fn postgres_retried_try_commits_its_writes_once_with_the_decision_test() {
   let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
   let _ = abandon(database, name, agent)
   let assert Ok(settlement.TryFailed(job_id, settlement.FunctionFailed(reason))) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
   reason |> should.equal("the provider cannot be asked yet")
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   count_notices(database, notices, job_id) |> should.equal(0)
   mark_tries(database, job_id) |> should.equal(1)
   // The take moved the due time one lease later, so the job is not retaken.
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
   make_due_now(database, job_id)
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.Settled(job_id, job.BusinessFailed)))
 
   postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
   count_notices(database, notices, job_id) |> should.equal(1)
   mark_tries(database, job_id) |> should.equal(2)
   make_due_now(database, job_id)
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 }
 
@@ -151,7 +197,12 @@ pub fn postgres_crashing_function_is_a_failed_try_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.TryFailed(_, settlement.FunctionCrashed(_))) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
 }
@@ -170,7 +221,12 @@ pub fn postgres_function_that_ends_its_transaction_is_a_failed_try_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.TryFailed(_, settlement.TransactionEnded)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
 }
@@ -206,7 +262,12 @@ pub fn postgres_refused_decision_is_a_failed_try_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.TryFailed(job_id, settlement.Refused(_))) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   mark_tries(database, job_id) |> should.equal(1)
@@ -231,7 +292,12 @@ pub fn postgres_failure_without_an_error_codec_is_unrecorded_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.Settled(_, job.BusinessFailed)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   // As a handler's `Failed` on a worker without an error codec commits.
   let assert Ok(job.FailedOperationally(_)) = postgres.outcome(database, handle)
@@ -259,7 +325,12 @@ pub fn postgres_replay_under_pending_cancellation_is_declined_test() {
     |> pog.execute(on: postgres.connection(database))
   let assert Ok(_) = postgres.quarantine_expired(database, limit: 10_000)
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.Declined(job_id)))
 
   // The replay can never commit: the mark ends, the job waits for an
@@ -267,7 +338,12 @@ pub fn postgres_replay_under_pending_cancellation_is_declined_test() {
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   count_notices(database, notices, job_id) |> should.equal(0)
   make_due_now(database, job_id)
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 }
 
@@ -284,7 +360,12 @@ pub fn postgres_function_sees_why_the_attempt_was_abandoned_test() {
   let assert Ok(_) = postgres.submit(database, name, agent, "lease")
   let _ = abandon(database, name, agent)
   let assert Ok(settlement.Settled(_, _)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
   process.receive(causes, within: 0)
   |> should.equal(Ok(abandonment.LeaseExpired))
 
@@ -310,7 +391,12 @@ pub fn postgres_function_sees_why_the_attempt_was_abandoned_test() {
       ),
     )
   let assert Ok(settlement.Settled(_, _)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
   process.receive(causes, within: 0) |> should.equal(Ok(abandonment.TimedOut))
 }
 
@@ -334,11 +420,21 @@ pub fn postgres_replayed_job_abandoned_again_is_settled_again_test() {
   let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
   let #(_, first) = abandon(database, name, agent)
   let assert Ok(settlement.Settled(_, job.Queued)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   let #(_, second) = abandon(database, name, agent)
   let assert Ok(settlement.Settled(_, job.BusinessFailed)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   process.receive(seen, within: 0) |> should.equal(Ok(#(first, 0, 1)))
   process.receive(seen, within: 0) |> should.equal(Ok(#(second, 1, 1)))
@@ -366,7 +462,12 @@ pub fn postgres_concurrent_settlers_commit_one_decision_test() {
   process.spawn(fn() {
     process.send(
       first,
-      settlement.settle_next(database, registry_of(name, agent), lease_ms),
+      settler.settle_one(
+        database,
+        registry.duties(registry_of(name, agent)),
+        lease_ms,
+        [],
+      ),
     )
   })
   let assert Ok(release) = process.receive(entered, within: 5000)
@@ -374,7 +475,12 @@ pub fn postgres_concurrent_settlers_commit_one_decision_test() {
   // A second settler, while the first holds the job inside its function,
   // finds nothing due: the first take moved the due time, and the take
   // skips a row another try has locked.
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 
   process.send(release, Nil)
@@ -411,7 +517,12 @@ pub fn postgres_late_acknowledgement_cannot_contradict_the_settlement_test() {
   let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
   let #(claimed, _) = abandon(database, name, agent)
   let assert Ok(settlement.Settled(_, job.BusinessFailed)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   // The abandoned attempt's process returns and acknowledges success.
   let assert Error(postgres.QueueAckStale(
@@ -453,7 +564,12 @@ pub fn postgres_operator_resolution_first_leaves_nothing_due_test() {
       ),
     )
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
   process.receive(calls, within: 0) |> should.equal(Error(Nil))
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
@@ -474,7 +590,12 @@ pub fn postgres_worker_without_settlement_is_never_taken_test() {
   let assert Ok(handle) = postgres.submit(database, name, plain, "read inbox")
   let _ = abandon(database, name, plain)
 
-  settlement.settle_next(database, registry_of(name, plain), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, plain)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
@@ -516,7 +637,12 @@ pub fn postgres_function_writes_under_the_application_search_path_test() {
   let _ = abandon_in(database, "\"" <> schema <> "\".grind_jobs", name, agent)
 
   let assert Ok(settlement.Settled(job_id, job.BusinessFailed)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   job_id |> should.equal(job.id_value(handle))
   count_notices(database, "public." <> table, job_id) |> should.equal(1)
@@ -551,7 +677,12 @@ pub fn postgres_the_function_runs_under_read_committed_test() {
     |> pog.execute(on: connection)
   isolation(connection) |> should.equal("repeatable read")
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(
     Ok(settlement.Settled(job.id_value(handle), job.BusinessFailed)),
   )
@@ -588,7 +719,12 @@ pub fn postgres_hanging_function_is_ended_at_the_deadline_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.TryFailed(_, settlement.FunctionTimedOut)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   // The killed try holds no lock on the job's row.
@@ -626,7 +762,12 @@ pub fn postgres_settler_start_marks_jobs_left_unmarked_test() {
   let _ = abandon(database, name, agent)
   let _ = abandon(database, name, agent)
   let assert Ok(settlement.Declined(declined_id)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
   let unmarked_id = case declined_id == job.id_value(declined) {
     True -> job.id_value(unmarked)
     False -> job.id_value(declined)
@@ -638,15 +779,31 @@ pub fn postgres_settler_start_marks_jobs_left_unmarked_test() {
     )
     |> pog.parameter(pog.int(unmarked_id))
     |> pog.execute(on: postgres.connection(database))
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 
-  settlement.recognise_unmarked(database, registry_of(name, agent))
+  settler.recognise_unmarked(
+    database,
+    registry.duties(registry_of(name, agent)),
+  )
   |> should.equal(Ok(1))
 
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.Declined(unmarked_id)))
-  settlement.recognise_unmarked(database, registry_of(name, agent))
+  settler.recognise_unmarked(
+    database,
+    registry.duties(registry_of(name, agent)),
+  )
   |> should.equal(Ok(0))
 }
 
@@ -674,7 +831,12 @@ pub fn postgres_commit_cut_at_the_deadline_is_unknown_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.CommitUnknown(job_id)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   job_id |> should.equal(job.id_value(handle))
   let connection = postgres.connection(database)
@@ -685,7 +847,12 @@ pub fn postgres_commit_cut_at_the_deadline_is_unknown_test() {
   // The commit was written locally before it waited: the decision
   // stands, and the next take finds nothing due.
   postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
-  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
   |> should.equal(Ok(settlement.NothingDue))
 }
 
@@ -704,7 +871,12 @@ pub fn postgres_function_that_swallows_a_failed_statement_failed_test() {
   let _ = abandon(database, name, agent)
 
   let assert Ok(settlement.TryFailed(_, settlement.FunctionFailed(_))) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
 }
@@ -720,14 +892,24 @@ pub fn postgres_a_job_taken_in_this_round_is_not_taken_again_test() {
   // A lease of zero makes the failed job due again at once, as a long round
   // would after a lease.
   let assert Ok(settlement.TryFailed(job_id, _)) =
-    settlement.settle_next(database, registry_of(name, agent), 0)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      0,
+      [],
+    )
 
-  settlement.settle_next_except(database, registry_of(name, agent), 0, [
+  settler.settle_one(database, registry.duties(registry_of(name, agent)), 0, [
     job_id,
   ])
   |> should.equal(Ok(settlement.NothingDue))
   let assert Ok(settlement.TryFailed(again, _)) =
-    settlement.settle_next(database, registry_of(name, agent), 0)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      0,
+      [],
+    )
   again |> should.equal(job_id)
 }
 
@@ -744,7 +926,12 @@ pub fn postgres_settled_try_leaves_no_message_behind_test() {
   let before = message_queue_len()
 
   let assert Ok(settlement.Settled(_, _)) =
-    settlement.settle_next(database, registry_of(name, agent), lease_ms)
+    settler.settle_one(
+      database,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
 
   // A long-lived settler must not collect one stale message per settlement.
   message_queue_len() |> should.equal(before)

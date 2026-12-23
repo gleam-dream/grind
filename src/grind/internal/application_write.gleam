@@ -23,8 +23,10 @@ pub type Cut {
   Cut(committing: Bool, died: Bool)
 }
 
-/// Runs `transaction` in a process linked to the caller, so it ends with it,
-/// and kills one that outlives `within` milliseconds. `transaction` sends on
+/// Runs `transaction` in a process that is killed when the caller ends or when
+/// it outlives `within` milliseconds. The function can start linked processes,
+/// and a crash of one of them must end only this try: no link leads from it to
+/// the caller, which also runs the tries of other jobs. `transaction` sends on
 /// its subject once COMMIT may be sent.
 pub fn run_linked(
   within within: Int,
@@ -33,6 +35,8 @@ pub fn run_linked(
   let reply = process.new_subject()
   let committing = process.new_subject()
   let pid = process.spawn(fn() { process.send(reply, transaction(committing)) })
+  end_with_caller(pid)
+  process.unlink(pid)
   let monitor = process.monitor(pid)
   let died =
     process.new_selector()
@@ -45,7 +49,6 @@ pub fn run_linked(
     Ok(Ok(outcome)) -> Ok(outcome)
     Ok(Error(Nil)) -> Error(Cut(committing: sent(committing), died: True))
     Error(Nil) -> {
-      process.unlink(pid)
       process.kill(pid)
       // The kill is asynchronous: wait for the process to be gone, so a
       // commit intent it sent before dying is in the mailbox when we look.
@@ -58,6 +61,22 @@ pub fn run_linked(
   let _ = sent(committing)
   let _ = process.receive(reply, within: 0)
   outcome
+}
+
+/// Kills `pid` when the calling process ends.
+fn end_with_caller(pid: process.Pid) -> Nil {
+  let caller = process.self()
+  process.spawn_unlinked(fn() {
+    let ended =
+      process.new_selector()
+      |> process.select_specific_monitor(process.monitor(caller), fn(_) {
+        process.kill(pid)
+      })
+      |> process.select_specific_monitor(process.monitor(pid), fn(_) { Nil })
+      |> process.selector_receive_forever
+    ended
+  })
+  Nil
 }
 
 fn sent(committing: process.Subject(Nil)) -> Bool {

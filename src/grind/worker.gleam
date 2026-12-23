@@ -585,8 +585,12 @@ pub fn with_ending(
 ) -> Worker(input, output, error) {
   definition.Worker(
     ..worker,
-    ending: Some(fn(transaction, ending) {
-      write(transaction, ended.from_definition(ending))
+    ending: Some(case worker.ending {
+      None -> write
+      Some(first) -> fn(transaction, ending) {
+        use Nil <- result.try(first(transaction, ending))
+        write(transaction, ending)
+      }
     }),
   )
 }

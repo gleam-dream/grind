@@ -10,7 +10,7 @@
 ////
 //// Lifecycle events, named `[grind, job, <event>]`, are emitted once a
 //// commit is proven: `admitted`, `claimed`, `acknowledged`, `quarantined`,
-//// `resolved`, `cancellation_decided`, `released` and
+//// `resolved`, `ended`, `cancellation_decided`, `released` and
 //// `contract_mismatch_recorded`. Each carries a `JobRef` with the job's
 //// correlation (the one given with `job.with_correlation`, or one Grind
 //// generated), and `JobMeasurements` with the node's monotonic time.
@@ -100,7 +100,10 @@ pub type AttemptRef {
 /// `RETURNING`/receipt — never from the proposal. They can differ: a
 /// concurrent cancellation overrides a proposed success or another non-uncertain
 /// proposal with a committed `Cancelled`. An explicit `Uncertain` proposal
-/// preserves its evidence and cancellation intent. Retry-budget exhaustion is
+/// preserves its evidence and cancellation intent. For a worker with an ending,
+/// an attempt that answers without success commits `Executing` without a
+/// `failure_cause`: the job is over when `[grind, job, ended]` says so.
+/// Retry-budget exhaustion is
 /// decided by the worker's own business retry policy before the
 /// acknowledgement ever runs — an exhausted retry is proposed as a business
 /// failure (`worker.ExecutedBusinessFailure(.., BudgetExhausted)`, so
@@ -128,6 +131,32 @@ pub type AcknowledgedMetadata {
     available_at_unix_ms: Option(Int),
     confirmation: Confirmation,
     command_id: String,
+  )
+}
+
+/// How a job with an ending ended. It carries no text: reasons are the
+/// application's own words, which its ending function receives.
+pub type JobEndedCause {
+  JobBudgetExhausted
+  JobRetryDeclined
+  JobSettledAsFailed
+  JobSnoozeLimitReached
+  JobResultRefused
+  JobDiscarded
+  JobCancelled
+}
+
+/// `[grind, job, ended]` metadata: a job whose worker has an ending
+/// (`worker.with_ending`) is over, and the rows its ending wrote are
+/// committed. `attempt` is the job's last attempt and `ending_try` the try
+/// that ended it, from 1.
+pub type JobEndedMetadata {
+  JobEndedMetadata(
+    ref: JobRef,
+    attempt: AttemptRef,
+    final_state: job.State,
+    cause: JobEndedCause,
+    ending_try: Int,
   )
 }
 
@@ -208,7 +237,9 @@ pub type ResolutionDecision {
 /// decision was already durably applied by an earlier attempt of this same
 /// `resolution_id` — the resolution
 /// analogue of `acknowledged`'s duplicate-command reconciliation.
-/// `committed_state` comes from that same proven outcome, never the request.
+/// `committed_state` comes from that same proven outcome, never the request. It
+/// is `Executing` when a settlement confirmed a failure and the job still waits
+/// for its worker's ending.
 pub type ResolvedMetadata {
   ResolvedMetadata(
     ref: JobRef,
@@ -707,6 +738,66 @@ pub fn acknowledged() -> Event(JobMeasurements, AcknowledgedMetadata) {
   )
 }
 
+/// The `[grind, job, ended]` event descriptor. Only a worker with an ending has
+/// it: until then its `acknowledged` and `resolved` events say `Executing`,
+/// because the job is not over when its answer is stored. For every other
+/// worker those events say that the job is over. Like every event it can be
+/// lost, and a job that an operator ends with `admin.end_answered_in` sends
+/// none.
+pub fn ended() -> Event(JobMeasurements, JobEndedMetadata) {
+  sinal.event(
+    job_event_name("ended"),
+    job_measurement_fields(),
+    ended_metadata_fields(),
+  )
+}
+
+fn ended_metadata_fields() -> fields.Fields(JobEndedMetadata) {
+  use ref <- fields.include(job_ref_fields(), get: fn(m) { m.ref })
+  use attempt <- fields.include(attempt_ref_fields(), get: fn(m) { m.attempt })
+  use final_state <- fields.include(state_field("final_state"), get: fn(m) {
+    m.final_state
+  })
+  use cause <- fields.include(
+    fields.enum(
+      "cause",
+      [
+        JobBudgetExhausted,
+        JobRetryDeclined,
+        JobSettledAsFailed,
+        JobSnoozeLimitReached,
+        JobResultRefused,
+        JobDiscarded,
+        JobCancelled,
+      ],
+      job_ended_cause_to_string,
+    ),
+    get: fn(m) { m.cause },
+  )
+  use ending_try <- fields.include(fields.int("ending_try"), get: fn(m) {
+    m.ending_try
+  })
+  fields.success(JobEndedMetadata(
+    ref:,
+    attempt:,
+    final_state:,
+    cause:,
+    ending_try:,
+  ))
+}
+
+fn job_ended_cause_to_string(cause: JobEndedCause) -> String {
+  case cause {
+    JobBudgetExhausted -> "budget_exhausted"
+    JobRetryDeclined -> "retry_declined"
+    JobSettledAsFailed -> "settled_as_failed"
+    JobSnoozeLimitReached -> "snooze_limit_reached"
+    JobResultRefused -> "result_refused"
+    JobDiscarded -> "discarded"
+    JobCancelled -> "cancelled"
+  }
+}
+
 /// The `[grind, job, admitted]` event descriptor: one committed admission
 /// decision, either a plain `submit`/`submit_at` or a `submit_unique` outcome
 /// (`Inserted`, `Existing`, or `Rescheduled`). Emitted
@@ -1016,31 +1107,66 @@ pub type ParkingFailedMetadata {
   )
 }
 
-/// Why the function a worker declares with `worker.with_ending` kept an
-/// attempt from ending its job.
+/// Why a try of the function a worker declares with `worker.with_ending`
+/// did not end its job.
 pub type EndingFailure {
-  /// It returned an error, or went on after one of its statements failed.
+  /// It returned an error, or went on after one of its statements failed, or
+  /// PostgreSQL refused its rows at `COMMIT`.
   EndingFunctionFailed
   /// It raised, or its process died.
   EndingFunctionCrashed
-  /// The acknowledgement that ran it outlived the storage deadline.
+  /// The try outlived the storage deadline.
   EndingFunctionTimedOut
   /// It ended or replaced the transaction it was given.
   EndingTransactionEnded
+  /// The stored input or error does not decode with the worker's codec, so it
+  /// did not run.
+  EndingUndecodable
   /// A statement of Grind's around it failed.
   EndingStorageFailed
+  /// The reply to the try's `COMMIT` was lost: the job may have ended.
+  EndingCommitUnknown
 }
 
-/// `[grind, diagnostic, ending_failed]` metadata: an attempt whose
-/// acknowledgement was not confirmed because of its worker's ending
-/// function. This does not prove a rollback: a function that sent `COMMIT`
-/// itself committed the job's ending and the writes before it, whatever
-/// `failure` says. Otherwise nothing committed. The attempt tries the
-/// acknowledgement again without running the handler. It stops when it finds
-/// the job already ended, or when its lease expires; a job still executing
-/// is then recovered as an abandoned attempt.
+/// `[grind, diagnostic, ending_failed]` metadata: one try to end a job with its
+/// stored answer that did not end it, as far as this node knows. The answer
+/// stays stored, and a later try runs the function again; neither the handler
+/// nor the settlement runs. A function that sent `COMMIT` itself committed the
+/// writes before it, whatever `failure` says. `ending_try` counts from 1.
 pub type EndingFailedMetadata {
-  EndingFailedMetadata(context: AttemptContext, failure: EndingFailure)
+  EndingFailedMetadata(
+    ref: JobRef,
+    attempt: AttemptRef,
+    ending_try: Int,
+    failure: EndingFailure,
+  )
+}
+
+/// Why this node leaves jobs of a queue alone.
+pub type UnrunnableWork {
+  /// The jobs are answered and due to end, and no worker this node registers
+  /// for the queue has an ending for them: it lacks the worker, its version,
+  /// its codec versions or the ending, or a newer Grind stored the answer.
+  Unended
+}
+
+/// How many jobs were found. The count stops at 1,000, so 1,000 means "at
+/// least".
+pub type UnrunnableJobsMeasurements {
+  UnrunnableJobsMeasurements(count: Int)
+}
+
+/// `[grind, diagnostic, unrunnable_jobs]` metadata: why the jobs of one
+/// queue wait, and the one of them with the lowest id, with the codec versions
+/// it was admitted under.
+pub type UnrunnableJobsMetadata {
+  UnrunnableJobsMetadata(
+    work: UnrunnableWork,
+    example: JobRef,
+    input_version: String,
+    output_version: String,
+    error_version: Option(String),
+  )
 }
 
 /// One local ledger snapshot. Active = running + ack_pending; available =
@@ -1227,7 +1353,61 @@ pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
   )
 }
 
-/// `[grind, diagnostic, ending_failed]`, one per failed acknowledgement.
+/// `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own
+/// sends it at most once a minute, and only when it finds such jobs. During a
+/// rolling deploy it is normal. It means a problem when it does not stop after
+/// the deploy: deploy the worker with its ending again, or end the jobs with
+/// `admin.end_answered_in`.
+pub fn unrunnable_jobs() -> Event(
+  UnrunnableJobsMeasurements,
+  UnrunnableJobsMetadata,
+) {
+  sinal.event(
+    ["grind", "diagnostic", "unrunnable_jobs"],
+    unrunnable_jobs_measurements_fields(),
+    unrunnable_jobs_metadata_fields(),
+  )
+}
+
+fn unrunnable_jobs_measurements_fields() -> fields.Fields(
+  UnrunnableJobsMeasurements,
+) {
+  use count <- fields.include(fields.int("count"), get: fn(m) { m.count })
+  fields.success(UnrunnableJobsMeasurements(count:))
+}
+
+fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
+  use work <- fields.include(
+    fields.enum("work", [Unended], fn(work) {
+      case work {
+        Unended -> "unended"
+      }
+    }),
+    get: fn(m) { m.work },
+  )
+  use example <- fields.include(job_ref_fields(), get: fn(m) { m.example })
+  use input_version <- fields.include(
+    fields.string("input_version"),
+    get: fn(m) { m.input_version },
+  )
+  use output_version <- fields.include(
+    fields.string("output_version"),
+    get: fn(m) { m.output_version },
+  )
+  use error_version <- fields.include(
+    fields.optional(fields.string("error_version")),
+    get: fn(m) { m.error_version },
+  )
+  fields.success(UnrunnableJobsMetadata(
+    work:,
+    example:,
+    input_version:,
+    output_version:,
+    error_version:,
+  ))
+}
+
+/// `[grind, diagnostic, ending_failed]`, one per try that ended nothing.
 pub fn ending_failed() -> Event(JobMeasurements, EndingFailedMetadata) {
   sinal.event(
     ["grind", "diagnostic", "ending_failed"],
@@ -1482,8 +1662,10 @@ fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
 }
 
 fn ending_failed_metadata_fields() -> fields.Fields(EndingFailedMetadata) {
-  use context <- fields.include(attempt_context_fields(), get: fn(m) {
-    m.context
+  use ref <- fields.include(job_ref_fields(), get: fn(m) { m.ref })
+  use attempt <- fields.include(attempt_ref_fields(), get: fn(m) { m.attempt })
+  use ending_try <- fields.include(fields.int("ending_try"), get: fn(m) {
+    m.ending_try
   })
   use failure <- fields.include(
     fields.enum(
@@ -1493,13 +1675,15 @@ fn ending_failed_metadata_fields() -> fields.Fields(EndingFailedMetadata) {
         EndingFunctionCrashed,
         EndingFunctionTimedOut,
         EndingTransactionEnded,
+        EndingUndecodable,
         EndingStorageFailed,
+        EndingCommitUnknown,
       ],
       ending_failure_to_string,
     ),
     get: fn(m) { m.failure },
   )
-  fields.success(EndingFailedMetadata(context:, failure:))
+  fields.success(EndingFailedMetadata(ref:, attempt:, ending_try:, failure:))
 }
 
 fn ending_failure_to_string(failure: EndingFailure) -> String {
@@ -1508,7 +1692,9 @@ fn ending_failure_to_string(failure: EndingFailure) -> String {
     EndingFunctionCrashed -> "function_crashed"
     EndingFunctionTimedOut -> "function_timed_out"
     EndingTransactionEnded -> "transaction_ended"
+    EndingUndecodable -> "undecodable"
     EndingStorageFailed -> "storage_failed"
+    EndingCommitUnknown -> "commit_unknown"
   }
 }
 

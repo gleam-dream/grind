@@ -61,8 +61,9 @@ pub type Failure {
   /// try or deploy may change that.
   Refused(reason: String)
   /// A refusal no later try can change: `AuthorizeReplay` under a pending
-  /// cancellation, which cannot be withdrawn. The try ends the mark as
-  /// declined, with this reason, without the function's writes.
+  /// cancellation, which cannot be withdrawn, or an error that the worker's
+  /// ending could not read back. The try ends the mark as declined, with this
+  /// reason, without the function's writes.
   RefusedForGood(reason: String)
 }
 
@@ -164,7 +165,17 @@ fn settle_erased(
     // handler's `Failed` does on the same worker.
     worker.SettleFailure(error) ->
       case definition.error {
-        Some(_) -> command(resolution.ConfirmBusinessFailure(error))
+        Some(codec) -> {
+          // The worker's ending will read the error back. One that it cannot
+          // read is no answer, so an operator decides.
+          use Nil <- result.try(case worker.encode_value(codec, error) {
+            Ok(#(_, encoded)) ->
+              worker.readable_error(definition, encoded)
+              |> result.map_error(RefusedForGood)
+            Error(_) -> Ok(Nil)
+          })
+          command(resolution.ConfirmBusinessFailure(error))
+        }
         None -> command(resolution.ConfirmUnrecordedFailure)
       }
     worker.SettleReplay ->

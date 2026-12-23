@@ -19,7 +19,6 @@ import gleam/string
 import grind/internal/consumer
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/settlement/declared
 import pog
 
 /// A handle on a runtime, found by name.
@@ -56,14 +55,10 @@ pub type SettleLookup {
   SettleLookup(database: postgres.Database, plan: Option(SettlePlan))
 }
 
-/// The queue's settlements (`registry.settlements`), without the rest of
-/// any worker, and its lease.
+/// The queue's settlements and endings (`registry.duties`), without the rest
+/// of any worker, and its lease.
 pub type SettlePlan {
-  SettlePlan(
-    queue: String,
-    settlements: List(#(String, String, declared.Settle)),
-    lease_ms: Int,
-  )
+  SettlePlan(duties: registry.Duties, lease_ms: Int)
 }
 
 /// One queue a node runs: its registry and validated consumer policies.
@@ -196,8 +191,7 @@ pub fn child(
             find_plan(state, queue)
             |> option.map(fn(plan) {
               SettlePlan(
-                queue:,
-                settlements: registry.settlements(plan.workers),
+                duties: registry.duties(plan.workers),
                 lease_ms: consumer.lease_duration_ms(plan.policy),
               )
             })
@@ -283,8 +277,8 @@ pub fn queue(grind: Grind, queue: String) -> Result(QueueLookup, Nil) {
 }
 
 /// The database and what settling `queue` needs. The plan carries the
-/// settlements of the queue's workers, each a closure over its worker's
-/// definition, which are copied into the caller.
+/// settlements and the endings of the queue's workers, which are copied into
+/// the caller.
 pub fn settling(grind: Grind, queue: String) -> Result(SettleLookup, Nil) {
   request(grind, GetSettling(queue, _))
 }

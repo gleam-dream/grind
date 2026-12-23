@@ -16,6 +16,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
+import grind/ended.{type Ended}
 import pog
 import sinal/correlation.{type Correlation}
 
@@ -236,48 +237,6 @@ pub type Worker(input, output, error) {
   )
 }
 
-/// A job that an attempt ends without success, as its worker's ending
-/// function receives it. `grind/ended` reads it.
-pub type Ended(input, error) {
-  Ended(
-    job_id: Int,
-    input: input,
-    attempt: Int,
-    cause: EndedCause,
-    error: Option(error),
-    reason: String,
-    description: String,
-    correlation: Correlation,
-  )
-}
-
-/// What the attempt knows about an ending once the job's row is updated.
-pub type EndingFacts {
-  EndingFacts(
-    job_id: Int,
-    attempt: Int,
-    cause: EndedCause,
-    reason: String,
-    description: String,
-    correlation: Correlation,
-  )
-}
-
-/// A worker's ending function, already holding the input and error of the
-/// invocation it belongs to.
-pub type BoundEnding =
-  fn(pog.Connection, EndingFacts) -> Result(Nil, String)
-
-/// Why an attempt ends its job without success. `grind/ended` states each.
-pub type EndedCause {
-  EndedBudgetExhausted
-  EndedRetryDeclined
-  EndedSnoozeLimitReached
-  EndedResultRefused
-  EndedDiscarded
-  EndedCancelled
-}
-
 /// A job that an abandoned attempt left uncertain, as its worker's declared
 /// settlement receives it. `grind/abandoned` reads it.
 pub type Abandoned(input) {
@@ -489,7 +448,7 @@ pub type ResolvedResponse(output, error) {
   ResolvedRetryable(error, RetryDelay)
   ResolvedBusinessFailure(error, BusinessFailureCause)
   ResolvedSnoozed(RetryDelay, String)
-  ResolvedSnoozeLimitReached(limit: Int, reason: String)
+  ResolvedSnoozeLimitReached(reason: String)
   ResolvedDiscarded(String)
   ResolvedCancelled(String)
   ResolvedUncertain(String)
@@ -524,7 +483,7 @@ pub fn resolve_response(
     }
     WorkerSnoozed(delay, reason) ->
       case context.snooze_count >= worker.max_snoozes {
-        True -> ResolvedSnoozeLimitReached(worker.max_snoozes, reason)
+        True -> ResolvedSnoozeLimitReached(reason)
         False -> ResolvedSnoozed(delay, reason)
       }
     WorkerDiscarded(reason) -> ResolvedDiscarded(reason)
@@ -641,7 +600,7 @@ pub type Execution {
   /// The handler snoozed once more than its worker's `max_snoozes` allows.
   /// Committed as `business_failed` with cause `snooze_limit_reached` and
   /// no stored error.
-  ExecutedSnoozeLimitReached(limit: Int, reason: String)
+  ExecutedSnoozeLimitReached(reason: String)
   ExecutedDiscarded(String)
   ExecutedCancelled(String)
   ExecutedUncertain(String)
@@ -651,20 +610,19 @@ pub type Execution {
   /// own `ExecutedUncertain`.
   ExecutedAbandoned(stopped: Stopped, reason: String)
   ExecutedInvalidInput(String)
-  /// The handler ran, and its output codec (`OutputCodec`) or error codec
-  /// (`ErrorCodec`) rejected the value it returned, the encoded value was
+  /// The handler ran, and its output codec (`RefusedOutput`) or error codec
+  /// (`RefusedError`) rejected the value it returned, the encoded value was
   /// larger than the payload limit or carried a NUL that `jsonb` cannot
   /// store, or PostgreSQL refused the acknowledgement with a data
   /// exception. Committed as `runtime_failed`, which is terminal: the job
   /// is not retried, because the handler's effects already happened.
-  ExecutedUnencodable(codec: CodecKind, reason: String)
+  ExecutedUnencodable(result: RefusedResult, reason: String)
 }
 
-/// One invocation after the typed worker is erased: its JSON-safe result,
-/// and the worker's ending function, `None` when it declares none or when no
-/// handler ran.
-pub type Executed {
-  Executed(execution: Execution, ending: Option(BoundEnding))
+/// Which part of a handler's result Grind refused.
+pub type RefusedResult {
+  RefusedOutput
+  RefusedError
 }
 
 /// The erased invocation. The closure remains bound to this worker's types.
@@ -675,25 +633,23 @@ pub fn execute_encoded(
   encoded_input: String,
   context: Context,
   max_payload_bytes: Int,
-) -> Executed {
+) -> Execution {
   case decode_codec(worker.input, input_version, encoded_input) {
-    Error(decode_error) ->
-      Executed(ExecutedInvalidInput(string.inspect(decode_error)), None)
+    Error(decode_error) -> ExecutedInvalidInput(string.inspect(decode_error))
     Ok(input) -> {
       let response = respond(worker, context, input)
-      let ending = bind_ending(worker, input, response)
       let retry_context =
         RetryContext(
           current_attempt: context.attempt,
           max_attempts: context.max_attempts,
           snooze_count: context.snooze_count,
         )
-      let execution = case resolve_response(worker, response, retry_context) {
+      case resolve_response(worker, response, retry_context) {
         ResolvedSucceeded(output) ->
           case bounded(encode_value(worker.output, output), max_payload_bytes) {
             Ok(#(output_version, encoded_output)) ->
               ExecutedSuccess(output_version, encoded_output)
-            Error(reason) -> ExecutedUnencodable(OutputCodec, reason)
+            Error(reason) -> ExecutedUnencodable(RefusedOutput, reason)
           }
         ResolvedRetryable(application_error, delay) ->
           case encode_error(worker, application_error, max_payload_bytes) {
@@ -704,7 +660,7 @@ pub fn execute_encoded(
                 "worker returned an application error",
                 retry_delay_milliseconds(delay),
               )
-            Error(reason) -> ExecutedUnencodable(ErrorCodec, reason)
+            Error(reason) -> ExecutedUnencodable(RefusedError, reason)
           }
         ResolvedBusinessFailure(application_error, cause) ->
           case encode_error(worker, application_error, max_payload_bytes) {
@@ -715,63 +671,17 @@ pub fn execute_encoded(
                 "worker returned an application error",
                 cause,
               )
-            Error(reason) -> ExecutedUnencodable(ErrorCodec, reason)
+            Error(reason) -> ExecutedUnencodable(RefusedError, reason)
           }
         ResolvedSnoozed(delay, reason) ->
           ExecutedSnoozed(retry_delay_milliseconds(delay), reason)
-        ResolvedSnoozeLimitReached(limit:, reason:) ->
-          ExecutedSnoozeLimitReached(limit:, reason:)
+        ResolvedSnoozeLimitReached(reason:) ->
+          ExecutedSnoozeLimitReached(reason:)
         ResolvedDiscarded(reason) -> ExecutedDiscarded(reason)
         ResolvedCancelled(reason) -> ExecutedCancelled(reason)
         ResolvedUncertain(evidence) -> ExecutedUncertain(evidence)
       }
-      Executed(execution:, ending:)
     }
-  }
-}
-
-/// Gives the worker's ending function the handler's own input and error, so
-/// neither is read back through a codec. The function captures nothing else
-/// of the worker, because it is sent to the attempt process.
-fn bind_ending(
-  worker: Worker(input, output, error),
-  input: input,
-  response: WorkerResponse(output, error),
-) -> Option(BoundEnding) {
-  use write <- option.map(worker.ending)
-  let returned = case worker.error, response {
-    Some(_), WorkerFailed(error) -> Some(error)
-    _, _ -> None
-  }
-  fn(transaction, facts) {
-    let EndingFacts(
-      job_id:,
-      attempt:,
-      cause:,
-      reason:,
-      description:,
-      correlation:,
-    ) = facts
-    let error = case cause {
-      EndedBudgetExhausted | EndedRetryDeclined -> returned
-      EndedSnoozeLimitReached
-      | EndedResultRefused
-      | EndedDiscarded
-      | EndedCancelled -> None
-    }
-    write(
-      transaction,
-      Ended(
-        job_id:,
-        input:,
-        attempt:,
-        cause:,
-        error:,
-        reason:,
-        description:,
-        correlation:,
-      ),
-    )
   }
 }
 
@@ -865,14 +775,13 @@ pub fn storage_refusal_reason(sqlstate: String) -> String {
 pub fn refused_by_storage(execution: Execution, sqlstate: String) -> Execution {
   let reason = storage_refusal_reason(sqlstate)
   case execution {
-    ExecutedSuccess(_, _) -> ExecutedUnencodable(OutputCodec, reason)
+    ExecutedSuccess(_, _) -> ExecutedUnencodable(RefusedOutput, reason)
     ExecutedRetryable(_, _, _, _) | ExecutedBusinessFailure(_, _, _, _) ->
-      ExecutedUnencodable(ErrorCodec, reason)
-    ExecutedUnencodable(codec, _) -> ExecutedUnencodable(codec, reason)
+      ExecutedUnencodable(RefusedError, reason)
+    ExecutedUnencodable(result, _) -> ExecutedUnencodable(result, reason)
     ExecutedInvalidInput(_) -> ExecutedInvalidInput(reason)
     ExecutedSnoozed(delay_ms, _) -> ExecutedSnoozed(delay_ms, reason)
-    ExecutedSnoozeLimitReached(limit:, reason: _) ->
-      ExecutedSnoozeLimitReached(limit:, reason:)
+    ExecutedSnoozeLimitReached(reason: _) -> ExecutedSnoozeLimitReached(reason:)
     ExecutedDiscarded(_) -> ExecutedDiscarded(reason)
     ExecutedCancelled(_) -> ExecutedCancelled(reason)
     ExecutedUncertain(_) -> ExecutedUncertain(reason)
@@ -901,35 +810,40 @@ fn bounded(
   }
 }
 
+/// Refuses an encoded error that the worker's ending could not read back. A
+/// worker without an ending never reads it, so nothing is refused there.
+pub fn readable_error(
+  worker: Worker(input, output, error),
+  encoded: String,
+) -> Result(Nil, String) {
+  case worker.ending, worker.error {
+    Some(_), Some(codec) ->
+      json.parse(encoded, codec.decoder)
+      |> result.replace(Nil)
+      |> result.map_error(fn(error) {
+        "the codec does not read back the error it encoded: "
+        <> string.inspect(error)
+      })
+    _, _ -> Ok(Nil)
+  }
+}
+
 fn encode_error(
   worker: Worker(input, output, error),
   application_error: error,
   max_payload_bytes: Int,
 ) -> Result(#(Option(String), Option(String)), String) {
   case worker.error {
-    Some(codec) ->
-      bounded(encode_value(codec, application_error), max_payload_bytes)
-      |> result.map(fn(encoded) {
-        let #(version, encoded_error) = encoded
-        #(Some(version), Some(encoded_error))
-      })
+    Some(codec) -> {
+      use #(version, encoded_error) <- result.try(bounded(
+        encode_value(codec, application_error),
+        max_payload_bytes,
+      ))
+      readable_error(worker, encoded_error)
+      |> result.replace(#(Some(version), Some(encoded_error)))
+    }
     None -> Ok(#(None, None))
   }
-}
-
-/// The stored failure description for an `ExecutedUnencodable` proposal.
-pub fn unencodable_description(codec: CodecKind, reason: String) -> String {
-  case codec {
-    OutputCodec -> "output codec rejected the handler's output: " <> reason
-    ErrorCodec -> "error codec rejected the handler's error: " <> reason
-    InputCodec -> "input codec rejected the value: " <> reason
-  }
-}
-
-/// The stored failure description for an `ExecutedSnoozeLimitReached`
-/// proposal.
-pub fn snooze_limit_description(limit: Int, reason: String) -> String {
-  "snooze limit of " <> int.to_string(limit) <> " reached: " <> reason
 }
 
 /// The default delay before retry `current_attempt + 1`, with up to 10%

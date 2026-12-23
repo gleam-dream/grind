@@ -130,9 +130,9 @@ pub fn nul_in_handler_output_is_proposed_as_unencodable_test() {
     "\"x\"",
     context(),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.OutputCodec,
+    worker.RefusedOutput,
     worker.jsonb_unstorable_reason,
   ))
 }
@@ -144,9 +144,9 @@ pub fn nul_in_handler_error_is_proposed_as_unencodable_test() {
     "\"x\"",
     context(),
     1_048_576,
-  ).execution
+  )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.ErrorCodec,
+    worker.RefusedError,
     worker.jsonb_unstorable_reason,
   ))
 }

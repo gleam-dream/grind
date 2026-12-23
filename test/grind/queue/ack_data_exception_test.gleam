@@ -47,7 +47,7 @@ pub fn other_query_errors_are_not_data_exceptions_test() {
 pub fn refused_output_becomes_runtime_failed_test() {
   worker.refused_by_storage(worker.ExecutedSuccess("v1", "\"x\""), "22P05")
   |> should.equal(worker.ExecutedUnencodable(
-    worker.OutputCodec,
+    worker.RefusedOutput,
     worker.storage_refusal_reason("22P05"),
   ))
 }
@@ -58,7 +58,7 @@ pub fn refused_error_becomes_runtime_failed_test() {
     "22P05",
   )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.ErrorCodec,
+    worker.RefusedError,
     worker.storage_refusal_reason("22P05"),
   ))
   worker.refused_by_storage(
@@ -71,7 +71,7 @@ pub fn refused_error_becomes_runtime_failed_test() {
     "22P05",
   )
   |> should.equal(worker.ExecutedUnencodable(
-    worker.ErrorCodec,
+    worker.RefusedError,
     worker.storage_refusal_reason("22P05"),
   ))
 }
