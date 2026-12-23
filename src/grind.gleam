@@ -719,6 +719,10 @@ pub type StopOutcome {
   /// These attempts were still running when their grace expired. Their
   /// claims are recovered when their leases expire.
   StoppedWithActiveWork(active_attempts: Int)
+  /// Every process stopped, but a queue did not say what it was running. At
+  /// least this many attempts were still running; there may have been more.
+  /// Their claims are recovered when their leases expire.
+  StoppedUnconfirmed(active_attempts: Int)
 }
 
 pub type StopError {
@@ -726,10 +730,9 @@ pub type StopError {
   NotStarted
   /// The runtime belongs to an application supervisor; stop it there.
   OwnedBySupervisor
-  /// The shutdown was not confirmed in time: a queue did not report whether
-  /// its jobs had finished, or the runtime's processes did not all stop.
-  /// Jobs may have been running; their claims are recovered when their
-  /// leases expire.
+  /// The runtime's processes did not all stop in time, so some may still run,
+  /// and a new runtime under this name may be refused. Jobs may have been
+  /// running; their claims are recovered when their leases expire.
   StopTimedOut
 }
 
@@ -764,14 +767,12 @@ pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
             | Error(Nil) -> Error(Nil)
           }
         })
-        |> result.all
-      case stop_supervisor(root), drained {
-        Error(Nil), _ | _, Error(Nil) -> Error(StopTimedOut)
-        Ok(_), Ok(active) ->
-          case int.sum(active) {
-            0 -> Ok(StoppedCleanly)
-            active -> Ok(StoppedWithActiveWork(active))
-          }
+      let #(counts, silent) = result.partition(drained)
+      case stop_supervisor(root), silent, int.sum(counts) {
+        Error(Nil), _, _ -> Error(StopTimedOut)
+        Ok(_), [_, ..], active -> Ok(StoppedUnconfirmed(active))
+        Ok(_), [], 0 -> Ok(StoppedCleanly)
+        Ok(_), [], active -> Ok(StoppedWithActiveWork(active))
       }
     }
   }
