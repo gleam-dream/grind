@@ -9,7 +9,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{Some}
-import gleam/string
+import gleam/result
 import gleam/time/duration
 import gleeunit/should
 import grind
@@ -197,13 +197,7 @@ pub fn an_operator_ends_an_answer_whose_worker_is_gone_test() {
   let assert Ok(admin.Staged(admin.Applied(state))) =
     pog.transaction(postgres.connection(observer), fn(transaction) {
       let assert Ok(Nil) = insert_row(transaction, table, id)
-      admin.end_answered_in(
-        jobs,
-        transaction,
-        job_id: id,
-        by: "ana",
-        details: "the importer was removed",
-      )
+      admin.end_answered_in(jobs, transaction, job_id: id)
     })
 
   state |> should.equal(job.Discarded)
@@ -211,10 +205,8 @@ pub fn an_operator_ends_an_answer_whose_worker_is_gone_test() {
   count_rows(observer, table) |> should.equal(1)
   let assert Ok([summary]) =
     admin.list(jobs, admin.query(limit: 1) |> admin.in_queue(queue_name))
-  let assert Some(description) = summary.description
-  string.contains(description, "nothing to import") |> should.be_true
-  string.contains(description, "ana") |> should.be_true
-  string.contains(description, "the importer was removed") |> should.be_true
+  // The answer is the handler's, whoever ends the job.
+  summary.description |> should.equal(Some("nothing to import"))
   drain(runs) |> list.length |> should.equal(1)
 }
 
@@ -231,13 +223,7 @@ pub fn an_operator_cannot_end_a_job_without_an_answer_test() {
 
   let assert Error(pog.TransactionRolledBack(refused)) =
     pog.transaction(postgres.connection(observer), fn(transaction) {
-      admin.end_answered_in(
-        jobs,
-        transaction,
-        job_id: job.id(handle),
-        by: "ana",
-        details: "by mistake",
-      )
+      admin.end_answered_in(jobs, transaction, job_id: job.id(handle))
     })
 
   refused |> should.equal(admin.NotUncertain)
@@ -246,8 +232,8 @@ pub fn an_operator_cannot_end_a_job_without_an_answer_test() {
 
 // -- 3. The receipt ---------------------------------------------------------------
 
-/// The event says how the job will end. The receipt's reader says that it has
-/// not ended yet.
+/// Neither the event nor the receipt's reader says that the job is over while
+/// its answer waits.
 pub fn a_receipt_reads_executing_until_the_job_ends_test() {
   use observer <- with_database
   let queue_name = unique("answer-receipt")
@@ -262,7 +248,8 @@ pub fn a_receipt_reads_executing_until_the_job_ends_test() {
   use jobs, handle <- running(worker)
 
   let assert Ok(#(_, stored)) = process.receive(acknowledged, within: 5000)
-  stored.committed_state |> should.equal(job.Discarded)
+  stored.committed_state |> should.equal(job.Executing)
+  stored.proposed |> should.equal(telemetry.ProposedDiscarded)
   let read = fn() {
     let assert Ok(receipt) =
       admin.reconcile_acknowledgement(jobs, handle, stored.command_id)
@@ -369,9 +356,7 @@ pub fn a_settlement_with_an_unreadable_error_is_declined_test() {
 }
 
 /// The stored error is what the ending reads.
-pub fn an_ending_without_an_error_codec_does_not_start_test() {
-  use _ <- with_database
-  let assert Ok(url) = queue_database_url()
+pub fn an_ending_without_an_error_codec_is_refused_test() {
   let worker =
     worker.new(
       "answer.no.codec",
@@ -379,28 +364,12 @@ pub fn an_ending_without_an_error_codec_does_not_start_test() {
       output: string_codec(),
       perform: fn(_) { Error("rejected") },
     )
-    |> worker.with_queue(unique("answer-no-codec"))
     |> worker.with_ending(fn(_, _) { Ok(Nil) })
-  let started =
-    grind.start(
-      grind.new(facade.pool_config(url))
-        |> facade.fast
-        |> grind.with_worker(worker)
-        |> grind.with_startup_migration,
-      process.new_name("answer_no_codec_grind"),
-    )
-  use <- exception.defer(fn() {
-    case started {
-      Ok(jobs) -> {
-        let _ = grind.stop(jobs)
-        Nil
-      }
-      Error(_) -> Nil
-    }
-  })
+  let config = grind.new(facade.pool_config("postgres://localhost/unused"))
 
-  let assert Error(grind.InvalidConfig(_)) = started
-  Nil
+  exception.rescue(fn() { grind.with_worker(config, worker) })
+  |> result.is_error
+  |> should.be_true
 }
 
 // -- Support ----------------------------------------------------------------------

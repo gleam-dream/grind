@@ -571,10 +571,8 @@ pub fn end_answered_in(
   _grind: Grind,
   _transaction: pog.Connection,
   job_id _job_id: Int,
-  by _by: String,
-  details _details: String,
 ) -> Result(StagedResolution, Error) {
-  todo as "step 3 of grind-endings.md"
+  todo as "step 4 of grind-endings.md"
 }
 
 fn resolution_request(
