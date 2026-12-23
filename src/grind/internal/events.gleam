@@ -36,6 +36,15 @@ pub fn read_correlation(
   }
 }
 
+/// `Reconciled` when a stored receipt proved the commit, `Replied` when the
+/// call's own reply did.
+pub fn confirmation(via_receipt_match: Bool) -> telemetry.Confirmation {
+  case via_receipt_match {
+    True -> telemetry.Reconciled
+    False -> telemetry.Replied
+  }
+}
+
 /// One event's measurements, stamped with this node's monotonic clock.
 pub fn job_measurements() -> telemetry.JobMeasurements {
   telemetry.JobMeasurements(count: 1, monotonic_ms: monotonic_ms())

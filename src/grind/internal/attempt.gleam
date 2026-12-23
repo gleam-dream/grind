@@ -58,7 +58,12 @@ pub type ClaimedRow {
 /// A claimed row whose stored codec version differs from the registered one.
 /// Nothing is written for it until `park` runs.
 pub opaque type Mismatch {
-  Mismatch(claim: Claim, kind: String, stored: String, registered: String)
+  Mismatch(
+    claim: Claim,
+    kind: worker.CodecKind,
+    stored: String,
+    registered: String,
+  )
 }
 
 /// Atomically claims one due row without running its handler in the caller.
@@ -79,7 +84,12 @@ pub fn claim_one(
     Ok([Runnable(claimed)]) -> Ok(Some(claimed))
     Ok([Mismatched(mismatch)]) ->
       case park(database, queue, attempt_owner, [mismatch]) {
-        Ok(Nil) -> Error(mismatch_error(mismatch))
+        Ok(Nil) ->
+          Error(postgres.QueueCodecMismatch(
+            kind: mismatch.kind,
+            stored: mismatch.stored,
+            registered: mismatch.registered,
+          ))
         Error(error) -> Error(error)
       }
     Ok([Unrunnable(error)]) -> Error(error)
@@ -249,7 +259,7 @@ pub fn lease_fence(claimed: ClaimedJob, owner: String) -> LeaseFence {
     id:,
     attempt_id:,
     epoch:,
-    context: diagnostic_context_from_claim(claim, queue, owner),
+    context: attempt_context(claim, queue, owner),
   )
 }
 
@@ -276,33 +286,37 @@ pub fn diagnostic_context(
   owner: String,
 ) -> telemetry.AttemptContext {
   let ClaimedJob(claim:, ..) = claimed
-  diagnostic_context_from_claim(claim, queue, owner)
+  attempt_context(claim, queue, owner)
 }
 
-fn diagnostic_context_from_claim(
+fn attempt_context(
   claim: Claim,
   queue: String,
   owner: String,
 ) -> telemetry.AttemptContext {
-  let Claim(
-    id:,
-    attempt_id:,
-    epoch:,
-    current_attempt:,
-    worker_id:,
-    worker_version:,
-    ..,
-  ) = claim
   telemetry.AttemptContext(
-    ref: telemetry.JobRef(
-      job_id: id,
-      queue:,
-      worker_id:,
-      worker_version:,
-      correlation: events.correlation(id, claim.correlation),
-    ),
-    attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt: current_attempt),
+    ref: job_ref(claim, queue),
+    attempt: attempt_ref(claim),
     consumer: diagnostics.consumer_ref(owner),
+  )
+}
+
+/// How every event about a claimed attempt names its job.
+fn job_ref(claim: Claim, queue: String) -> telemetry.JobRef {
+  telemetry.JobRef(
+    job_id: claim.id,
+    queue:,
+    worker_id: claim.worker_id,
+    worker_version: claim.worker_version,
+    correlation: events.correlation(claim.id, claim.correlation),
+  )
+}
+
+fn attempt_ref(claim: Claim) -> telemetry.AttemptRef {
+  telemetry.AttemptRef(
+    attempt_id: claim.attempt_id,
+    epoch: claim.epoch,
+    attempt: claim.current_attempt,
   )
 }
 
@@ -401,7 +415,7 @@ pub fn release_unstarted(
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
   let ClaimedJob(claim: claim, ..) = claimed
-  let Claim(id:, attempt_id:, epoch:, worker_id:, worker_version:, ..) = claim
+  let Claim(id:, attempt_id:, epoch:, ..) = claim
   case
     store.call_safely(connection, fn(connection) {
       sql.release_unstarted_claim(
@@ -422,18 +436,7 @@ pub fn release_unstarted(
           case job.state_of_stored(claim_previous_state(claim)) {
             Error(Nil) -> Nil
             Ok(restored_state) ->
-              emit_released(
-                forwarder,
-                events.correlation(claim.id, claim.correlation),
-                queue,
-                id,
-                worker_id,
-                worker_version,
-                attempt_id,
-                epoch,
-                claim.current_attempt,
-                restored_state,
-              )
+              emit_released(forwarder, claim, queue, restored_state)
           }
           Ok(True)
         }
@@ -452,14 +455,8 @@ pub fn release_unstarted(
 /// might read it back.
 fn emit_released(
   fwd: Forwarder,
-  correlation: correlation.Correlation,
+  claim: Claim,
   queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  attempt_id: Int,
-  epoch: Int,
-  attempt: Int,
   restored_state: State,
 ) -> Nil {
   let _ =
@@ -468,14 +465,8 @@ fn emit_released(
       telemetry.released(),
       events.job_measurements(),
       telemetry.ReleasedMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
-        attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt:),
+        ref: job_ref(claim, queue),
+        attempt: attempt_ref(claim),
         restored_state: convert.state(restored_state),
       ),
     )
@@ -748,34 +739,18 @@ fn claimed_job(
 ) -> ClaimedRow {
   let forwarder = postgres.forwarder(database)
   let Claim(
-    id: claimed_id,
-    attempt_id:,
-    epoch:,
     input_version:,
     encoded_input:,
     worker_id:,
     worker_version:,
     output_version:,
     error_version:,
-    current_attempt:,
     previous_state:,
     ..,
   ) = claim
   case job.state_of_stored(previous_state) {
     Error(Nil) -> Nil
-    Ok(previous_state) ->
-      emit_claimed(
-        forwarder,
-        events.correlation(claim.id, claim.correlation),
-        queue,
-        claimed_id,
-        worker_id,
-        worker_version,
-        attempt_id,
-        epoch,
-        current_attempt,
-        previous_state,
-      )
+    Ok(previous_state) -> emit_claimed(forwarder, claim, queue, previous_state)
   }
   case registry.select(workers, queue, worker_id, worker_version) {
     Error(_) -> Unrunnable(postgres.QueueStorageInvariantViolated)
@@ -835,15 +810,6 @@ pub fn park(
   }
 }
 
-/// Why a mismatched row could not run.
-fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
-  let Mismatch(kind:, stored:, registered:, ..) = mismatch
-  case codec_kind_of_stored(kind) {
-    Ok(kind) -> postgres.QueueCodecMismatch(kind:, stored:, registered:)
-    Error(Nil) -> postgres.QueueStorageInvariantViolated
-  }
-}
-
 /// Builds and forwards `[grind, job, claimed]` for one freshly claimed row.
 /// Called only after the claim's own fenced `UPDATE ... RETURNING` already
 /// returned that row — an autocommitted statement, so a returned row is
@@ -852,14 +818,8 @@ fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
 /// semantics.
 fn emit_claimed(
   fwd: Forwarder,
-  correlation: correlation.Correlation,
+  claim: Claim,
   queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  attempt_id: Int,
-  epoch: Int,
-  attempt: Int,
   previous_state: State,
 ) -> Nil {
   let _ =
@@ -868,14 +828,8 @@ fn emit_claimed(
       telemetry.claimed(),
       events.job_measurements(),
       telemetry.ClaimedMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
-        attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt:),
+        ref: job_ref(claim, queue),
+        attempt: attempt_ref(claim),
         previous_state: convert.state(previous_state),
       ),
     )
@@ -889,23 +843,32 @@ fn codec_contract_mismatch(
   registered_output: String,
   stored_error: Option(String),
   registered_error: Option(String),
-) -> Option(#(String, String, String)) {
+) -> Option(#(worker.CodecKind, String, String)) {
   case stored_input == registered_input {
-    False -> Some(#("input", stored_input, registered_input))
+    False -> Some(#(worker.InputCodec, stored_input, registered_input))
     True ->
       case stored_output == registered_output {
-        False -> Some(#("output", stored_output, registered_output))
+        False -> Some(#(worker.OutputCodec, stored_output, registered_output))
         True ->
           case stored_error == registered_error {
             False ->
               Some(#(
-                "error",
+                worker.ErrorCodec,
                 option_version(stored_error),
                 option_version(registered_error),
               ))
             True -> None
           }
       }
+  }
+}
+
+/// The word the stored failure description uses.
+fn codec_kind_text(kind: worker.CodecKind) -> String {
+  case kind {
+    worker.InputCodec -> "input"
+    worker.OutputCodec -> "output"
+    worker.ErrorCodec -> "error"
   }
 }
 
@@ -945,7 +908,7 @@ fn mark_contract_mismatches(
       pog.text,
       list.map(mismatches, fn(mismatch) {
         "stored "
-        <> mismatch.kind
+        <> codec_kind_text(mismatch.kind)
         <> " codec version "
         <> mismatch.stored
         <> " does not match registered version "
@@ -970,27 +933,9 @@ fn mark_contract_mismatches(
     }
     Ok(returned) -> {
       list.each(mismatches, fn(mismatch) {
-        let Mismatch(claim:, kind:, stored:, registered:) = mismatch
-        case
-          list.contains(returned.rows, claim.id),
-          codec_kind_of_stored(kind)
-        {
-          True, Ok(kind) ->
-            emit_contract_mismatch(
-              forwarder,
-              events.correlation(claim.id, claim.correlation),
-              queue,
-              claim.id,
-              claim.worker_id,
-              claim.worker_version,
-              claim.attempt_id,
-              claim.epoch,
-              claim.current_attempt,
-              kind,
-              stored,
-              registered,
-            )
-          _, _ -> Nil
+        case list.contains(returned.rows, mismatch.claim.id) {
+          True -> emit_contract_mismatch(forwarder, queue, mismatch)
+          False -> Nil
         }
       })
       Ok(Nil)
@@ -1004,35 +949,21 @@ fn mark_contract_mismatches(
 /// `UPDATE ... RETURNING` already returned that row.
 fn emit_contract_mismatch(
   fwd: Forwarder,
-  correlation: correlation.Correlation,
   queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  attempt_id: Int,
-  epoch: Int,
-  attempt: Int,
-  kind: worker.CodecKind,
-  stored_version: String,
-  registered_version: String,
+  mismatch: Mismatch,
 ) -> Nil {
+  let Mismatch(claim:, kind:, stored:, registered:) = mismatch
   let _ =
     forwarder.emit(
       fwd,
       telemetry.contract_mismatch_recorded(),
       events.job_measurements(),
       telemetry.ContractMismatchMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
-        attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt:),
+        ref: job_ref(claim, queue),
+        attempt: attempt_ref(claim),
         kind: convert.codec_kind(kind),
-        stored_version:,
-        registered_version:,
+        stored_version: stored,
+        registered_version: registered,
       ),
     )
   Nil
@@ -1048,48 +979,20 @@ fn emit_parking_failed(
   failure: telemetry.FailureKind,
 ) -> Nil {
   let Mismatch(claim:, kind:, stored:, registered:) = mismatch
-  case codec_kind_of_stored(kind) {
-    Error(Nil) -> Nil
-    Ok(kind) -> {
-      let _ =
-        forwarder.emit(
-          fwd,
-          telemetry.parking_failed(),
-          events.job_measurements(),
-          telemetry.ParkingFailedMetadata(
-            context: telemetry.AttemptContext(
-              ref: telemetry.JobRef(
-                job_id: claim.id,
-                queue:,
-                worker_id: claim.worker_id,
-                worker_version: claim.worker_version,
-                correlation: events.correlation(claim.id, claim.correlation),
-              ),
-              attempt: telemetry.AttemptRef(
-                attempt_id: claim.attempt_id,
-                epoch: claim.epoch,
-                attempt: claim.current_attempt,
-              ),
-              consumer: diagnostics.consumer_ref(attempt_owner),
-            ),
-            kind: convert.codec_kind(kind),
-            stored_version: stored,
-            registered_version: registered,
-            failure:,
-          ),
-        )
-      Nil
-    }
-  }
-}
-
-fn codec_kind_of_stored(kind: String) -> Result(worker.CodecKind, Nil) {
-  case kind {
-    "input" -> Ok(worker.InputCodec)
-    "output" -> Ok(worker.OutputCodec)
-    "error" -> Ok(worker.ErrorCodec)
-    _ -> Error(Nil)
-  }
+  let _ =
+    forwarder.emit(
+      fwd,
+      telemetry.parking_failed(),
+      events.job_measurements(),
+      telemetry.ParkingFailedMetadata(
+        context: attempt_context(claim, queue, attempt_owner),
+        kind: convert.codec_kind(kind),
+        stored_version: stored,
+        registered_version: registered,
+        failure:,
+      ),
+    )
+  Nil
 }
 
 fn run_acknowledgement(
@@ -1103,15 +1006,7 @@ fn run_acknowledgement(
   let claim = claimed.claim
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
-  let Claim(
-    id:,
-    attempt_id:,
-    epoch:,
-    worker_id:,
-    worker_version:,
-    current_attempt:,
-    ..,
-  ) = claim
+  let Claim(id:, attempt_id:, epoch:, ..) = claim
   let proposal = case execution {
     worker.ExecutedSuccess(version, encoded) ->
       AckProposal(
@@ -1322,29 +1217,16 @@ fn run_acknowledgement(
     Ok(commit) -> {
       case job.state_of_stored(commit.committed_state) {
         Error(Nil) -> Nil
-        Ok(committed_state) -> {
-          let confirmation = case commit.via_receipt_match {
-            True -> telemetry.Reconciled
-            False -> telemetry.Replied
-          }
+        Ok(committed_state) ->
           emit_acknowledged(
             forwarder,
-            events.correlation(claim.id, claim.correlation),
+            claim,
             queue,
-            id,
-            worker_id,
-            worker_version,
-            attempt_id,
-            epoch,
-            current_attempt,
             proposed_of_execution(execution),
+            commit,
             committed_state,
-            observation_failure_cause(commit.failure_cause),
-            commit.available_at_unix_ms,
-            confirmation,
             command_id,
           )
-        }
       }
       Ok(True)
     }
@@ -1378,7 +1260,7 @@ fn run_acknowledgement(
         duration_us: diagnostics.monotonic_us() - started_at,
       ),
       telemetry.AcknowledgementMetadata(
-        context: diagnostic_context_from_claim(claim, queue, attempt_owner),
+        context: attempt_context(claim, queue, attempt_owner),
         command_id:,
         outcome:,
       ),
@@ -1487,7 +1369,7 @@ fn emit_ending_failed(
       telemetry.ending_failed(),
       events.job_measurements(),
       telemetry.EndingFailedMetadata(
-        context: diagnostic_context_from_claim(claim, queue, attempt_owner),
+        context: attempt_context(claim, queue, attempt_owner),
         failure: case failure {
           ending.FunctionFailed(_) -> telemetry.EndingFunctionFailed
           ending.FunctionCrashed(_) -> telemetry.EndingFunctionCrashed
@@ -1509,19 +1391,11 @@ fn emit_ending_failed(
 /// never affect a job's committed outcome.
 fn emit_acknowledged(
   fwd: Forwarder,
-  correlation: correlation.Correlation,
+  claim: Claim,
   queue: String,
-  job_id: Int,
-  worker_id: String,
-  worker_version: String,
-  attempt_id: Int,
-  epoch: Int,
-  attempt: Int,
   proposed: telemetry.Proposed,
+  commit: attempt_acknowledgement.AckCommit,
   committed_state: State,
-  failure_cause: Option(worker.BusinessFailureCause),
-  available_at_unix_ms: Option(Int),
-  confirmation: telemetry.Confirmation,
   command_id: String,
 ) -> Nil {
   let _ =
@@ -1530,19 +1404,14 @@ fn emit_acknowledged(
       telemetry.acknowledged(),
       events.job_measurements(),
       telemetry.AcknowledgedMetadata(
-        ref: telemetry.JobRef(
-          job_id:,
-          queue:,
-          worker_id:,
-          worker_version:,
-          correlation:,
-        ),
-        attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt:),
+        ref: job_ref(claim, queue),
+        attempt: attempt_ref(claim),
         proposed:,
         committed_state: convert.state(committed_state),
-        failure_cause: option.map(failure_cause, convert.terminal_cause),
-        available_at_unix_ms:,
-        confirmation:,
+        failure_cause: observation_failure_cause(commit.failure_cause)
+          |> option.map(convert.terminal_cause),
+        available_at_unix_ms: commit.available_at_unix_ms,
+        confirmation: events.confirmation(commit.via_receipt_match),
         command_id:,
       ),
     )
