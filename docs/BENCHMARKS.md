@@ -11,6 +11,9 @@ This document states what the benchmark project measures, how to run it, when a 
 Run from the repository root inside `nix develop`. Run gates and benchmarks serially, with the host awake and no competing workload.
 
 ```sh
+# Harness tests only, on a disposable cluster. scripts/ci.sh full runs them too.
+nix develop --command bash scripts/test-bench.sh
+
 # Harness tests, activation checks and an audited 1,000-job drain.
 nix develop --command bash scripts/bench-smoke.sh
 

@@ -12,7 +12,7 @@
 //// DB-backed tests skip (rather than fail) when `GRIND_BENCH_TEST_DATABASE_URL`
 //// is unset, matching every DB-gated test elsewhere in this codebase
 //// (`grind/test/grind_test.gleam`, `consumer/test/grind_consumer_test.gleam`);
-//// `scripts/bench-smoke.sh` sets it and greps the marker file so a
+//// `scripts/test-bench.sh` sets it and greps the marker file so a
 //// silently-skipped run cannot be mistaken for a passing one.
 
 import bench_harness.{database_url, mark, schema_of, with_harness}
