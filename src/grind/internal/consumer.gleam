@@ -30,7 +30,6 @@ import grind/internal/postgres.{type Database}
 import grind/internal/queue/active.{type ActiveAttempt, ActiveAttempt} as queue_active
 import grind/internal/queue/renewer as queue_renewer
 import grind/internal/queue/settler as queue_settler
-import grind/internal/queue/timing as queue_timing
 import grind/internal/queue/worker as queue_worker
 import grind/internal/registry.{type Registry}
 import grind/telemetry
@@ -189,16 +188,9 @@ pub type StartError {
   LeaseTooShortForDeadline(attempted_ms: Int, minimum_ms: Int)
 }
 
-/// The lease-rule minimum for storage deadline D. The concurrency argument
-/// is retained for existing internal callers; the rule is independent of it.
-pub fn minimum_lease_for_deadline(
-  maximum_concurrency: Int,
-  statement_deadline_ms: Int,
-) -> Int {
-  queue_timing.minimum_lease_for_deadline(
-    maximum_concurrency,
-    statement_deadline_ms,
-  )
+/// The lease-rule minimum for storage deadline D.
+fn minimum_lease_for_deadline(statement_deadline_ms: Int) -> Int {
+  4 * statement_deadline_ms
 }
 
 pub type StopError {
@@ -382,12 +374,9 @@ pub fn start_with_hooks(
   hooks: Hooks,
 ) -> Result(Consumer, StartError) {
   let queue_name = registry.queue(workers)
-  let ValidatedPolicy(maximum_concurrency:, lease_duration_ms:, ..) = policy
+  let ValidatedPolicy(lease_duration_ms:, ..) = policy
   let minimum_lease_ms =
-    minimum_lease_for_deadline(
-      maximum_concurrency,
-      postgres.statement_deadline_ms(database),
-    )
+    minimum_lease_for_deadline(postgres.statement_deadline_ms(database))
   case registry.identities(workers), lease_duration_ms < minimum_lease_ms {
     [], _ -> Error(NoRegisteredWorkers)
     _, True ->
@@ -450,13 +439,9 @@ pub fn supervised(
     case database() {
       Error(reason) -> Error(actor.InitFailed(reason))
       Ok(database) -> {
-        let ValidatedPolicy(maximum_concurrency:, lease_duration_ms:, ..) =
-          policy
+        let ValidatedPolicy(lease_duration_ms:, ..) = policy
         let minimum_lease_ms =
-          minimum_lease_for_deadline(
-            maximum_concurrency,
-            postgres.statement_deadline_ms(database),
-          )
+          minimum_lease_for_deadline(postgres.statement_deadline_ms(database))
         case lease_duration_ms < minimum_lease_ms {
           True ->
             Error(actor.InitFailed(
@@ -504,20 +489,7 @@ pub fn drain(
   coordinator: process.Name(Message),
   grace_ms: Int,
 ) -> DrainOutcome {
-  let reply = process.new_subject()
-  let sent =
-    exception.rescue(fn() {
-      process.send(process.named_subject(coordinator), BeginShutdown(reply))
-    })
-  case sent {
-    Error(_) -> NotRunning
-    Ok(Nil) ->
-      case process.receive(reply, within: grace_ms + 1000) {
-        Ok(ShutdownDrained) -> Drained
-        Ok(ShutdownForced(active)) -> DrainedWithActiveWork(active)
-        Error(Nil) -> DrainUnconfirmed
-      }
-  }
+  request_shutdown(process.named_subject(coordinator), grace_ms)
 }
 
 /// The consumer's supervisor: its renewal pool, then its coordinator.
@@ -574,7 +546,10 @@ fn consumer_supervisor(
         }
         False -> None
       }
-      queue_timing.start_polling(incarnation_subject, auto_poll, Poll)
+      case auto_poll {
+        True -> process.send(incarnation_subject, Poll)
+        False -> Nil
+      }
       case factory_supervisor.start(worker_factory_builder) {
         Error(error) -> Error(string.inspect(error))
         Ok(started_factory) -> {
@@ -674,10 +649,9 @@ fn consumer_supervisor(
 /// send); that panic is caught here and reported as an ordinary delivery
 /// failure instead of propagating into the caller.
 fn send_to_coordinator(
-  consumer: Consumer,
+  subject: process.Subject(Message),
   message: Message,
 ) -> Result(Nil, Nil) {
-  let Consumer(subject:, ..) = consumer
   exception.rescue(fn() { process.send(subject, message) })
   |> result.map_error(fn(_) { Nil })
 }
@@ -690,7 +664,7 @@ fn call_coordinator(
   build_message: fn(process.Subject(reply)) -> Message,
 ) -> Result(reply, ProcessError) {
   let reply = process.new_subject()
-  case send_to_coordinator(consumer, build_message(reply)) {
+  case send_to_coordinator(consumer.subject, build_message(reply)) {
     Error(Nil) -> Error(QueueActorExited)
     Ok(Nil) ->
       process.receive(reply, within: 1000)
@@ -721,7 +695,7 @@ pub fn process_one(consumer: Consumer) -> Result(Bool, ProcessError) {
       // A monitor on a process that is already dead reports it down at once.
       let monitor = process.monitor(actor_pid)
       let reply = process.new_subject()
-      let result = case send_to_coordinator(consumer, ProcessOne(reply)) {
+      let result = case send_to_coordinator(subject, ProcessOne(reply)) {
         Error(Nil) -> Error(QueueActorExited)
         Ok(Nil) ->
           process.new_selector()
@@ -737,52 +711,43 @@ pub fn process_one(consumer: Consumer) -> Result(Bool, ProcessError) {
   }
 }
 
-type ShutdownOutcome {
-  ShutdownReceived(ShutdownReply)
-  /// Nobody is registered under this consumer's coordinator name at all, so
-  /// there is nothing to ask to drain and no reply will ever come; reported
-  /// to the caller as `StoppedWithoutDrain`, not as a clean stop.
-  ShutdownAbsent
-  ShutdownTimedOut
-}
-
 /// Stops the queue supervisor from the process that started it. The queue
 /// pauses new claims and waits up to its configured grace for active workers.
 pub fn stop(consumer: Consumer) -> Result(StopOutcome, StopError) {
-  let Consumer(supervisor_pid:, shutdown_grace_ms:, owner_pid:, ..) = consumer
+  let Consumer(subject:, supervisor_pid:, shutdown_grace_ms:, owner_pid:) =
+    consumer
   case process.self() == owner_pid {
     False -> Error(ConsumerOwnedByAnotherProcess)
     True -> {
-      let shutdown = request_shutdown(consumer, shutdown_grace_ms)
+      let shutdown = request_shutdown(subject, shutdown_grace_ms)
       case stop_consumer_supervisor(supervisor_pid) {
         Error(Nil) -> Error(ConsumerStopTimedOut)
         Ok(Nil) ->
           case shutdown {
-            ShutdownReceived(ShutdownDrained) -> Ok(StoppedCleanly)
-            ShutdownReceived(ShutdownForced(active)) ->
-              Ok(StoppedWithActiveWork(active))
-            ShutdownAbsent -> Ok(StoppedWithoutDrain)
-            ShutdownTimedOut -> Ok(StoppedDrainUnconfirmed)
+            Drained -> Ok(StoppedCleanly)
+            DrainedWithActiveWork(active) -> Ok(StoppedWithActiveWork(active))
+            NotRunning -> Ok(StoppedWithoutDrain)
+            DrainUnconfirmed -> Ok(StoppedDrainUnconfirmed)
           }
       }
     }
   }
 }
 
+/// Reaches whichever coordinator incarnation is registered now, even if the
+/// original one has since crashed and been restarted by its supervisor.
 fn request_shutdown(
-  consumer: Consumer,
-  shutdown_grace_ms: Int,
-) -> ShutdownOutcome {
+  subject: process.Subject(Message),
+  grace_ms: Int,
+) -> DrainOutcome {
   let reply = process.new_subject()
-  // Reaches whichever coordinator incarnation is currently registered under
-  // this consumer's name, even if the original one has since crashed and
-  // been restarted by the top-level supervisor.
-  case send_to_coordinator(consumer, BeginShutdown(reply)) {
-    Error(Nil) -> ShutdownAbsent
+  case send_to_coordinator(subject, BeginShutdown(reply)) {
+    Error(Nil) -> NotRunning
     Ok(Nil) ->
-      case process.receive(reply, within: shutdown_grace_ms + 1000) {
-        Ok(shutdown_reply) -> ShutdownReceived(shutdown_reply)
-        Error(Nil) -> ShutdownTimedOut
+      case process.receive(reply, within: grace_ms + 1000) {
+        Ok(ShutdownDrained) -> Drained
+        Ok(ShutdownForced(active)) -> DrainedWithActiveWork(active)
+        Error(Nil) -> DrainUnconfirmed
       }
   }
 }
@@ -798,10 +763,8 @@ pub fn begin_shutdown_for_test(
   consumer: Consumer,
   reply: process.Subject(ShutdownReply),
 ) -> Result(Nil, ProcessError) {
-  case send_to_coordinator(consumer, BeginShutdown(reply)) {
-    Error(Nil) -> Error(QueueActorExited)
-    Ok(Nil) -> Ok(Nil)
-  }
+  send_to_coordinator(consumer.subject, BeginShutdown(reply))
+  |> result.replace_error(QueueActorExited)
 }
 
 /// Reports whether the coordinator has begun its shutdown transition.
@@ -873,19 +836,12 @@ fn handle_message(
     ShutdownGraceExpired(generation) ->
       case generation == state.shutdown_generation {
         False -> actor.continue(state)
-        True if state.stopping -> {
-          list.each(state.shutdown_replies, fn(waiter) {
-            process.send(waiter, ShutdownForced(list.length(state.active)))
-          })
-          exit_shutdown()
-        }
         True -> {
-          list.each(state.shutdown_replies, fn(waiter) {
-            process.send(waiter, ShutdownForced(list.length(state.active)))
-          })
-          actor.continue(
-            ConsumerState(..state, shutdown_replies: [], grace_spent: True),
-          )
+          let state = notify(state, ShutdownForced(list.length(state.active)))
+          case state.stopping {
+            True -> exit_shutdown()
+            False -> actor.continue(ConsumerState(..state, grace_spent: True))
+          }
         }
       }
     ReadShutdownState(reply) -> {
@@ -952,25 +908,10 @@ fn handle_message(
 fn stop_when_drained(
   state: ConsumerState,
 ) -> actor.Next(ConsumerState, Message) {
-  let state = case state.shutting_down {
-    True -> ConsumerState(..state, stopping: True)
-    False ->
-      emit_capacity(ConsumerState(..state, shutting_down: True, stopping: True))
-  }
+  let state = ConsumerState(..stop_claiming(state), stopping: True)
   case list.is_empty(state.active) || state.grace_spent {
     True -> exit_shutdown()
-    False -> {
-      let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy
-      let generation =
-        queue_timing.next_shutdown_generation(state.shutdown_generation, False)
-      let _ =
-        process.send_after(
-          state.incarnation_subject,
-          shutdown_grace_ms,
-          ShutdownGraceExpired(generation),
-        )
-      actor.continue(ConsumerState(..state, shutdown_generation: generation))
-    }
+    False -> actor.continue(start_grace(state))
   }
 }
 
@@ -978,54 +919,42 @@ fn begin_shutdown(
   state: ConsumerState,
   reply: process.Subject(ShutdownReply),
 ) -> actor.Next(ConsumerState, Message) {
-  let state = case state.shutting_down {
+  let state = stop_claiming(state)
+  // Later waiters share the grace that the first one started.
+  let first = list.is_empty(state.shutdown_replies)
+  let state =
+    ConsumerState(..state, shutdown_replies: [reply, ..state.shutdown_replies])
+  actor.continue(case list.is_empty(state.active) {
+    True -> notify(state, ShutdownDrained)
+    False if first -> start_grace(state)
+    False -> state
+  })
+}
+
+fn stop_claiming(state: ConsumerState) -> ConsumerState {
+  case state.shutting_down {
     True -> state
     False -> emit_capacity(ConsumerState(..state, shutting_down: True))
   }
-  case list.is_empty(state.active) {
-    True -> {
-      process.send(reply, ShutdownDrained)
-      list.each(state.shutdown_replies, fn(waiter) {
-        process.send(waiter, ShutdownDrained)
-      })
-      actor.continue(
-        ConsumerState(..state, shutting_down: True, shutdown_replies: []),
-      )
-    }
-    False ->
-      case list.is_empty(state.shutdown_replies) {
-        False ->
-          actor.continue(
-            ConsumerState(
-              ..state,
-              shutting_down: True,
-              shutdown_replies: list.prepend(state.shutdown_replies, reply),
-            ),
-          )
-        True -> {
-          let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy
-          let generation =
-            queue_timing.next_shutdown_generation(
-              state.shutdown_generation,
-              False,
-            )
-          let _ =
-            process.send_after(
-              state.incarnation_subject,
-              shutdown_grace_ms,
-              ShutdownGraceExpired(generation),
-            )
-          actor.continue(
-            ConsumerState(
-              ..state,
-              shutting_down: True,
-              shutdown_generation: generation,
-              shutdown_replies: [reply],
-            ),
-          )
-        }
-      }
-  }
+}
+
+/// Starts a grace period. Its generation makes the timer of an earlier one
+/// inert.
+fn start_grace(state: ConsumerState) -> ConsumerState {
+  let ValidatedPolicy(shutdown_grace_ms:, ..) = state.policy
+  let generation = state.shutdown_generation + 1
+  process.send_after(
+    state.incarnation_subject,
+    shutdown_grace_ms,
+    ShutdownGraceExpired(generation),
+  )
+  ConsumerState(..state, shutdown_generation: generation)
+}
+
+/// Answers everyone who waits for the shutdown.
+fn notify(state: ConsumerState, reply: ShutdownReply) -> ConsumerState {
+  list.each(state.shutdown_replies, process.send(_, reply))
+  ConsumerState(..state, shutdown_replies: [])
 }
 
 /// Claims one job for a manual request and starts its attempt.
@@ -1355,13 +1284,10 @@ fn continue_if_idle(
     True ->
       case list.is_empty(state.active) {
         True -> {
-          list.each(state.shutdown_replies, fn(reply) {
-            process.send(reply, ShutdownDrained)
-          })
+          let state = notify(state, ShutdownDrained)
           case state.stopping {
             True -> exit_shutdown()
-            False ->
-              actor.continue(ConsumerState(..state, shutdown_replies: []))
+            False -> actor.continue(state)
           }
         }
         False -> actor.continue(state)
@@ -1429,16 +1355,13 @@ fn handle_worker_down(
 
 fn schedule_next_poll(state: ConsumerState) -> Nil {
   let ValidatedPolicy(polling:, ..) = state.policy
-  let poll_interval_ms = case polling {
-    PollEvery(interval_ms) -> interval_ms
-    Manual -> 0
+  case polling {
+    PollEvery(interval_ms) -> {
+      process.send_after(state.incarnation_subject, interval_ms, Poll)
+      Nil
+    }
+    Manual -> Nil
   }
-  queue_timing.schedule_poll(
-    state.incarnation_subject,
-    state.auto_poll,
-    poll_interval_ms,
-    Poll,
-  )
 }
 
 /// Counts the coordinator's own fenced ledger, never global queue depth.

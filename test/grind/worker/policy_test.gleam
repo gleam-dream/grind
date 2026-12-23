@@ -4,7 +4,6 @@ import gleam/int
 import gleam/json
 import gleam/result
 import gleeunit/should
-import grind/internal/queue/timing
 import grind/internal/worker
 import grind/support/queue_signals.{
   type RetryPolicyProbe, RetryPolicyInvoked, WorkerInvoked,
@@ -102,11 +101,6 @@ pub fn retry_delay_rejects_values_above_supported_precision_bound_test() {
   |> should.equal(Ok(maximum))
   worker.retry_delay(maximum + 1)
   |> should.equal(Error(worker.RetryDelayExceedsSupportedMaximum))
-}
-
-pub fn pending_shutdown_waiters_keep_the_original_deadline_test() {
-  timing.next_shutdown_generation(7, True) |> should.equal(7)
-  timing.next_shutdown_generation(7, False) |> should.equal(8)
 }
 
 pub fn attempt_resolution_exhausts_before_consulting_retry_policy_test() {
