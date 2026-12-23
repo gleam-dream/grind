@@ -5,8 +5,7 @@
 //// `settle_next` takes the next due job of a worker version the registry
 //// declares a settlement for, in a committed statement that moves the job's
 //// due time and counts the try, then runs the try in a process that ends
-//// with the caller. The try locks the job without waiting, checks that it is
-//// still due, hands it to the declared function under the application's
+//// with the caller. The try locks the job, checks that it is still due, hands it to the declared function under the application's
 //// `search_path`, and applies the decision through the operator resolution
 //// protocol in the same Grind-owned transaction. Every failure commits
 //// nothing of the try; the take already made the job due later.
@@ -46,7 +45,7 @@ pub type Outcome {
   /// set.
   TryFailed(job_id: Int, failure: TryFailure)
   /// The job was no longer due when the try locked it: another settler or an
-  /// operator decided it first, or holds its row. Nothing was written.
+  /// operator decided it first. Nothing was written.
   Superseded(job_id: Int)
   /// The try's COMMIT was sent and its reply was lost or cut; the next take
   /// finds the job decided or still due.
@@ -318,8 +317,7 @@ type Commit {
 type Abort {
   /// The try failed; the job is due again later.
   Failed(TryFailure)
-  /// The job was no longer due under the taken mark, or another holder had
-  /// its row.
+  /// The job was no longer due under the taken mark.
   NotDue
   /// The decision can never commit; the mark ends as declined, with this
   /// reason, in a separate write.
@@ -463,8 +461,9 @@ fn decline(
   }
 }
 
-/// Locks the job without waiting and reads it, only while it is still due
-/// under the mark the take counted. An attempt Grind acknowledged as
+/// Locks the job and reads it, only while it is still due under the mark the
+/// take counted. It waits for a row that another holds, within the storage
+/// deadline, as an ending does. An attempt Grind acknowledged as
 /// abandoned, at its timeout or after its handler crashed, has an
 /// acknowledgement receipt and the job's `failure_cause` names which; one
 /// whose lease expired has no receipt. A timeout held before the cause was
@@ -475,7 +474,7 @@ fn lock(
   attempt_id: Int,
 ) -> Result(Locked, Abort) {
   pog.query(
-    "SELECT job.queue, job.input_version, job.input::text, job.attempt_count, CASE WHEN NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) THEN 'lease_expired' WHEN job.failure_cause = 'handler_crashed' THEN 'handler_crashed' ELSE 'timed_out' END, job.replay_count, (SELECT count(*) FROM grind_job_resolutions AS resolution WHERE resolution.job_id = job.id AND resolution.decision = 'authorize_replay')::bigint, job.settle_tries, job.cancel_requested_at IS NOT NULL, (extract(epoch FROM COALESCE(job.uncertain_at, clock_timestamp())) * 1000000)::bigint, COALESCE(job.failure_description, ''), job.correlation FROM grind_jobs AS job WHERE job.id = $1 AND job.state = 'uncertain' AND job.settle_at IS NOT NULL AND job.settle_attempt_id = job.attempt_id AND job.attempt_id = $2 FOR NO KEY UPDATE OF job SKIP LOCKED",
+    "SELECT job.queue, job.input_version, job.input::text, job.attempt_count, CASE WHEN NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) THEN 'lease_expired' WHEN job.failure_cause = 'handler_crashed' THEN 'handler_crashed' ELSE 'timed_out' END, job.replay_count, (SELECT count(*) FROM grind_job_resolutions AS resolution WHERE resolution.job_id = job.id AND resolution.decision = 'authorize_replay')::bigint, job.settle_tries, job.cancel_requested_at IS NOT NULL, (extract(epoch FROM COALESCE(job.uncertain_at, clock_timestamp())) * 1000000)::bigint, COALESCE(job.failure_description, ''), job.correlation FROM grind_jobs AS job WHERE job.id = $1 AND job.state = 'uncertain' AND job.settle_at IS NOT NULL AND job.settle_attempt_id = job.attempt_id AND job.attempt_id = $2 FOR NO KEY UPDATE OF job",
   )
   |> pog.parameter(pog.int(job_id))
   |> pog.parameter(pog.int(attempt_id))

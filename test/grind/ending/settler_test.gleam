@@ -5,8 +5,10 @@
 import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import gleeunit/should
@@ -16,7 +18,7 @@ import grind/ended
 import grind/ending/support.{
   type Claimed, claim, count_rows, drain, finish, id, insert_row, is_repaired,
   make_due, plain, repair, rows_table, state, string_codec, try_ending, unique,
-  update_job, with_database,
+  update_job, with_database, with_short_deadline,
 }
 import grind/facade/support as facade
 import grind/internal/answer
@@ -31,6 +33,7 @@ import grind/job as public_job
 import grind/support/diagnostics
 import grind/support/env.{queue_database_url}
 import grind/support/observers.{detach}
+import grind/support/trigger
 import grind/telemetry
 import grind/testing
 import grind/worker
@@ -460,6 +463,167 @@ pub fn an_answer_ends_a_job_once_test() {
     })
 
   results |> should.equal(#(Ok(True), Ok(False), Ok(None)))
+}
+
+// -- Several nodes -----------------------------------------------------------------
+
+const racers = 8
+
+/// A settler whose take read the queue just before another's take committed
+/// locks that row for a moment, finds it no longer due and leaves it. The
+/// other's try must still end the job: a try that gave up would leave a job
+/// that nobody refused waiting for a whole lease.
+pub fn racing_settlers_leave_no_answer_waiting_test() {
+  use database <- with_database
+  let queue = unique("settler-race")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "discard")
+  let jobs =
+    many(
+      claimed,
+      400,
+      "attempt_owner = NULL, lease_expires_at = NULL, failure_cause = 'discarded', failure_description = 'none'",
+    )
+
+  race(claimed)
+
+  in_state(claimed, "executing") |> should.equal(0)
+  in_state(claimed, "discarded") |> should.equal(jobs)
+  count_rows(database, table) |> should.equal(jobs)
+}
+
+/// The same for the jobs that wait for a settlement. A take reads past the jobs
+/// that this node cannot settle, and holds its lock while it does.
+pub fn racing_settlers_leave_no_job_unsettled_test() {
+  use database <- with_database
+  let queue = unique("settler-race-settling")
+  let claimed = claim(database, settled_as_failed(queue), "discard")
+  let jobs =
+    many(
+      claimed,
+      1500,
+      "state = 'uncertain', uncertain_at = clock_timestamp(), settle_attempt_id = attempt_id, settle_at = clock_timestamp(), input_version = CASE WHEN id % 10 = 0 THEN input_version ELSE 'other' END",
+    )
+  let others = jobs - matching(claimed, "input_version <> 'other'")
+
+  race(claimed)
+
+  in_state(claimed, "uncertain") |> should.equal(others)
+  in_state(claimed, "business_failed") |> should.equal(jobs - others)
+}
+
+/// The try waits for a row that another holds for a moment, and the storage
+/// deadline limits the wait. A try that gives up is reported.
+pub fn a_try_waits_for_a_held_row_test() {
+  use #(held_ms, ended) <- list.each([#(500, True), #(4000, False)])
+  use database <- with_short_deadline
+  let queue = unique("settler-held")
+  let table = rows_table(database, queue)
+  let claimed = claim(database, plain(queue) |> writing(table), "discard")
+  finish(claimed) |> should.equal(Ok(True))
+  let #(failed, attachment) =
+    diagnostics.capture(telemetry.ending_failed(), fn(metadata) {
+      metadata.ref.job_id == id(claimed)
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  let slow_take =
+    trigger.install_trigger(
+      postgres.connection(database),
+      "settler_slow_take",
+      when: "BEFORE UPDATE",
+      on: "grind_jobs",
+      run: "IF NEW.id = "
+        <> int.to_string(id(claimed))
+        <> " AND NEW.settle_at IS NOT NULL THEN PERFORM pg_sleep(0.6); END IF;",
+    )
+  use <- exception.defer(slow_take)
+  // Queued behind the slow take, so it gets the row before the try does.
+  let holder = process.new_subject()
+  process.spawn(fn() {
+    process.sleep(200)
+    let _ =
+      pog.transaction(postgres.connection(database), fn(transaction) {
+        let assert Ok(_) =
+          pog.query("SELECT 1 FROM grind_jobs WHERE id = $1 FOR UPDATE")
+          |> pog.parameter(pog.int(id(claimed)))
+          |> pog.execute(on: transaction)
+        process.sleep(held_ms)
+        Ok(Nil)
+      })
+    process.send(holder, Nil)
+  })
+
+  let outcome = try_ending(claimed)
+
+  case ended, outcome {
+    True, ending.Ended(..) -> Nil
+    False, ending.TryFailed(..) | False, ending.CommitUnknown(_) -> {
+      let assert Ok(_) = process.receive(failed, within: 1000)
+      state(claimed) |> should.equal(job.Executing)
+    }
+    _, _ -> panic as { "unexpected: " <> string.inspect(outcome) }
+  }
+  let assert Ok(_) = process.receive(holder, within: 10_000)
+  Nil
+}
+
+/// Fills the claimed job's queue with copies that hold `set`, and returns how
+/// many jobs that makes. They share one attempt, which no statement here minds.
+fn many(claimed: Claimed, copies: Int, set: String) -> Int {
+  list.repeat(Nil, copies)
+  |> list.each(fn(_) {
+    let assert Ok(_) =
+      postgres.submit(
+        claimed.database,
+        claimed.queue,
+        claimed.definition,
+        "discard",
+      )
+  })
+  let connection = postgres.connection(claimed.database)
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE grind_jobs AS job SET attempt_id = claimed.attempt_id, attempt_epoch = claimed.attempt_epoch, attempt_owner = claimed.attempt_owner, lease_expires_at = claimed.lease_expires_at, attempt_count = 1, state = 'executing' FROM grind_jobs AS claimed WHERE claimed.id = $1 AND job.queue = claimed.queue",
+    )
+    |> pog.parameter(pog.int(id(claimed)))
+    |> pog.execute(on: connection)
+  let assert Ok(_) =
+    pog.query("UPDATE grind_jobs SET " <> set <> " WHERE queue = $1")
+    |> pog.parameter(pog.text(claimed.queue))
+    |> pog.execute(on: connection)
+  copies + 1
+}
+
+/// Runs the queue's due work in several settlers at once, until each finds none.
+fn race(claimed: Claimed) -> Nil {
+  let done = process.new_subject()
+  list.repeat(Nil, racers)
+  |> list.each(fn(_) {
+    process.spawn(fn() {
+      let result =
+        settler.run_due(claimed.database, claimed.duties, lease_ms, 1000)
+      process.send(done, result)
+    })
+  })
+  list.repeat(Nil, racers)
+  |> list.each(fn(_) {
+    let assert Ok(Ok(_)) = process.receive(done, within: 60_000)
+  })
+}
+
+fn in_state(claimed: Claimed, state: String) -> Int {
+  matching(claimed, "state = '" <> state <> "'")
+}
+
+fn matching(claimed: Claimed, condition: String) -> Int {
+  let assert Ok(pog.Returned(rows: [count], ..)) =
+    pog.query(
+      "SELECT count(*) FROM grind_jobs WHERE queue = $1 AND " <> condition,
+    )
+    |> pog.parameter(pog.text(claimed.queue))
+    |> pog.returning(decode.field(0, decode.int, decode.success))
+    |> pog.execute(on: postgres.connection(claimed.database))
+  count
 }
 
 /// The function's process does not outlive the settler, also when it traps

@@ -1201,7 +1201,7 @@ pub type SettlementOutcome {
   /// under a pending cancellation, which can never commit, they rolled back.
   SettlementDeclined
   /// The job was no longer due when the try locked it: another settler or
-  /// an operator decided it first, or holds it now. Nothing was written.
+  /// an operator decided it first. Nothing was written.
   SettlementSuperseded
   /// The try's commit reply was lost; the next try finds the job decided or
   /// still due.

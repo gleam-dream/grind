@@ -126,7 +126,7 @@ pub type Outcome {
   Ended(job_id: Int, answer: Stored)
   /// Nothing committed. The answer is due again at the time its take set.
   TryFailed(job_id: Int, failure: Failure)
-  /// Another settler or an operator ended the job first, or holds its row.
+  /// Another settler or an operator ended the job first.
   Superseded(job_id: Int)
   /// The reply to COMMIT was lost or cut. The next take finds the job ended,
   /// or its answer still due.
@@ -342,7 +342,10 @@ fn call_failure(error: application_write.CallError(Failure)) -> Failure {
   }
 }
 
-/// Locks the job without waiting, only while the taken attempt's answer waits.
+/// Locks the job while the taken attempt's answer waits. It waits for a row that
+/// another holds, within the storage deadline: that can be a take that read the
+/// queue just before this job's own take and leaves the job alone, and a try
+/// that gave up would postpone the job by a lease for nothing.
 fn lock(
   transaction: pog.Connection,
   taken: Taken,
@@ -353,7 +356,7 @@ fn lock(
       <> answer.columns
       <> " FROM grind_jobs WHERE id = $1 AND attempt_id = $2 AND "
       <> answer.is_waiting
-      <> " FOR NO KEY UPDATE SKIP LOCKED",
+      <> " FOR NO KEY UPDATE",
     )
     |> pog.parameter(pog.int(taken.job_id))
     |> pog.parameter(pog.int(taken.attempt.attempt_id))
