@@ -13,7 +13,7 @@ pub fn database_url() -> Result(String, Nil)
 @external(erlang, "bench_test_env", "schema_drift_url")
 pub fn schema_drift_url() -> Result(String, Nil)
 
-/// Records that a test reached its last assertion; `scripts/bench-smoke.sh`
+/// Records that a test reached its last assertion; `scripts/test-bench.sh`
 /// fails when a name it expects is missing.
 @external(erlang, "bench_test_env", "mark")
 pub fn mark(name: String) -> Nil

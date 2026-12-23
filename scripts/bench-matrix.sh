@@ -11,10 +11,8 @@ set -euo pipefail
 # `bench/results/<date>-<commit>/` (item 13's own provenance requirement);
 # raw per-tick JSONL stays gitignored under that directory's own `raw/`.
 #
-# Not scripts/bench-smoke.sh: that script is bench's own gate (mutation
-# tests + one 1k-job smoke run) and is never meant to run the full matrix.
-# This script starts its own disposable cluster the same way, but never
-# touches scripts/bench-smoke.sh or scripts/test-postgres.sh.
+# scripts/bench-smoke.sh is the short run: the harness tests, activation checks
+# and one 1k-job drain. Neither script runs in CI's required checks.
 #
 # Usage: scripts/bench-matrix.sh [l1|l7|l2|l3|l4|l5|l6|all]  (default: all)
 
@@ -59,19 +57,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-start_cluster "$root" "$port" \
-  shared_preload_libraries=pg_stat_statements \
-  log_lock_waits=on \
-  deadlock_timeout=100 \
-  track_io_timing=on \
-  max_connections=600 \
-  synchronous_standby_names=grind_bench_never_standby \
-  synchronous_commit=local
-
-createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_a
-createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_ctl
-create_databases grind_bench
-run_sql grind_bench -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+start_bench_cluster "$root" "$port"
+create_bench_databases grind_bench
 
 printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (matrix run)\n' "$(postgres --version | awk '{print $3}')" "$port"
 

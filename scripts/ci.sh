@@ -41,6 +41,7 @@ fast() {
 full() {
   fast
   GRIND_TEST_LOG_DIR="$artifacts/postgres" GRIND_ORACLE_RESULTS_ROOT="$artifacts/core-oracle"     bash scripts/test-postgres.sh
+  bash scripts/test-bench.sh
   GRIND_RESILIENCE_OUTPUT="$artifacts/resilience" bash scripts/test-resilience.sh
   GRIND_ORACLE_FAULT_OUTPUT="$artifacts/oban-faults" bash oracle/run-faults.sh
   python3 oracle/fault_compare.py --grind "$artifacts/resilience" --oban "$artifacts/oban-faults"     --output "$artifacts/fault-comparison.json"
