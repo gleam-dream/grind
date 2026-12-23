@@ -23,6 +23,7 @@ import grind/ending/support.{
 import grind/facade/support as facade
 import grind/internal/answer
 import grind/internal/application_write
+import grind/internal/attempt
 import grind/internal/ending
 import grind/internal/job
 import grind/internal/postgres
@@ -257,6 +258,11 @@ pub fn a_node_with_another_codec_version_leaves_the_job_alone_test() {
   measurements.count |> should.equal(1)
   metadata.work |> should.equal(telemetry.Unsettled)
   metadata.error_version |> should.equal(Some("1"))
+  // The same for a worker that this node does not have at all.
+  update_job(claimed, "worker_version = 'unknown'")
+  settler.report_unrunnable(database, other)
+  process.receive(reported, within: 200) |> should.equal(Error(Nil))
+  update_job(claimed, "worker_version = '1'")
   settle(claimed)
   |> should.equal(settlement.Settled(id(claimed), job.Executing))
   settler.end_one(database, other, lease_ms, [])
@@ -478,6 +484,23 @@ pub fn an_answer_ends_a_job_once_test() {
     })
 
   results |> should.equal(#(Ok(True), Ok(False), Ok(None)))
+}
+
+/// An attempt runs the ending of its own job, not of an older one that waits.
+pub fn an_attempt_ends_its_own_job_test() {
+  use database <- with_database
+  let queue = unique("settler-own")
+  let table = rows_table(database, queue)
+  let worker = plain(queue) |> writing(table)
+  let older = claim(database, worker, "discard")
+  finish(older) |> should.equal(Ok(True))
+  let own = claim(database, worker, "discard")
+  finish(own) |> should.equal(Ok(True))
+
+  attempt.end_waiting(database, own.claim, lease_ms)
+
+  state(own) |> should.equal(job.Discarded)
+  state(older) |> should.equal(job.Executing)
 }
 
 // -- Several nodes -----------------------------------------------------------------

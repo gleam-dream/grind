@@ -180,9 +180,9 @@ type DrainMessage {
 }
 
 /// Claims and runs up to `limit` due jobs from `queue`, one at a time, and
-/// returns how many ran. It also runs the endings of the jobs that are answered
-/// (`grind/worker.with_ending`), so each job reaches its final state unless its
-/// ending refuses. Stops early when no job is due. Fails with
+/// returns how many ran. The ending of a job (`grind/worker.with_ending`) runs
+/// before the next job is claimed, so a job that the ending submits is drained
+/// too. An ending that refuses waits for `settle_due`. Stops early when no job is due. Fails with
 /// `DrainTimedOut` when `within` elapses first. The jobs run in a process
 /// the drain starts, which receives the queue's workers; the calling
 /// process receives none.
