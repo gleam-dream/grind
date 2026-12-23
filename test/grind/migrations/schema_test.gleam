@@ -21,7 +21,7 @@ import grind/support/migration_fixtures.{
 }
 import pog
 
-pub fn postgres_migration_installs_schema_v10_test() {
+pub fn postgres_migration_installs_schema_v11_test() {
   use database_url <- with_url(schema_fresh_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
@@ -275,7 +275,7 @@ pub fn postgres_migration_refuses_missing_owned_artifacts_test() {
       )
       run_missing_schema_artifact_test(sequence, "grind_attempts_id_seq", True)
       // The exact object-count shape a dropped `grind_unique_submissions`
-      // leaves behind is identical to a never-migrated schema v10 install
+      // leaves behind is identical to a never-migrated schema v11 install
       // (four tables, the same attempt sequence). This proves the two are
       // not confused: a real v11 install missing only this table still
       // fails closed as `IncompatibleSchema`, not as the friendly
