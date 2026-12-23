@@ -26,12 +26,12 @@ esac
 
 port=${GRIND_BENCH_PGPORT:-$((20000 + RANDOM % 20000))}
 root="$(mktemp -d "${TMPDIR:-/tmp}/grind-bench-matrix.XXXXXX")"
-cluster="$root/data"
-started=0
 results_reserved=0
 delay_proxy_pid=""
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 bench_root="$repo_root/bench"
+# shellcheck source=scripts/pg-cluster.sh
+source "$repo_root/scripts/pg-cluster.sh"
 
 cleanup() {
   local status=$?
@@ -46,13 +46,11 @@ cleanup() {
     if [[ "$results_reserved" == 1 ]]; then
       cp "$root/postgres.log" "$results_dir/postgres.log" || status=1
     fi
-    echo "BENCH_KEEP=1: leaving cluster running at 127.0.0.1:$port (data dir: $cluster)"
-    echo "  stop it later with: pg_ctl -D '$cluster' -m immediate stop"
+    echo "BENCH_KEEP=1: leaving cluster running at 127.0.0.1:$port (data dir: $root/data)"
+    echo "  stop it later with: pg_ctl -D '$root/data' -m immediate stop"
     return "$status"
   fi
-  if [[ "$started" == 1 ]]; then
-    pg_ctl -D "$cluster" -m immediate stop >/dev/null || status=1
-  fi
+  stop_cluster || status=1
   if [[ "$results_reserved" == 1 ]]; then
     cp "$root/postgres.log" "$results_dir/postgres.log" || status=1
   fi
@@ -61,38 +59,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1; then
-  echo "port $port is already in use; refusing to use a non-disposable database" >&2
-  exit 1
-fi
-
-initdb -D "$cluster" --username=grind --auth-local=trust --auth-host=trust >/dev/null
-# Every client below uses TCP. Avoid depending on a runner's shared/default
-# Unix socket directory, and retain startup diagnostics in the gate receipt.
-if ! pg_ctl -D "$cluster" -o "-h 127.0.0.1 -k '' -p $port \
-  -c shared_preload_libraries=pg_stat_statements \
-  -c log_lock_waits=on \
-  -c deadlock_timeout=100 \
-  -c track_io_timing=on \
-  -c max_connections=600 \
-  -c synchronous_standby_names=grind_bench_never_standby \
-  -c synchronous_commit=local" \
-  -l "$root/postgres.log" start >/dev/null; then
-  cat "$root/postgres.log" >&2
-  exit 1
-fi
-started=1
+start_cluster "$root" "$port" \
+  shared_preload_libraries=pg_stat_statements \
+  log_lock_waits=on \
+  deadlock_timeout=100 \
+  track_io_timing=on \
+  max_connections=600 \
+  synchronous_standby_names=grind_bench_never_standby \
+  synchronous_commit=local
 
 createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_a
 createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_ctl
-createdb -h 127.0.0.1 -p "$port" -U grind grind_bench
-psql -h 127.0.0.1 -p "$port" -U grind -d grind_bench -v ON_ERROR_STOP=1 \
-  -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" >/dev/null
+create_databases grind_bench
+run_sql grind_bench -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
 
 printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (matrix run)\n' "$(postgres --version | awk '{print $3}')" "$port"
 
-export GRIND_BENCH_DATABASE_URL="postgres://grind_a@127.0.0.1:$port/grind_bench?sslmode=disable"
-export GRIND_BENCH_CTL_DATABASE_URL="postgres://grind_ctl@127.0.0.1:$port/grind_bench?sslmode=disable"
+GRIND_BENCH_DATABASE_URL="$(database_url grind_bench grind_a)"
+export GRIND_BENCH_DATABASE_URL
+GRIND_BENCH_CTL_DATABASE_URL="$(database_url grind_bench grind_ctl)"
+export GRIND_BENCH_CTL_DATABASE_URL
 export GRIND_BENCH_NETWORK_DELAY_MS="${GRIND_BENCH_NETWORK_DELAY_MS:-0}"
 if [[ "$GRIND_BENCH_NETWORK_DELAY_MS" != "0" ]]; then
   proxy_port=$((port + 1))
@@ -107,7 +93,7 @@ if [[ "$GRIND_BENCH_NETWORK_DELAY_MS" != "0" ]]; then
   export GRIND_BENCH_DATABASE_URL="postgres://grind_a@127.0.0.1:$proxy_port/grind_bench?sslmode=disable"
 fi
 export GRIND_BENCH_POSTGRES_LOG="$root/postgres.log"
-export GRIND_BENCH_PG_DATA_DIR="$cluster"
+export GRIND_BENCH_PG_DATA_DIR="$root/data"
 GRIND_BENCH_COMMIT="$(cd "$repo_root" && git rev-parse --short HEAD)"
 export GRIND_BENCH_COMMIT
 if [[ -n "$(cd "$repo_root" && git status --porcelain)" ]]; then
@@ -133,20 +119,20 @@ echo "commit=$GRIND_BENCH_COMMIT dirty=$GRIND_BENCH_DIRTY results_dir=$results_d
 repeats=${GRIND_BENCH_REPEATS:-3}
 [[ "$repeats" -ge 3 ]] || { echo "at least three measured repeats required" >&2; exit 1; }
 
-# consumers concurrency queues cost_ms job_count
+# job_count consumers concurrency queues cost_ms
 l1_points=(
-  "1 10 1 0 12000"
-  "2 10 1 0 20000"
-  "1 50 1 0 10000"
-  "4 10 2 0 30000"
-  "4 10 1 10 25000"
+  "12000 1 10 1 0"
+  "20000 2 10 1 0"
+  "10000 1 50 1 0"
+  "30000 4 10 2 0"
+  "25000 4 10 1 10"
 )
 
-# consumers concurrency job_count
+# job_count consumers concurrency
 l7_points=(
-  "1 50 9000"
-  "5 10 33000"
-  "10 5 46000"
+  "9000 1 50"
+  "33000 5 10"
+  "46000 10 5"
 )
 
 # Zero, 100k and one million retained rows; actual counts and plans are retained.
@@ -246,177 +232,44 @@ fi
   printf 'l7 %s\n' "${l7_points[@]}"
 } > "$results_dir/matrix-points.txt"
 
-run_l1_point() {
-  local consumers=$1 concurrency=$2 queues=$3 cost_ms=$4 job_count=$5
-  echo "== l1 ${consumers}x${concurrency}x${queues}xc${cost_ms} (job_count=$job_count) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l1 "$job_count" "$consumers" "$concurrency" "$queues" "$cost_ms" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l1 "$job_count" "$consumers" "$concurrency" "$queues" "$cost_ms" "$repeat")
+# run_points <load command> <point ...>
+#
+# Runs every point as one discarded warm-up and then the measured repeats. A
+# point holds the command's own arguments, in order, without the repeat.
+run_points() {
+  local command=$1 point repeat arguments
+  shift
+  for point in "$@"; do
+    read -r -a arguments <<< "$point"
+    echo "== $command $point =="
+    echo "  warm-up (discarded)"
+    (cd "$bench_root" && GRIND_BENCH_RESULTS_DIR="$warmup_dir" gleam run -m grind_bench/load -- "$command" "${arguments[@]}" 0)
+    for repeat in $(seq 1 "$repeats"); do
+      echo "  repeat $repeat"
+      (cd "$bench_root" && gleam run -m grind_bench/load -- "$command" "${arguments[@]}" "$repeat")
+    done
   done
 }
 
-run_l7_point() {
-  local consumers=$1 concurrency=$2 job_count=$3
-  echo "== l7 ${consumers}x${concurrency} (job_count=$job_count) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l7 "$job_count" "$consumers" "$concurrency" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l7 "$job_count" "$consumers" "$concurrency" "$repeat")
-  done
+# selected <suite ...>: whether the requested suite is one of these, or all.
+selected() {
+  [[ "$what" == all || " $* " == *" $what "* ]]
 }
 
-run_l2_point() {
-  local consumers=$1 interval_ms=$2 filler_rows=$3 duration_ms=$4
-  echo "== l2 ${consumers}c-i${interval_ms}-f${filler_rows} (duration_ms=$duration_ms) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l2 "$consumers" "$interval_ms" "$filler_rows" "$duration_ms" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l2 "$consumers" "$interval_ms" "$filler_rows" "$duration_ms" "$repeat")
-  done
-}
-
-run_l3_point() {
-  local arrival_per_sec=$1 duration_ms=$2
-  echo "== l3 arrival=${arrival_per_sec}/s (duration_ms=$duration_ms) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l3 "$arrival_per_sec" "$duration_ms" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l3 "$arrival_per_sec" "$duration_ms" "$repeat")
-  done
-}
-
-run_l4_point() {
-  local submitters=$1 mode=$2 total_submissions=$3
-  echo "== l4 ${submitters}x${mode} (total_submissions=$total_submissions) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l4 "$submitters" "$mode" "$total_submissions" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l4 "$submitters" "$mode" "$total_submissions" "$repeat")
-  done
-}
-
-run_l5_point() {
-  local pruner_on=$1 duration_ms=$2
-  echo "== l5 pruner_on=${pruner_on} (duration_ms=$duration_ms) =="
-  echo "  warm-up (discarded)"
-  (
-    cd "$bench_root"
-    GRIND_BENCH_RESULTS_DIR="$warmup_dir" \
-      gleam run -m grind_bench/load -- l5 "$pruner_on" "$duration_ms" 0
-  )
-  for repeat in $(seq 1 "$repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l5 "$pruner_on" "$duration_ms" "$repeat")
-  done
-}
-
-# Every point discards a warm-up and keeps at least three repeats.
-l6_repeats=$repeats
-
-run_l6t1_point() {
-  local concurrency=$1 job_count=$2 cost_ms=$3
-  echo "== l6t1 concurrency=${concurrency} (job_count=$job_count cost_ms=$cost_ms) =="
-  (cd "$bench_root" && GRIND_BENCH_RESULTS_DIR="$warmup_dir" gleam run -m grind_bench/load -- l6t1 "$concurrency" "$job_count" "$cost_ms" 0)
-  for repeat in $(seq 1 "$l6_repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l6t1 "$concurrency" "$job_count" "$cost_ms" "$repeat")
-  done
-}
-
-run_l6t2_point() {
-  local k_slow_acks=$1 d_ms=$2 lease=$3 delay=$4 concurrency=$5 pool=$6
-  echo "== l6t2 k=$k_slow_acks D=$d_ms L=$lease delay=$delay C=$concurrency main_pool=$pool renewal_pool=1 =="
-  (cd "$bench_root" && GRIND_BENCH_RESULTS_DIR="$warmup_dir" gleam run -m grind_bench/load -- l6t2 "$k_slow_acks" "$d_ms" "$lease" "$delay" "$concurrency" "$pool" 0)
-  for repeat in $(seq 1 "$l6_repeats"); do
-    echo "  repeat $repeat"
-    (cd "$bench_root" && gleam run -m grind_bench/load -- l6t2 "$k_slow_acks" "$d_ms" "$lease" "$delay" "$concurrency" "$pool" "$repeat")
-  done
-}
-
-if [[ "$what" == "l1" || "$what" == "all" ]]; then
-  for point in "${l1_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l1_point "${point_args[@]}"
-  done
-fi
-
-if [[ "$what" == "l7" || "$what" == "all" ]]; then
-  for point in "${l7_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l7_point "${point_args[@]}"
-  done
-  echo "== profile 1x50 (coordinator profiling, item 11) =="
+if selected l1; then run_points l1 "${l1_points[@]}"; fi
+if selected l7; then
+  run_points l7 "${l7_points[@]}"
+  echo "== profile 1x50 (coordinator profiling) =="
   (cd "$bench_root" && gleam run -m grind_bench/load -- profile 9000 1 50)
-  echo "== profile 5x10 (coordinator profiling, item 11) =="
+  echo "== profile 5x10 (coordinator profiling) =="
   (cd "$bench_root" && gleam run -m grind_bench/load -- profile 33000 5 10)
 fi
-
-if [[ "$what" == "l2" || "$what" == "all" ]]; then
-  for point in "${l2_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l2_point "${point_args[@]}"
-  done
-fi
-
-if [[ "$what" == "l3" || "$what" == "all" ]]; then
-  for point in "${l3_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l3_point "${point_args[@]}"
-  done
-fi
-
-if [[ "$what" == "l4" || "$what" == "all" ]]; then
-  for point in "${l4_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l4_point "${point_args[@]}"
-  done
-fi
-
-if [[ "$what" == "l5" || "$what" == "all" ]]; then
-  for point in "${l5_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l5_point "${point_args[@]}"
-  done
-fi
-
-if [[ "$what" == "l6" || "$what" == "l6t1" || "$what" == "all" ]]; then
-  for point in "${l6t1_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l6t1_point "${point_args[@]}"
-  done
-fi
-if [[ "$what" == "l6" || "$what" == "l6t2" || "$what" == "all" ]]; then
-  for point in "${l6t2_points[@]}"; do
-    read -r -a point_args <<< "$point"
-    run_l6t2_point "${point_args[@]}"
-  done
-fi
+if selected l2; then run_points l2 "${l2_points[@]}"; fi
+if selected l3; then run_points l3 "${l3_points[@]}"; fi
+if selected l4; then run_points l4 "${l4_points[@]}"; fi
+if selected l5; then run_points l5 "${l5_points[@]}"; fi
+if selected l6 l6t1; then run_points l6t1 "${l6t1_points[@]}"; fi
+if selected l6 l6t2; then run_points l6t2 "${l6t2_points[@]}"; fi
 
 [[ "$(python3 "$repo_root/scripts/bench-provenance.py" --digest)" == "$GRIND_BENCH_SOURCE_SHA256" ]] || { echo "source changed during matrix; evidence invalid" >&2; exit 1; }
 echo "matrix run complete: $results_dir"
