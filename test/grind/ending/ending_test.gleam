@@ -30,6 +30,7 @@ import grind/support/syncrep
 import grind/telemetry
 import grind/testing
 import grind/worker
+import one_shot
 import pog
 import sinal/correlation
 
@@ -442,13 +443,11 @@ fn a_refused_commit_ends_nothing(raise: String) -> Nil {
 // -- Lost commit replies -------------------------------------------------------
 
 pub fn postgres_a_lost_commit_reply_applies_the_write_once_test() {
-  use #(claimed, proxy, seen, table) <- through_a_proxy("ending-lost-reply")
-  finish(claimed) |> should.equal(Ok(True))
-  fault_proxy.arm(
-    proxy,
-    fault_proxy.Armed(fault_proxy.OnCommit, fault_proxy.DropReply),
-    process.new_subject(),
+  use #(claimed, _, seen, table) <- losing_a_commit(
+    "ending-lost-reply",
+    fault_proxy.DropReply,
   )
+  finish(claimed) |> should.equal(Ok(True))
 
   // The commit applied both, so nothing is due any more.
   try_ending(claimed) |> should.equal(ending.CommitUnknown(id(claimed)))
@@ -461,14 +460,11 @@ pub fn postgres_a_lost_commit_reply_applies_the_write_once_test() {
 }
 
 pub fn postgres_a_commit_that_never_arrived_is_applied_by_the_retry_test() {
-  use #(claimed, proxy, seen, table) <- through_a_proxy("ending-lost-commit")
-  finish(claimed) |> should.equal(Ok(True))
-  let faults = process.new_subject()
-  fault_proxy.arm(
-    proxy,
-    fault_proxy.Armed(fault_proxy.OnCommit, fault_proxy.DropRequest),
-    faults,
+  use #(claimed, faults, seen, table) <- losing_a_commit(
+    "ending-lost-commit",
+    fault_proxy.DropRequest,
   )
+  finish(claimed) |> should.equal(Ok(True))
 
   try_ending(claimed) |> should.equal(ending.CommitUnknown(id(claimed)))
   let assert Ok(fault_proxy.CommitSeen(_, port)) = process.receive(faults, 0)
@@ -798,13 +794,16 @@ fn fails_then_ends(
   drain(failures) |> should.equal([])
 }
 
-/// One claimed discard whose database connection runs through a fault proxy.
-fn through_a_proxy(
+/// One claimed discard whose database connection runs through a fault proxy. It
+/// drops the `COMMIT` of the first try. The function arms it, since the take
+/// before the try sends a `COMMIT` too.
+fn losing_a_commit(
   name: String,
+  action: fault_proxy.DropAction,
   run: fn(
     #(
       Claimed,
-      fault_proxy.Proxy,
+      process.Subject(fault_proxy.ProxyEvent),
       process.Subject(ended.Ended(String, String)),
       String,
     ),
@@ -824,8 +823,24 @@ fn through_a_proxy(
   let queue = unique(name)
   let table = rows_table(database, queue)
   let seen = process.new_subject()
-  let claimed = claim(database, plain(queue) |> writing(table, seen), "discard")
-  run(#(claimed, proxy, seen, table))
+  let faults = process.new_subject()
+  let first_try = one_shot.armed()
+  let worker =
+    plain(queue)
+    |> writing(table, seen)
+    |> worker.with_ending(fn(_, _) {
+      case one_shot.take(first_try) {
+        True ->
+          fault_proxy.arm(
+            proxy,
+            fault_proxy.Armed(fault_proxy.OnCommit, action),
+            faults,
+          )
+        False -> Nil
+      }
+      Ok(Nil)
+    })
+  run(#(claim(database, worker, "discard"), faults, seen, table))
 }
 
 fn description(claimed: Claimed) -> Option(String) {
