@@ -494,8 +494,8 @@ pub fn postgres_processing_error_leaves_other_jobs_alone_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "partial-output-v2",
-        actual: "partial-output-v1",
+        stored: "partial-output-v2",
+        registered: "partial-output-v1",
       )),
     ),
   )

@@ -306,8 +306,8 @@ pub fn postgres_queue_rejects_output_codec_drift_before_invocation_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "mismatch-output-v2",
-        actual: "mismatch-output-v1",
+        stored: "mismatch-output-v2",
+        registered: "mismatch-output-v1",
       )),
     ),
   )

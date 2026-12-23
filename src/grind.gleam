@@ -1166,15 +1166,18 @@ pub type ReadError {
   JobNotFound
   /// The stored job is in another queue than the handle says.
   QueueMismatch(expected: String, actual: String)
-  /// The stored job belongs to another worker id or version.
+  /// The stored job belongs to another worker id or version. `registered` is
+  /// what the worker you read with declares, `stored` what the job holds.
   WorkerMismatch(
-    expected_id: String,
-    expected_version: String,
-    actual_id: String,
-    actual_version: String,
+    registered_id: String,
+    registered_version: String,
+    stored_id: String,
+    stored_version: String,
   )
-  /// A stored codec version differs from the worker's.
-  CodecMismatch(kind: job.CodecKind, expected: String, actual: String)
+  /// A stored codec version differs from the one the worker you read with
+  /// declares, `registered`. The events of `grind/telemetry` use the same
+  /// two words.
+  CodecMismatch(kind: job.CodecKind, registered: String, stored: String)
   /// A stored value did not decode with its codec.
   UndecodableValue(reason: String)
   /// A stored column holds a value Grind does not recognize.
@@ -1314,22 +1317,25 @@ fn read_error(error: postgres.JobReadError) -> ReadError {
     postgres.QueueRouteMismatch(expected:, actual:) ->
       QueueMismatch(expected:, actual:)
     postgres.WorkerContractMismatch(
-      expected_id:,
-      expected_version:,
-      actual_id:,
-      actual_version:,
+      registered_id:,
+      registered_version:,
+      stored_id:,
+      stored_version:,
     ) ->
       WorkerMismatch(
-        expected_id:,
-        expected_version:,
-        actual_id:,
-        actual_version:,
+        registered_id:,
+        registered_version:,
+        stored_id:,
+        stored_version:,
       )
-    postgres.CodecContractMismatch(kind:, expected:, actual:) ->
-      CodecMismatch(kind: convert.codec_kind(kind), expected:, actual:)
-    postgres.CodecFailed(definition.CodecVersionMismatch(expected:, got:)) ->
+    postgres.CodecContractMismatch(kind:, registered:, stored:) ->
+      CodecMismatch(kind: convert.codec_kind(kind), registered:, stored:)
+    postgres.CodecFailed(definition.CodecVersionMismatch(registered:, stored:)) ->
       UndecodableValue(
-        "stored codec version " <> got <> " is not the worker's " <> expected,
+        "stored codec version "
+        <> stored
+        <> " is not the worker's "
+        <> registered,
       )
     postgres.CodecFailed(definition.InvalidStoredJson(reason)) ->
       UndecodableValue(describe_decode_error(reason))
@@ -1588,22 +1594,27 @@ pub fn describe_read_error(error: ReadError) -> String {
     JobNotFound -> "grind: no such job"
     QueueMismatch(expected:, actual:) ->
       "grind: the job is in queue " <> actual <> ", not " <> expected
-    WorkerMismatch(expected_id:, expected_version:, actual_id:, actual_version:) ->
+    WorkerMismatch(
+      registered_id:,
+      registered_version:,
+      stored_id:,
+      stored_version:,
+    ) ->
       "grind: the job belongs to worker "
-      <> actual_id
+      <> stored_id
       <> " "
-      <> actual_version
+      <> stored_version
       <> ", not "
-      <> expected_id
+      <> registered_id
       <> " "
-      <> expected_version
-    CodecMismatch(kind:, expected:, actual:) ->
+      <> registered_version
+    CodecMismatch(kind:, registered:, stored:) ->
       "grind: the stored "
       <> codec_kind_name(kind)
       <> " codec version is "
-      <> actual
+      <> stored
       <> ", not "
-      <> expected
+      <> registered
     UndecodableValue(reason:) ->
       "grind: a stored value did not decode: " <> reason
     CorruptRecord(value:) -> "grind: unrecognized stored value " <> value

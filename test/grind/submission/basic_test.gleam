@@ -46,10 +46,10 @@ pub fn postgres_admission_round_trips_typed_arguments_test() {
   postgres.arguments(database, handle)
   |> should.equal(
     Error(postgres.WorkerContractMismatch(
-      expected_id: "counter.increment",
-      expected_version: "v1",
-      actual_id: "counter.increment",
-      actual_version: "v2",
+      registered_id: "counter.increment",
+      registered_version: "v1",
+      stored_id: "counter.increment",
+      stored_version: "v2",
     )),
   )
   let assert Ok(_) =
@@ -67,8 +67,8 @@ pub fn postgres_admission_round_trips_typed_arguments_test() {
   |> should.equal(
     Error(
       postgres.CodecFailed(worker.CodecVersionMismatch(
-        expected: "integer-input-v1",
-        got: "integer-input-v2",
+        registered: "integer-input-v1",
+        stored: "integer-input-v2",
       )),
     ),
   )

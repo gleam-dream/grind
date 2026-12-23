@@ -15,15 +15,15 @@ pub type JobReadError {
   JobNotFound
   QueueRouteMismatch(expected: String, actual: String)
   WorkerContractMismatch(
-    expected_id: String,
-    expected_version: String,
-    actual_id: String,
-    actual_version: String,
+    registered_id: String,
+    registered_version: String,
+    stored_id: String,
+    stored_version: String,
   )
   CodecContractMismatch(
     kind: worker.CodecKind,
-    expected: String,
-    actual: String,
+    registered: String,
+    stored: String,
   )
   CodecFailed(worker.StoredCodecError)
   InvalidStoredState(String)
@@ -83,34 +83,34 @@ pub fn bind_handle(
           {
             False ->
               Error(WorkerContractMismatch(
-                expected_id: expected_worker_id,
-                expected_version: expected_worker_version,
-                actual_id: stored_worker_id,
-                actual_version: stored_worker_version,
+                registered_id: expected_worker_id,
+                registered_version: expected_worker_version,
+                stored_id: stored_worker_id,
+                stored_version: stored_worker_version,
               ))
             True ->
               case stored_input_version == expected_input_version {
                 False ->
                   Error(CodecContractMismatch(
                     kind: worker.InputCodec,
-                    expected: expected_input_version,
-                    actual: stored_input_version,
+                    registered: expected_input_version,
+                    stored: stored_input_version,
                   ))
                 True ->
                   case stored_output_version == expected_output_version {
                     False ->
                       Error(CodecContractMismatch(
                         kind: worker.OutputCodec,
-                        expected: expected_output_version,
-                        actual: stored_output_version,
+                        registered: expected_output_version,
+                        stored: stored_output_version,
                       ))
                     True ->
                       case stored_error_version == expected_error_version {
                         False ->
                           Error(CodecContractMismatch(
                             kind: worker.ErrorCodec,
-                            expected: unwrap(expected_error_version, "none"),
-                            actual: unwrap(stored_error_version, "none"),
+                            registered: unwrap(expected_error_version, "none"),
+                            stored: unwrap(stored_error_version, "none"),
                           ))
                         True ->
                           Ok(job.new_handle(id, installation, queue, worker))
@@ -170,10 +170,10 @@ pub fn arguments(
                   {
                     False ->
                       Error(WorkerContractMismatch(
-                        expected_id: worker_id,
-                        expected_version: worker_version,
-                        actual_id: stored_worker,
-                        actual_version: stored_worker_version,
+                        registered_id: worker_id,
+                        registered_version: worker_version,
+                        stored_id: stored_worker,
+                        stored_version: stored_worker_version,
                       ))
                     True ->
                       worker.decode_codec(input_codec, codec_version, encoded)
@@ -226,10 +226,10 @@ pub fn state(
                   {
                     False ->
                       Error(WorkerContractMismatch(
-                        expected_id: worker_id,
-                        expected_version: worker_version,
-                        actual_id: stored_worker,
-                        actual_version: stored_worker_version,
+                        registered_id: worker_id,
+                        registered_version: worker_version,
+                        stored_id: stored_worker,
+                        stored_version: stored_worker_version,
                       ))
                     True ->
                       job.state_of_stored(state)
@@ -356,10 +356,10 @@ pub fn reconcile_acknowledgement(
                       {
                         False ->
                           Error(WorkerContractMismatch(
-                            expected_id: worker_id,
-                            expected_version: worker_version,
-                            actual_id: stored_worker,
-                            actual_version: stored_worker_version,
+                            registered_id: worker_id,
+                            registered_version: worker_version,
+                            stored_id: stored_worker,
+                            stored_version: stored_worker_version,
                           ))
                         True -> {
                           use committed_state <- result.try(
@@ -457,10 +457,10 @@ fn outcome_from_row(
       {
         False ->
           Error(WorkerContractMismatch(
-            expected_id: handle_worker,
-            expected_version: handle_worker_version,
-            actual_id: stored_worker,
-            actual_version: stored_worker_version,
+            registered_id: handle_worker,
+            registered_version: handle_worker_version,
+            stored_id: stored_worker,
+            stored_version: stored_worker_version,
           ))
         True ->
           outcome_value(

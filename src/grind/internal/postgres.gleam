@@ -1452,10 +1452,10 @@ pub type JobReadError {
   /// queue (a handle constructed, or read back, against the wrong queue).
   QueueRouteMismatch(expected: String, actual: String)
   WorkerContractMismatch(
-    expected_id: String,
-    expected_version: String,
-    actual_id: String,
-    actual_version: String,
+    registered_id: String,
+    registered_version: String,
+    stored_id: String,
+    stored_version: String,
   )
   /// `bind_handle` only: the stored input/output/error codec version for
   /// `kind` does not match the worker definition's own (the first of the
@@ -1465,8 +1465,8 @@ pub type JobReadError {
   /// compatible.
   CodecContractMismatch(
     kind: worker.CodecKind,
-    expected: String,
-    actual: String,
+    registered: String,
+    stored: String,
   )
   /// A codec'd value's own version matched, but its stored JSON failed to
   /// decode under it — or its version did not match after all (see
@@ -1513,19 +1513,19 @@ fn job_read_error(error: postgres_job_reads.JobReadError) -> JobReadError {
     postgres_job_reads.QueueRouteMismatch(expected:, actual:) ->
       QueueRouteMismatch(expected:, actual:)
     postgres_job_reads.WorkerContractMismatch(
-      expected_id:,
-      expected_version:,
-      actual_id:,
-      actual_version:,
+      registered_id:,
+      registered_version:,
+      stored_id:,
+      stored_version:,
     ) ->
       WorkerContractMismatch(
-        expected_id:,
-        expected_version:,
-        actual_id:,
-        actual_version:,
+        registered_id:,
+        registered_version:,
+        stored_id:,
+        stored_version:,
       )
-    postgres_job_reads.CodecContractMismatch(kind:, expected:, actual:) ->
-      CodecContractMismatch(kind:, expected:, actual:)
+    postgres_job_reads.CodecContractMismatch(kind:, registered:, stored:) ->
+      CodecContractMismatch(kind:, registered:, stored:)
     postgres_job_reads.CodecFailed(reason) -> CodecFailed(reason)
     postgres_job_reads.InvalidStoredState(state) -> InvalidStoredState(state)
     postgres_job_reads.SucceededOutputMissing -> SucceededOutputMissing
@@ -1853,7 +1853,7 @@ pub type QueueRunError {
     expected: String,
     actual: String,
   )
-  QueueCodecMismatch(kind: worker.CodecKind, expected: String, actual: String)
+  QueueCodecMismatch(kind: worker.CodecKind, stored: String, registered: String)
 }
 
 pub type AckRejection {

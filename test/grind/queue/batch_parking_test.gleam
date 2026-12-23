@@ -182,8 +182,8 @@ pub fn postgres_mismatch_with_lapsed_lease_is_parked_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "lapsed-output-v2",
-        actual: "lapsed-output-v1",
+        stored: "lapsed-output-v2",
+        registered: "lapsed-output-v1",
       )),
     ),
   )
