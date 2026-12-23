@@ -80,10 +80,10 @@ pub fn cause(ended: Ended(input, error)) -> Cause {
   }
 }
 
-/// The error the job stores, decoded with the worker's error codec. `None`
-/// when the worker has no error codec, and when the job ends without an
-/// error of its handler: discarded, cancelled, at the snooze limit, or with
-/// a result Grind refused.
+/// The error the handler returned, as it returned it: it is not read back
+/// through the worker's error codec. `None` when the worker has no error
+/// codec, and when the job ends without an error of its handler: discarded,
+/// cancelled, at the snooze limit, or with a result Grind refused.
 pub fn error(ended: Ended(input, error)) -> Option(error) {
   let Ended(inner) = ended
   inner.error

@@ -1,6 +1,6 @@
-//// A worker's ending function (`grind/worker.with_ending`), run between the statement that ends a job and the insert of its
-//// acknowledgement receipt (docs/design/design.typ, "Writing with a job's
-//// ending"; ADR-0025).
+//// A worker's ending function (`grind/worker.with_ending`), run between the
+//// statement that ends a job and the insert of its acknowledgement receipt
+//// (docs/design/design.typ, "Writing with a job's ending"; ADR-0025).
 
 import exception
 import gleam/result
