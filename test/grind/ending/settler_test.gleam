@@ -152,21 +152,21 @@ pub fn the_snooze_limit_says_how_often_the_job_snoozed_test() {
       "snooze",
     )
   finish(claimed) |> should.equal(Ok(True))
-  use _ <- list.each([1, 2])
-  update_job(claimed, "available_at = clock_timestamp()")
-  let again =
-    support.claimed_again(database, claimed.definition, claimed.handle)
-  finish(again) |> should.equal(Ok(True))
-  case state(claimed) {
-    job.Scheduled -> try_ending(claimed) |> should.equal(ending.NothingDue)
-    _ -> {
-      let assert ending.Ended(..) = try_ending(claimed)
-      drain(causes)
-      |> should.equal([
-        ended.SnoozeLimitReached(snoozes: 2, reason: "not ready"),
-      ])
-    }
+  let run_again = fn() {
+    update_job(claimed, "available_at = clock_timestamp()")
+    let again =
+      support.claimed_again(database, claimed.definition, claimed.handle)
+    finish(again) |> should.equal(Ok(True))
   }
+
+  run_again()
+  state(claimed) |> should.equal(job.Scheduled)
+  try_ending(claimed) |> should.equal(ending.NothingDue)
+
+  run_again()
+  let assert ending.Ended(..) = try_ending(claimed)
+  drain(causes)
+  |> should.equal([ended.SnoozeLimitReached(snoozes: 2, reason: "not ready")])
 }
 
 /// Both write in the one transaction, the first declared first. A refusal of
