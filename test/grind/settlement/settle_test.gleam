@@ -8,6 +8,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{Some}
 import gleam/string
 import gleeunit/should
@@ -337,6 +338,48 @@ pub fn postgres_replay_under_pending_cancellation_is_declined_test() {
   // operator, and the function's writes rolled back with the refusal.
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
   count_notices(database, notices, job_id) |> should.equal(0)
+  make_due_now(database, job_id)
+  settler.settle_one(
+    database,
+    registry.duties(registry_of(name, agent)),
+    lease_ms,
+    [],
+  )
+  |> should.equal(Ok(settlement.NothingDue))
+}
+
+/// The documentation forbids a function to send `COMMIT`. One that does, and
+/// changes the session's `search_path`, still gets its declined decision
+/// recorded, or the job would be tried again after every lease.
+pub fn postgres_a_decline_survives_a_changed_session_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let name = queue_name("settle-left")
+  let agent =
+    agent_worker(name, fn(transaction, _) {
+      list.each(["COMMIT", "SET search_path TO pg_catalog"], fn(statement) {
+        let assert Ok(_) = pog.query(statement) |> pog.execute(on: transaction)
+      })
+      Ok(worker.AuthorizeReplay)
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let #(claimed, _) = claim_expired(database, name, agent)
+  let #(job_id, _, _) = attempt.claim_identity(claimed)
+  let assert Ok(_) = postgres.cancel(database, handle)
+  let assert Ok(_) = postgres.quarantine_expired(database, limit: 10_000)
+
+  // The function's session stays changed, so it gets a pool of its own.
+  {
+    use changed <- with_database(database_url)
+    settler.settle_one(
+      changed,
+      registry.duties(registry_of(name, agent)),
+      lease_ms,
+      [],
+    )
+    |> should.equal(Ok(settlement.Declined(job_id)))
+  }
+
   make_due_now(database, job_id)
   settler.settle_one(
     database,

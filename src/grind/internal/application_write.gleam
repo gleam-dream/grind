@@ -235,6 +235,22 @@ pub fn open(
   |> result.map(Open(transaction:, id: _, deadline_ms:))
 }
 
+/// `open` for statements of Grind's own on a session that ran an application's
+/// function. A function that ended its transaction may have changed the
+/// session's `search_path`, so this scopes the transaction to Grind again.
+pub fn open_after(
+  transaction: pog.Connection,
+  installation: job.Installation,
+  deadline_ms: Int,
+) -> Result(Nil, String) {
+  use _ <- result.try(
+    open(transaction, deadline_ms) |> result.map_error(string.inspect),
+  )
+  resolution_transaction.enter(transaction, installation, deadline_ms)
+  |> result.replace(Nil)
+  |> result.map_error(string.inspect)
+}
+
 /// Why the transaction of a `call` must roll back. `timed_out` says that the
 /// function used up the storage deadline and one of its statements failed, as
 /// one that the server ended for its length.

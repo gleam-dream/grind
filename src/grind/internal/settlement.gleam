@@ -407,7 +407,7 @@ fn try_once(
       resolved
     }
     Refusal(Declines(reason)) ->
-      decline(session, job_id, attempt_id, reason, committing)
+      decline(database, session, job_id, attempt_id, reason, committing)
     other -> other
   }
 }
@@ -463,6 +463,7 @@ fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
 /// Ends the mark of a decision that can never commit, as declined, without
 /// the function's writes, which rolled back with the try.
 fn decline(
+  database: Database,
   session: pog.Connection,
   job_id: Int,
   attempt_id: Int,
@@ -471,6 +472,14 @@ fn decline(
 ) -> Attempted {
   attempted({
     use transaction <- store.transaction_safely(session)
+    use Nil <- result.try(
+      application_write.open_after(
+        transaction,
+        postgres.installation(database),
+        postgres.statement_deadline_ms(database),
+      )
+      |> result.map_error(fn(reason) { Failed(StorageFailed(reason)) }),
+    )
     use Nil <- result.map(end_mark(
       transaction,
       job_id,
