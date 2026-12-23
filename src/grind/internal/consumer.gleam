@@ -290,11 +290,6 @@ type Completion {
   Automatic
 }
 
-type ProcessOneResponse {
-  ProcessOneResult(Result(Bool, ProcessError))
-  ProcessOneActorDown(process.Down)
-}
-
 type ConsumerState {
   ConsumerState(
     database: Database,
@@ -708,7 +703,7 @@ fn call_coordinator(
 /// polling interval; callers needing a deadline should run this operation in
 /// their own process and define their timeout and reconciliation behavior.
 ///
-/// The liveness check below resolves and monitors a specific coordinator
+/// The call below resolves and monitors a specific coordinator
 /// pid; the later send resolves the (possibly different, if a restart lands
 /// in between) pid currently registered under this consumer's name. If a
 /// restart wins that narrow race, this call reports `QueueActorExited` for
@@ -723,63 +718,22 @@ pub fn process_one(consumer: Consumer) -> Result(Bool, ProcessError) {
   case process.subject_owner(subject) {
     Error(Nil) -> Error(QueueActorExited)
     Ok(actor_pid) -> {
-      case process.is_alive(actor_pid) {
-        False -> Error(QueueActorExited)
-        True -> {
-          let monitor = process.monitor(actor_pid)
-          case process.is_alive(actor_pid) {
-            // OTP may omit a DOWN message when the target died just before
-            // monitor/2 was installed, so check liveness on both sides.
-            False -> {
-              let _ = process.demonitor_process(monitor)
-              Error(QueueActorExited)
-            }
-            True -> {
-              let reply = process.new_subject()
-              case send_to_coordinator(consumer, ProcessOne(reply)) {
-                Error(Nil) -> {
-                  let _ = process.demonitor_process(monitor)
-                  Error(QueueActorExited)
-                }
-                Ok(Nil) -> {
-                  let selector =
-                    process.new_selector()
-                    |> process.select_map(reply, fn(result) {
-                      ProcessOneResult(result)
-                    })
-                    |> process.select_specific_monitor(monitor, fn(down) {
-                      ProcessOneActorDown(down)
-                    })
-                  wait_for_process_one(actor_pid, monitor, selector)
-                }
-              }
-            }
-          }
-        }
+      // A monitor on a process that is already dead reports it down at once.
+      let monitor = process.monitor(actor_pid)
+      let reply = process.new_subject()
+      let result = case send_to_coordinator(consumer, ProcessOne(reply)) {
+        Error(Nil) -> Error(QueueActorExited)
+        Ok(Nil) ->
+          process.new_selector()
+          |> process.select(reply)
+          |> process.select_specific_monitor(monitor, fn(_) {
+            Error(QueueActorExited)
+          })
+          |> process.selector_receive_forever
       }
-    }
-  }
-}
-
-fn wait_for_process_one(
-  actor_pid: process.Pid,
-  monitor: process.Monitor,
-  selector: process.Selector(ProcessOneResponse),
-) -> Result(Bool, ProcessError) {
-  case process.selector_receive(selector, within: 1000) {
-    Ok(ProcessOneResult(result)) -> {
-      let _ = process.demonitor_process(monitor)
+      process.demonitor_process(monitor)
       result
     }
-    Ok(ProcessOneActorDown(_)) -> Error(QueueActorExited)
-    Error(Nil) ->
-      case process.is_alive(actor_pid) {
-        False -> {
-          let _ = process.demonitor_process(monitor)
-          Error(QueueActorExited)
-        }
-        True -> wait_for_process_one(actor_pid, monitor, selector)
-      }
   }
 }
 

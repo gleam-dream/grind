@@ -5,62 +5,29 @@ set -euo pipefail
 # server to inspect each query's real parameter and column types, both when
 # generating (`gleam run -m squirrel`) and when checking freshness
 # (`gleam run -m squirrel check`, run from scripts/test-postgres.sh). This
-# script stands up the same kind of disposable, throwaway cluster
-# scripts/test-postgres.sh uses, applies Grind's schema DDL with psql, points
-# Squirrel at it via DATABASE_URL, and regenerates src/grind/internal/sql.gleam.
+# script applies the migrations to a disposable cluster, points Squirrel at it
+# through DATABASE_URL, and regenerates src/grind/internal/sql.gleam.
 
 port=${GRIND_TEST_PGPORT:-$((20000 + RANDOM % 20000))}
 root="$(mktemp -d "${TMPDIR:-/tmp}/grind-generate-sql.XXXXXX")"
-cluster="$root/data"
-started=0
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/pg-cluster.sh
+source "$repo_root/scripts/pg-cluster.sh"
 cleanup() {
-  if [[ "$started" == 1 ]]; then
-    pg_ctl -D "$cluster" -m immediate stop >/dev/null
-  fi
+  stop_cluster
   rm -rf "$root"
 }
 trap cleanup EXIT
 
-if pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1; then
-  echo "port $port is already in use; refusing to use a non-disposable database" >&2
-  exit 1
-fi
-
-initdb -D "$cluster" --username=grind --auth-local=trust --auth-host=trust >/dev/null
-pg_ctl -D "$cluster" -o "-h 127.0.0.1 -p $port -k $root" -l "$root/postgres.log" start >/dev/null
-started=1
-createdb -h 127.0.0.1 -p "$port" -U grind grind_codegen
-
-# Grind's own migrations.gleam (src/grind/internal/migrations.gleam) is the
-# runtime source of truth; the cigogne-format files under priv/migrations
-# are a byte-identical mirror kept only so an application can apply Grind's
-# schema through cigogne (see `docs/design/design.typ`, "Migration execution"). Apply their `up`
-# sections here, in filename order, exactly as an application importing them
-# via cigogne would, so Squirrel inspects the same schema either way.
-up_sql="$root/schema-up.sql"
-: >"$up_sql"
-for migration_file in "$repo_root"/priv/migrations/*.sql; do
-  # `tr -d '\r'` first: a migration file saved with CRLF line endings would
-  # otherwise leave the guard lines' trailing `\r` inside the sed patterns
-  # below, silently matching nothing and extracting an empty (or truncated)
-  # up section instead of failing loudly.
-  tr -d '\r' <"$migration_file" |
-    sed -n '/^--- migration:up$/,/^--- migration:down$/p' |
-    sed '1d;$d' >>"$up_sql"
-done
-if [[ ! -s "$up_sql" ]]; then
-  echo "extracted migration up SQL is empty; check priv/migrations/*.sql's own --- migration:up/down guards" >&2
-  exit 1
-fi
-psql -h 127.0.0.1 -p "$port" -U grind -d grind_codegen -v ON_ERROR_STOP=1 \
-  -f "$up_sql" >/dev/null
+start_cluster "$root" "$port"
+create_databases grind_codegen
+apply_migrations grind_codegen "$repo_root"
 
 printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (Squirrel codegen database)\n' "$(postgres --version | awk '{print $3}')" "$port"
 
 (
   cd "$repo_root"
-  DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_codegen?sslmode=disable" \
+  DATABASE_URL="$(database_url grind_codegen)" \
     gleam run -m squirrel
 )
 

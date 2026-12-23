@@ -111,26 +111,32 @@ pub type LedgerStartError {
 pub fn start_ledger_pool(
   config: Config,
 ) -> Result(pog.Connection, LedgerStartError) {
-  use pog_config <- result.try(
-    pog.url_config(
-      process.new_name("grind_bench_ledger_pool"),
-      config.ctl_database_url,
-    )
-    |> result.replace_error(LedgerUrlInvalid),
-  )
-  let pog_config =
-    pog_config
-    |> pog.pool_size(config.ledger_pool_size)
-    |> pog.connection_parameter(
-      name: "search_path",
-      value: config.ledger_schema,
-    )
-  use started <- result.try(
-    pog.start(pog_config) |> result.map_error(LedgerPoolStartFailed),
-  )
-  let connection = started.data
+  use connection <- result.try(start_ctl_pool(
+    config,
+    "grind_bench_ledger_pool",
+    config.ledger_pool_size,
+  ))
   use _ <- result.try(ensure_ledger_schema(connection))
   Ok(connection)
+}
+
+/// The audit's SQL names the ledger tables unqualified, so every harness pool
+/// resolves them through `search_path`.
+fn start_ctl_pool(
+  config: Config,
+  name: String,
+  size: Int,
+) -> Result(pog.Connection, LedgerStartError) {
+  use pog_config <- result.try(
+    pog.url_config(process.new_name(name), config.ctl_database_url)
+    |> result.replace_error(LedgerUrlInvalid),
+  )
+  pog_config
+  |> pog.pool_size(size)
+  |> pog.connection_parameter(name: "search_path", value: config.ledger_schema)
+  |> pog.start
+  |> result.map(fn(started) { started.data })
+  |> result.map_error(LedgerPoolStartFailed)
 }
 
 /// Runs `bench/priv/bench.sql` (idempotent `CREATE SCHEMA`/`CREATE TABLE ...
@@ -191,28 +197,7 @@ fn bench_sql_path() -> String {
 pub fn start_drain_connection(
   config: Config,
 ) -> Result(pog.Connection, LedgerStartError) {
-  use pog_config <- result.try(
-    pog.url_config(
-      process.new_name("grind_bench_drain_pool"),
-      config.ctl_database_url,
-    )
-    |> result.replace_error(LedgerUrlInvalid),
-  )
-  let pog_config =
-    pog_config
-    |> pog.pool_size(1)
-    // Every audit check (`grind_bench/audit`'s own SQL) references
-    // `bench_submissions`/`bench_effects` unqualified, relying on
-    // `search_path` resolving them -- exactly like `start_ledger_pool`'s own
-    // connection.
-    |> pog.connection_parameter(
-      name: "search_path",
-      value: config.ledger_schema,
-    )
-  use started <- result.try(
-    pog.start(pog_config) |> result.map_error(LedgerPoolStartFailed),
-  )
-  Ok(started.data)
+  start_ctl_pool(config, "grind_bench_drain_pool", 1)
 }
 
 /// `DROP SCHEMA IF EXISTS <schema> CASCADE` against `connection`

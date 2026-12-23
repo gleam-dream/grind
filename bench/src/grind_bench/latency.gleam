@@ -16,10 +16,6 @@ import gleam/result
 import grind_bench/harness_db
 import pog
 
-fn qualify(schema: String, table: String) -> String {
-  "\"" <> schema <> "\".\"" <> table <> "\""
-}
-
 /// Milliseconds from `grind_jobs.inserted_at` to `grind_jobs.finished_at`,
 /// one row per finished bench-tracked job. Both timestamps are written
 /// inside transactions; this is not durable completion latency.
@@ -27,7 +23,7 @@ pub fn insert_to_finish_ms(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(List(Float), pog.QueryError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
   let sql =
     "SELECT extract(epoch FROM (j.finished_at - j.inserted_at)) * 1000.0 "
     <> "FROM bench_submissions bs JOIN "
@@ -45,7 +41,7 @@ pub fn start_to_ack_ms(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(List(Float), pog.QueryError) {
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   let sql =
     "SELECT extract(epoch FROM (a.committed_at - be.started_at)) * 1000.0 "
     <> "FROM bench_submissions bs "
@@ -97,7 +93,7 @@ pub fn insert_to_observed_ack_ms(
   run_float_query(
     ledger,
     "SELECT extract(epoch FROM (d.observed_at-j.inserted_at))*1000.0 FROM grind_bench.bench_durable_completions d JOIN "
-      <> qualify(grind_schema, "grind_jobs")
+      <> harness_db.qualify(grind_schema, "grind_jobs")
       <> " j ON j.id=d.job_id",
   )
 }

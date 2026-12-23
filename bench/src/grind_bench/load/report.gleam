@@ -19,10 +19,7 @@ import simplifile
 /// Measures from the first handler dispatch to the last independently
 /// observed durable completion, using database timestamps. Observer polling
 /// delay is included in this window; consumer startup time is excluded.
-pub fn timestamps_ms(
-  ledger: pog.Connection,
-  _grind_schema: String,
-) -> Result(#(Int, Int), Nil) {
+pub fn timestamps_ms(ledger: pog.Connection) -> Result(#(Int, Int), Nil) {
   use t0 <- result.try(unix_ms_query(
     "SELECT (extract(epoch FROM min(started_at)) * 1000)::bigint FROM bench_effects",
     ledger,

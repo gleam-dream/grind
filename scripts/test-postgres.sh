@@ -3,20 +3,18 @@ set -euo pipefail
 
 port=${GRIND_TEST_PGPORT:-$((20000 + RANDOM % 20000))}
 root="$(mktemp -d "${TMPDIR:-/tmp}/grind-postgres.XXXXXX")"
-cluster="$root/data"
-started=0
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 oracle_results=${GRIND_ORACLE_RESULTS_ROOT:-"$repo_root/oracle/results/core-$(date -u +%Y%m%dT%H%M%SZ)-$$"}
 log_dir=${GRIND_TEST_LOG_DIR:-"$repo_root/.ci-results/postgres-$(date -u +%Y%m%dT%H%M%SZ)-$$"}
 mkdir -p "$log_dir"
+# shellcheck source=scripts/pg-cluster.sh
+source "$repo_root/scripts/pg-cluster.sh"
 cleanup() {
   local status=$?
   if [[ -f "$root/postgres.log" ]]; then
     cp "$root/postgres.log" "$log_dir/postgres.log" || status=1
   fi
-  if [[ "$started" == 1 ]]; then
-    pg_ctl -D "$cluster" -m immediate stop >/dev/null || status=1
-  fi
+  stop_cluster || status=1
   if [[ -d "$oracle_results" && -f "$root/postgres.log" ]]; then
     cp "$root/postgres.log" "$oracle_results/postgres.log" || status=1
   fi
@@ -50,137 +48,111 @@ done
 # Downloaded source, packages.toml and all compiled output are still discarded.
 python3 "$repo_root/scripts/prepare-dependencies.py" --clean "$repo_root" "$repo_root/consumer" "$repo_root/examples/usage"
 
-if pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1; then
-  echo "port $port is already in use; refusing to use a non-disposable database" >&2
-  exit 1
-fi
-
-initdb -D "$cluster" --username=grind --auth-local=trust --auth-host=trust >/dev/null
 # grind_never_standby never connects, so ordinary commits (synchronous_commit=local)
 # stay local and fast; a test that raises its own transaction's synchronous_commit
 # back to "on" (see the lost-reply tests) will park in SyncRep until
 # something terminates that backend — raising it anywhere else would hang forever.
-pg_ctl -D "$cluster" -o "-h 127.0.0.1 -p $port -k $root -c synchronous_standby_names=grind_never_standby -c synchronous_commit=local" -l "$root/postgres.log" start >/dev/null
-started=1
-createdb -h 127.0.0.1 -p "$port" -U grind grind_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_queue_test
-createdb -h 127.0.0.1 -p "$port" -U grind oban_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_oracle_test
-createdb -h 127.0.0.1 -p "$port" -U grind oban_paired_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_owner_a
-createdb -h 127.0.0.1 -p "$port" -U grind grind_user_schema_fallback
-createdb -h 127.0.0.1 -p "$port" -U grind grind_migration_collision_submissions
-createdb -h 127.0.0.1 -p "$port" -U grind grind_migration_collision_resolutions
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_bad
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_fresh
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_markers
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_jobs
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_migrations
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_resolutions
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_ack
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_attempt_sequence
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_unique_submissions
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_missing_fk
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_atomic
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_concurrent
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_partial
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_upgrade
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_upgrade_fresh
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_future_foreign
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_shape
-createdb -h 127.0.0.1 -p "$port" -U grind grind_schema_mixed_case
-createdb -h 127.0.0.1 -p "$port" -U grind grind_consumer_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_usage_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_usage_cigogne
-createdb -h 127.0.0.1 -p "$port" -U grind grind_repeatable_read_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_quarantine_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_fault_proxy
-createdb -h 127.0.0.1 -p "$port" -U grind grind_migration_deadline
-createdb -h 127.0.0.1 -p "$port" -U grind grind_migration_lock
-createdb -h 127.0.0.1 -p "$port" -U grind grind_prune_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_prune_owner_b
-createdb -h 127.0.0.1 -p "$port" -U grind grind_squirrel_check
-# Cigogne end-to-end (a fresh install cigogne itself applies, and its own
-# concurrent-with-`migrate` serialization) plus the upgrade-harness genuine
-# lost-reply `reconcile_unique` scenario.
-createdb -h 127.0.0.1 -p "$port" -U grind grind_cigogne_e2e
-createdb -h 127.0.0.1 -p "$port" -U grind grind_cigogne_e2e_fresh
-createdb -h 127.0.0.1 -p "$port" -U grind grind_cigogne_concurrent
-createdb -h 127.0.0.1 -p "$port" -U grind grind_upgrade_lost_reply
-# Increment R1: dedicated database whose default session isolation is
+start_cluster "$root" "$port" synchronous_standby_names=grind_never_standby synchronous_commit=local
+create_databases \
+  grind_test \
+  grind_queue_test \
+  oban_test \
+  grind_oracle_test \
+  oban_paired_test \
+  grind_owner_a \
+  grind_user_schema_fallback \
+  grind_migration_collision_submissions \
+  grind_migration_collision_resolutions \
+  grind_schema_bad \
+  grind_schema_fresh \
+  grind_schema_markers \
+  grind_schema_missing_jobs \
+  grind_schema_missing_migrations \
+  grind_schema_missing_resolutions \
+  grind_schema_missing_ack \
+  grind_schema_missing_attempt_sequence \
+  grind_schema_missing_unique_submissions \
+  grind_schema_missing_fk \
+  grind_schema_atomic \
+  grind_schema_concurrent \
+  grind_schema_partial \
+  grind_schema_upgrade \
+  grind_schema_upgrade_fresh \
+  grind_schema_future_foreign \
+  grind_schema_shape \
+  grind_schema_mixed_case \
+  grind_consumer_test \
+  grind_usage_test \
+  grind_usage_cigogne \
+  grind_repeatable_read_test \
+  grind_quarantine_test \
+  grind_fault_proxy \
+  grind_migration_deadline \
+  grind_migration_lock \
+  grind_prune_test \
+  grind_prune_owner_b \
+  grind_squirrel_check \
+  grind_cigogne_e2e \
+  grind_cigogne_e2e_fresh \
+  grind_cigogne_concurrent \
+  grind_upgrade_lost_reply
+# A dedicated database whose default session isolation is
 # `repeatable read`, not this cluster's default `read committed`, so the
 # uniqueness admission transaction's dependency on read-committed semantics
 # (a plain read after an advisory-lock wait must see what committed while
 # waiting) is exercised against a real, differently-configured PostgreSQL
 # session rather than assumed from the cluster's own default.
-psql -h 127.0.0.1 -p "$port" -U grind -d grind_repeatable_read_test -c \
-  "ALTER DATABASE grind_repeatable_read_test SET default_transaction_isolation = 'repeatable read'" >/dev/null
+run_sql grind_repeatable_read_test -c \
+  "ALTER DATABASE grind_repeatable_read_test SET default_transaction_isolation = 'repeatable read'"
 
 # Grind's schema is now available (applied to a dedicated, otherwise-unused
 # database): check that Squirrel's generated src/grind/internal/sql.gleam is
 # still up to date with src/**/sql/*.sql before running anything else. This
 # is the only place a live database backs `gleam run -m squirrel check`;
 # `nix flake check` stays database-free.
-# Applies the same cigogne-format `up` sections (priv/migrations/*.sql)
-# `src/grind/internal/migrations.gleam` mirrors, exactly as an application
-# importing them via cigogne would — see `docs/design/design.typ`, "Migration execution".
-squirrel_check_up_sql="$root/schema-up.sql"
-: >"$squirrel_check_up_sql"
-for migration_file in "$repo_root"/priv/migrations/*.sql; do
-  # `tr -d '\r'` first: a CRLF-saved migration file would otherwise leave a
-  # trailing `\r` on the guard lines below, silently matching nothing.
-  tr -d '\r' <"$migration_file" |
-    sed -n '/^--- migration:up/,/^--- migration:down$/p' |
-    sed '1d;$d' >>"$squirrel_check_up_sql"
-done
-if [[ ! -s "$squirrel_check_up_sql" ]]; then
-  echo "extracted migration up SQL is empty; check priv/migrations/*.sql's own --- migration:up/down guards" >&2
-  exit 1
-fi
-psql -h 127.0.0.1 -p "$port" -U grind -d grind_squirrel_check -v ON_ERROR_STOP=1 \
-  -f "$squirrel_check_up_sql" >/dev/null
+apply_migrations grind_squirrel_check "$repo_root"
 (
   cd "$repo_root"
-  DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_squirrel_check?sslmode=disable" \
+  DATABASE_URL="$(database_url grind_squirrel_check)" \
     gleam run -m squirrel check
 )
 
 printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (Grind and Oban test databases)\n' "$(postgres --version | awk '{print $3}')" "$port"
-GRIND_TEST_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_test?sslmode=disable" \
-GRIND_TEST_QUEUE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_queue_test?sslmode=disable" \
-GRIND_TEST_OWNER_A_URL="postgres://grind@127.0.0.1:$port/grind_owner_a?sslmode=disable" \
-GRIND_TEST_USER_SCHEMA_FALLBACK_URL="postgres://grind@127.0.0.1:$port/grind_user_schema_fallback?sslmode=disable" \
-GRIND_TEST_MIGRATION_COLLISION_SUBMISSIONS_URL="postgres://grind@127.0.0.1:$port/grind_migration_collision_submissions?sslmode=disable" \
-GRIND_TEST_MIGRATION_COLLISION_RESOLUTIONS_URL="postgres://grind@127.0.0.1:$port/grind_migration_collision_resolutions?sslmode=disable" \
-GRIND_TEST_SCHEMA_BAD_URL="postgres://grind@127.0.0.1:$port/grind_schema_bad?sslmode=disable" \
-GRIND_TEST_SCHEMA_FRESH_URL="postgres://grind@127.0.0.1:$port/grind_schema_fresh?sslmode=disable" \
-GRIND_TEST_SCHEMA_MARKERS_URL="postgres://grind@127.0.0.1:$port/grind_schema_markers?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_JOBS_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_jobs?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_MIGRATIONS_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_migrations?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_RESOLUTIONS_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_resolutions?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_ACK_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_ack?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_ATTEMPT_SEQUENCE_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_attempt_sequence?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_UNIQUE_SUBMISSIONS_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_unique_submissions?sslmode=disable" \
-GRIND_TEST_SCHEMA_MISSING_FK_URL="postgres://grind@127.0.0.1:$port/grind_schema_missing_fk?sslmode=disable" \
-GRIND_TEST_SCHEMA_ATOMIC_URL="postgres://grind@127.0.0.1:$port/grind_schema_atomic?sslmode=disable" \
-GRIND_TEST_SCHEMA_CONCURRENT_URL="postgres://grind@127.0.0.1:$port/grind_schema_concurrent?sslmode=disable" \
-GRIND_TEST_SCHEMA_PARTIAL_URL="postgres://grind@127.0.0.1:$port/grind_schema_partial?sslmode=disable" \
-GRIND_TEST_SCHEMA_UPGRADE_URL="postgres://grind@127.0.0.1:$port/grind_schema_upgrade?sslmode=disable" \
-GRIND_TEST_SCHEMA_UPGRADE_FRESH_URL="postgres://grind@127.0.0.1:$port/grind_schema_upgrade_fresh?sslmode=disable" \
-GRIND_TEST_SCHEMA_FUTURE_FOREIGN_URL="postgres://grind@127.0.0.1:$port/grind_schema_future_foreign?sslmode=disable" \
-GRIND_TEST_SCHEMA_SHAPE_URL="postgres://grind@127.0.0.1:$port/grind_schema_shape?sslmode=disable" \
-GRIND_TEST_SCHEMA_MIXED_CASE_URL="postgres://grind@127.0.0.1:$port/grind_schema_mixed_case?sslmode=disable" \
-GRIND_TEST_REPEATABLE_READ_URL="postgres://grind@127.0.0.1:$port/grind_repeatable_read_test?sslmode=disable" \
-GRIND_TEST_QUARANTINE_URL="postgres://grind@127.0.0.1:$port/grind_quarantine_test?sslmode=disable" \
-GRIND_TEST_FAULT_PROXY_URL="postgres://grind@127.0.0.1:$port/grind_fault_proxy?sslmode=disable" \
-GRIND_TEST_MIGRATION_DEADLINE_URL="postgres://grind@127.0.0.1:$port/grind_migration_deadline?sslmode=disable" \
-GRIND_TEST_MIGRATION_LOCK_URL="postgres://grind@127.0.0.1:$port/grind_migration_lock?sslmode=disable" \
-GRIND_TEST_PRUNE_URL="postgres://grind@127.0.0.1:$port/grind_prune_test?sslmode=disable" \
-GRIND_TEST_PRUNE_OWNER_B_URL="postgres://grind@127.0.0.1:$port/grind_prune_owner_b?sslmode=disable" \
-GRIND_TEST_CIGOGNE_E2E_URL="postgres://grind@127.0.0.1:$port/grind_cigogne_e2e?sslmode=disable" \
-GRIND_TEST_CIGOGNE_E2E_FRESH_URL="postgres://grind@127.0.0.1:$port/grind_cigogne_e2e_fresh?sslmode=disable" \
-GRIND_TEST_CIGOGNE_CONCURRENT_URL="postgres://grind@127.0.0.1:$port/grind_cigogne_concurrent?sslmode=disable" \
-GRIND_TEST_UPGRADE_LOST_REPLY_URL="postgres://grind@127.0.0.1:$port/grind_upgrade_lost_reply?sslmode=disable" \
+GRIND_TEST_DATABASE_URL="$(database_url grind_test)" \
+GRIND_TEST_QUEUE_DATABASE_URL="$(database_url grind_queue_test)" \
+GRIND_TEST_OWNER_A_URL="$(database_url grind_owner_a)" \
+GRIND_TEST_USER_SCHEMA_FALLBACK_URL="$(database_url grind_user_schema_fallback)" \
+GRIND_TEST_MIGRATION_COLLISION_SUBMISSIONS_URL="$(database_url grind_migration_collision_submissions)" \
+GRIND_TEST_MIGRATION_COLLISION_RESOLUTIONS_URL="$(database_url grind_migration_collision_resolutions)" \
+GRIND_TEST_SCHEMA_BAD_URL="$(database_url grind_schema_bad)" \
+GRIND_TEST_SCHEMA_FRESH_URL="$(database_url grind_schema_fresh)" \
+GRIND_TEST_SCHEMA_MARKERS_URL="$(database_url grind_schema_markers)" \
+GRIND_TEST_SCHEMA_MISSING_JOBS_URL="$(database_url grind_schema_missing_jobs)" \
+GRIND_TEST_SCHEMA_MISSING_MIGRATIONS_URL="$(database_url grind_schema_missing_migrations)" \
+GRIND_TEST_SCHEMA_MISSING_RESOLUTIONS_URL="$(database_url grind_schema_missing_resolutions)" \
+GRIND_TEST_SCHEMA_MISSING_ACK_URL="$(database_url grind_schema_missing_ack)" \
+GRIND_TEST_SCHEMA_MISSING_ATTEMPT_SEQUENCE_URL="$(database_url grind_schema_missing_attempt_sequence)" \
+GRIND_TEST_SCHEMA_MISSING_UNIQUE_SUBMISSIONS_URL="$(database_url grind_schema_missing_unique_submissions)" \
+GRIND_TEST_SCHEMA_MISSING_FK_URL="$(database_url grind_schema_missing_fk)" \
+GRIND_TEST_SCHEMA_ATOMIC_URL="$(database_url grind_schema_atomic)" \
+GRIND_TEST_SCHEMA_CONCURRENT_URL="$(database_url grind_schema_concurrent)" \
+GRIND_TEST_SCHEMA_PARTIAL_URL="$(database_url grind_schema_partial)" \
+GRIND_TEST_SCHEMA_UPGRADE_URL="$(database_url grind_schema_upgrade)" \
+GRIND_TEST_SCHEMA_UPGRADE_FRESH_URL="$(database_url grind_schema_upgrade_fresh)" \
+GRIND_TEST_SCHEMA_FUTURE_FOREIGN_URL="$(database_url grind_schema_future_foreign)" \
+GRIND_TEST_SCHEMA_SHAPE_URL="$(database_url grind_schema_shape)" \
+GRIND_TEST_SCHEMA_MIXED_CASE_URL="$(database_url grind_schema_mixed_case)" \
+GRIND_TEST_REPEATABLE_READ_URL="$(database_url grind_repeatable_read_test)" \
+GRIND_TEST_QUARANTINE_URL="$(database_url grind_quarantine_test)" \
+GRIND_TEST_FAULT_PROXY_URL="$(database_url grind_fault_proxy)" \
+GRIND_TEST_MIGRATION_DEADLINE_URL="$(database_url grind_migration_deadline)" \
+GRIND_TEST_MIGRATION_LOCK_URL="$(database_url grind_migration_lock)" \
+GRIND_TEST_PRUNE_URL="$(database_url grind_prune_test)" \
+GRIND_TEST_PRUNE_OWNER_B_URL="$(database_url grind_prune_owner_b)" \
+GRIND_TEST_CIGOGNE_E2E_URL="$(database_url grind_cigogne_e2e)" \
+GRIND_TEST_CIGOGNE_E2E_FRESH_URL="$(database_url grind_cigogne_e2e_fresh)" \
+GRIND_TEST_CIGOGNE_CONCURRENT_URL="$(database_url grind_cigogne_concurrent)" \
+GRIND_TEST_UPGRADE_LOST_REPLY_URL="$(database_url grind_upgrade_lost_reply)" \
 GRIND_TEST_POSTGRES_LOG="$root/postgres.log" \
   gleam test
 
@@ -207,17 +179,17 @@ GRIND_TEST_POSTGRES_LOG="$root/postgres.log" \
   mix local.hex --force --if-missing
   mix deps.get --check-locked
   mix compile --force --warnings-as-errors
-  GRIND_OBAN_TEST_DATABASE_URL="postgres://grind@127.0.0.1:$port/oban_test?sslmode=disable" \
+  GRIND_OBAN_TEST_DATABASE_URL="$(database_url oban_test)" \
     mix run run.exs
-  GRIND_ORACLE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_oracle_test?sslmode=disable" \
-  GRIND_OBAN_TEST_DATABASE_URL="postgres://grind@127.0.0.1:$port/oban_paired_test?sslmode=disable" \
+  GRIND_ORACLE_DATABASE_URL="$(database_url grind_oracle_test)" \
+  GRIND_OBAN_TEST_DATABASE_URL="$(database_url oban_paired_test)" \
   GRIND_ORACLE_RESULTS_ROOT="$oracle_results" \
     bash "$repo_root/scripts/run-paired-oracle.sh"
 )
 
 (
   cd "$repo_root/consumer"
-  GRIND_CONSUMER_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_consumer_test?sslmode=disable" \
+  GRIND_CONSUMER_DATABASE_URL="$(database_url grind_consumer_test)" \
     gleam test
 )
 
@@ -226,7 +198,7 @@ GRIND_TEST_POSTGRES_LOG="$root/postgres.log" \
 # here instead of leaving a stale example behind.
 (
   cd "$repo_root/examples/usage"
-  GRIND_USAGE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_usage_test?sslmode=disable" \
-  GRIND_USAGE_CIGOGNE_DATABASE_URL="postgres://grind@127.0.0.1:$port/grind_usage_cigogne?sslmode=disable" \
+  GRIND_USAGE_DATABASE_URL="$(database_url grind_usage_test)" \
+  GRIND_USAGE_CIGOGNE_DATABASE_URL="$(database_url grind_usage_cigogne)" \
     gleam test
 )
