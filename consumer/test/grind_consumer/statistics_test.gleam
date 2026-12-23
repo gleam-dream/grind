@@ -177,7 +177,7 @@ pub fn delayed_work_becomes_due_without_changing_stored_state_test() -> Nil {
 }
 
 // Behavior: Statistics preserve outcome distinctions.
-pub fn retained_outcomes_and_contract_refusal_remain_distinct_test() -> Nil {
+pub fn retained_outcomes_and_a_waiting_contract_remain_distinct_test() -> Nil {
   let work = definition("primary", "1")
   use jobs <- with_jobs("statistics_outcomes", work)
   let inputs = [
@@ -193,20 +193,15 @@ pub fn retained_outcomes_and_contract_refusal_remain_distinct_test() -> Nil {
     let assert Ok(_) = grind.submit(jobs, job.new(work, input))
     Nil
   })
-  // The runtime knows worker version 1/input codec 1; admission retains an older
-  // input codec and the actual consumer parks it before invoking the handler.
+  // The runtime registers input codec 1. This job has an older one, so no claim
+  // takes it, and it stays queued and due.
   let assert Ok(_) =
     grind.submit(
       jobs,
       job.new(definition("primary", "old"), "private-incompatible"),
     )
-  let assert Error(testing.DrainFailed(7, _)) =
-    testing.drain(
-      jobs,
-      queue: "primary",
-      limit: 20,
-      within: duration.seconds(5),
-    )
+  testing.drain(jobs, queue: "primary", limit: 20, within: duration.seconds(5))
+  |> should.equal(Ok(7))
   let current = snapshot(jobs, "primary")
   list.each(
     [
@@ -217,7 +212,6 @@ pub fn retained_outcomes_and_contract_refusal_remain_distinct_test() -> Nil {
       job.Discarded,
       job.Cancelled,
       job.RuntimeFailed,
-      job.ContractMismatch,
     ],
     fn(state) {
       let value = group(current, state)
@@ -226,6 +220,8 @@ pub fn retained_outcomes_and_contract_refusal_remain_distinct_test() -> Nil {
       value.oldest_job_age_ms |> should.not_equal(None)
     },
   )
+  group(current, job.Queued).count |> should.equal(1)
+  group(current, job.Queued).due_count |> should.equal(1)
   total(current) |> should.equal(8)
   string.contains(string.inspect(current), "private") |> should.be_false
   group(snapshot(jobs, "primary"), job.Uncertain).count |> should.equal(1)
