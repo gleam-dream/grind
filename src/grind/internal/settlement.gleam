@@ -24,7 +24,6 @@ import grind/internal/job.{type State}
 import grind/internal/postgres.{type Database}
 import grind/internal/postgres/resolution
 import grind/internal/postgres/resolution_queries.{type ResolutionCommand}
-import grind/internal/postgres/resolution_transaction
 import grind/internal/registry.{type Registry}
 import grind/internal/settlement/declared
 import grind/internal/store
@@ -344,7 +343,6 @@ fn run_linked_try(
 
 type Locked {
   Locked(
-    transaction_id: String,
     queue: String,
     input_version: String,
     encoded_input: String,
@@ -388,11 +386,11 @@ fn try_once(
   let deadline_ms = postgres.statement_deadline_ms(database)
   let outcome =
     store.transaction_safely(postgres.connection(database), fn(transaction) {
-      use locked <- result.try(lock(transaction, job_id, attempt_id))
-      use Nil <- result.try(
-        application_write.enter_application(transaction)
+      use open <- result.try(
+        application_write.open(transaction)
         |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
       )
+      use locked <- result.try(lock(transaction, job_id, attempt_id))
       let request =
         declared.Request(
           installation:,
@@ -411,28 +409,12 @@ fn try_once(
           description: locked.description,
           correlation: locked.correlation,
         )
-      // A decision that cannot commit ends the try with its own reason,
-      // even when a failed statement of the function aborted the
-      // transaction.
-      use decided <- result.try(case settle(transaction, request) {
-        Error(declared.FunctionFailed(reason)) ->
-          Error(Failed(FunctionFailed(reason)))
-        Error(declared.FunctionCrashed(reason)) ->
-          Error(Failed(FunctionCrashed(reason)))
-        Error(declared.Undecodable(reason)) ->
-          Error(Failed(Undecodable(reason)))
-        Error(declared.Refused(reason)) -> Error(Failed(Refused(reason)))
-        Error(declared.RefusedForGood(reason)) -> Error(Declines(reason))
-        Ok(decided) -> Ok(decided)
-      })
-      use Nil <- result.try(
-        enter_grind(
-          transaction,
-          installation,
-          deadline_ms,
-          locked.transaction_id,
-        )
-        |> result.map_error(Failed),
+      use decided <- result.try(
+        application_write.call(open, installation, deadline_ms, settle(
+          _,
+          request,
+        ))
+        |> result.map_error(abort),
       )
       let commit = case decided {
         declared.Resolve(command) -> {
@@ -478,6 +460,27 @@ fn try_once(
   }
 }
 
+/// A decision that cannot commit ends the try with its own reason, even when
+/// a failed statement of the function aborted the transaction.
+fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
+  case error {
+    application_write.Returned(failure) ->
+      case failure {
+        declared.FunctionFailed(reason) -> Failed(FunctionFailed(reason))
+        declared.FunctionCrashed(reason) -> Failed(FunctionCrashed(reason))
+        declared.Undecodable(reason) -> Failed(Undecodable(reason))
+        declared.Refused(reason) -> Failed(Refused(reason))
+        declared.RefusedForGood(reason) -> Declines(reason)
+      }
+    application_write.Aborted ->
+      Failed(FunctionFailed(
+        "a failed statement aborted the settlement transaction",
+      ))
+    application_write.Ended -> Failed(TransactionEnded)
+    application_write.StorageFailed(reason) -> Failed(StorageFailed(reason))
+  }
+}
+
 /// Ends the mark of a decision that can never commit, as declined, without
 /// the function's writes, which rolled back with the try.
 fn decline(
@@ -520,26 +523,24 @@ fn lock(
   attempt_id: Int,
 ) -> Result(Locked, Abort) {
   pog.query(
-    "SELECT pg_current_xact_id()::text, job.queue, job.input_version, job.input::text, job.attempt_count, CASE WHEN NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) THEN 'lease_expired' WHEN job.failure_cause = 'handler_crashed' THEN 'handler_crashed' ELSE 'timed_out' END, job.replay_count, (SELECT count(*) FROM grind_job_resolutions AS resolution WHERE resolution.job_id = job.id AND resolution.decision = 'authorize_replay')::bigint, job.settle_tries, job.cancel_requested_at IS NOT NULL, (extract(epoch FROM COALESCE(job.uncertain_at, clock_timestamp())) * 1000000)::bigint, COALESCE(job.failure_description, ''), job.correlation FROM grind_jobs AS job WHERE job.id = $1 AND job.state = 'uncertain' AND job.settle_at IS NOT NULL AND job.settle_attempt_id = job.attempt_id AND job.attempt_id = $2 FOR NO KEY UPDATE OF job SKIP LOCKED",
+    "SELECT job.queue, job.input_version, job.input::text, job.attempt_count, CASE WHEN NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) THEN 'lease_expired' WHEN job.failure_cause = 'handler_crashed' THEN 'handler_crashed' ELSE 'timed_out' END, job.replay_count, (SELECT count(*) FROM grind_job_resolutions AS resolution WHERE resolution.job_id = job.id AND resolution.decision = 'authorize_replay')::bigint, job.settle_tries, job.cancel_requested_at IS NOT NULL, (extract(epoch FROM COALESCE(job.uncertain_at, clock_timestamp())) * 1000000)::bigint, COALESCE(job.failure_description, ''), job.correlation FROM grind_jobs AS job WHERE job.id = $1 AND job.state = 'uncertain' AND job.settle_at IS NOT NULL AND job.settle_attempt_id = job.attempt_id AND job.attempt_id = $2 FOR NO KEY UPDATE OF job SKIP LOCKED",
   )
   |> pog.parameter(pog.int(job_id))
   |> pog.parameter(pog.int(attempt_id))
   |> pog.returning({
-    use transaction_id <- decode.field(0, decode.string)
-    use queue <- decode.field(1, decode.string)
-    use input_version <- decode.field(2, decode.string)
-    use encoded_input <- decode.field(3, decode.string)
-    use attempt <- decode.field(4, decode.int)
-    use cause <- decode.field(5, decode.string)
-    use replays <- decode.field(6, decode.int)
-    use authorized_replays <- decode.field(7, decode.int)
-    use try_number <- decode.field(8, decode.int)
-    use cancellation_requested <- decode.field(9, decode.bool)
-    use held_at_us <- decode.field(10, decode.int)
-    use description <- decode.field(11, decode.string)
-    use correlation <- decode.field(12, decode.optional(decode.string))
+    use queue <- decode.field(0, decode.string)
+    use input_version <- decode.field(1, decode.string)
+    use encoded_input <- decode.field(2, decode.string)
+    use attempt <- decode.field(3, decode.int)
+    use cause <- decode.field(4, decode.string)
+    use replays <- decode.field(5, decode.int)
+    use authorized_replays <- decode.field(6, decode.int)
+    use try_number <- decode.field(7, decode.int)
+    use cancellation_requested <- decode.field(8, decode.bool)
+    use held_at_us <- decode.field(9, decode.int)
+    use description <- decode.field(10, decode.string)
+    use correlation <- decode.field(11, decode.optional(decode.string))
     decode.success(Locked(
-      transaction_id:,
       queue:,
       input_version:,
       encoded_input:,
@@ -564,36 +565,6 @@ fn lock(
     case returned.rows {
       [locked] -> Ok(locked)
       _ -> Error(NotDue)
-    }
-  })
-}
-
-/// Scopes the transaction to Grind again after the function returned, and
-/// refuses a transaction the function ended or replaced.
-fn enter_grind(
-  transaction: pog.Connection,
-  installation: job.Installation,
-  deadline_ms: Int,
-  transaction_id: String,
-) -> Result(Nil, TryFailure) {
-  use Nil <- result.try(
-    application_write.still_open(transaction, transaction_id)
-    |> result.map_error(fn(broken) {
-      case broken {
-        application_write.Aborted ->
-          FunctionFailed(
-            "a failed statement aborted the settlement transaction",
-          )
-        application_write.Ended -> TransactionEnded
-      }
-    }),
-  )
-  resolution_transaction.enter(transaction, installation, deadline_ms)
-  |> result.replace(Nil)
-  |> result.map_error(fn(error) {
-    case error {
-      resolution_transaction.QueryFailed(error) -> storage_failed(error)
-      _ -> TransactionEnded
     }
   })
 }

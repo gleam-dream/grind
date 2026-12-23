@@ -519,6 +519,52 @@ pub fn postgres_function_writes_under_the_application_search_path_test() {
   count_notices(database, "public." <> table, job_id) |> should.equal(1)
 }
 
+/// A pooler can drop the startup parameter that pins the session to `READ
+/// COMMITTED`; the `SET` stands in for one that did.
+pub fn postgres_the_function_runs_under_read_committed_test() {
+  use database_url <- with_url(queue_database_url())
+  let assert Ok(config) =
+    pog.url_config(process.new_name("grind_settle_rr"), database_url)
+  let assert Ok(settings) =
+    config
+    |> pog.pool_size(1)
+    |> postgres.settings_from_config
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(settings)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let name = queue_name("settle-rr")
+  let isolations = process.new_subject()
+  let agent =
+    agent_worker(name, fn(transaction, _) {
+      process.send(isolations, isolation(transaction))
+      Ok(worker.ConfirmFailure("settled"))
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let _ = abandon(database, name, agent)
+  let connection = postgres.connection(database)
+  let assert Ok(_) =
+    pog.query("SET default_transaction_isolation = 'repeatable read'")
+    |> pog.execute(on: connection)
+  isolation(connection) |> should.equal("repeatable read")
+
+  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  |> should.equal(
+    Ok(settlement.Settled(job.id_value(handle), job.BusinessFailed)),
+  )
+
+  process.receive(isolations, within: 0) |> should.equal(Ok("read committed"))
+  postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
+}
+
+fn isolation(connection: pog.Connection) -> String {
+  let assert Ok(pog.Returned(rows: [level], ..)) =
+    pog.query("SELECT current_setting('transaction_isolation')")
+    |> pog.returning(decode.field(0, decode.string, decode.success))
+    |> pog.execute(on: connection)
+  level
+}
+
 pub fn postgres_hanging_function_is_ended_at_the_deadline_test() {
   use url <- with_url(queue_database_url())
   let assert Ok(validated) =
