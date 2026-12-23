@@ -4,9 +4,12 @@
 //// The handler runs in its own linked process, so that the attempt process
 //// can bound it with the worker's timeout and deliver a committed
 //// cancellation to it. The attempt process traps exits, so a handler crash
-//// arrives as a message. When any other linked process exits, which is its
-//// supervisor stopping it, it exits with `shutdown` and its handler ends
-//// with it. A handler that exceeds its timeout is unlinked and killed.
+//// arrives as a message. When its supervisor stops it, because the
+//// coordinator crashed or its shutdown grace expired, it kills a running
+//// handler and exits with `shutdown`. The link alone would not end a
+//// handler that traps exits; it is all there is when the attempt process
+//// is itself killed, so such a handler then survives.
+//// A handler that exceeds its timeout is unlinked and killed.
 //// Either way the attempt is abandoned, because neither proves that the
 //// handler had no effect: under `HoldUncertain` the attempt acknowledges
 //// `uncertain` at once, with the cause and a bounded description; under
@@ -190,8 +193,14 @@ fn handle(
     // The supervisor is stopping this attempt. Any other exit is one this
     // process no longer acts on: a handler that returned and ended, or one
     // that crashed in the instant its timeout was handled.
-    LinkedExited(process.ExitMessage(pid:, ..)), _ if pid == state.parent ->
+    LinkedExited(process.ExitMessage(pid:, ..)), phase if pid == state.parent -> {
+      case phase {
+        // A handler that traps exits would survive the end of its link.
+        Running(handler:, ..) -> process.kill(handler)
+        _ -> Nil
+      }
       exit_shutdown()
+    }
     LinkedExited(_), _ -> actor.continue(state)
     StopWorker, _ -> actor.stop()
     _, _ -> actor.continue(state)
@@ -275,7 +284,7 @@ fn describe_exit(reason: Dynamic) -> String
 fn parent_pid() -> process.Pid
 
 /// Ends this process with reason `shutdown`, the reason a supervisor expects
-/// from a child it is stopping. The linked handler ends with it.
+/// from a child it is stopping.
 @external(erlang, "grind_runtime_ffi", "exit_shutdown")
 fn exit_shutdown() -> a
 

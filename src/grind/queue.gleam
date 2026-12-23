@@ -70,8 +70,9 @@ pub fn with_lease(queue: Queue, lease: Duration) -> Queue {
   queue_config.Queue(..queue, lease_ms: duration.to_milliseconds(lease))
 }
 
-/// How long shutdown waits for running jobs. A job still running then
-/// keeps its claim and is recovered when its lease expires.
+/// How long shutdown waits for running jobs. The handler of a job still
+/// running then is killed, even if it traps exits; the job keeps its claim
+/// and is recovered when its lease expires.
 pub fn with_shutdown_grace(queue: Queue, grace: Duration) -> Queue {
   queue_config.Queue(
     ..queue,
