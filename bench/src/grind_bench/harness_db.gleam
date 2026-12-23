@@ -62,3 +62,8 @@ fn reraise_error(reason: Dynamic) -> a
 
 @external(erlang, "erlang", "throw")
 fn reraise_throw(reason: Dynamic) -> a
+
+/// A schema-qualified, quoted name.
+pub fn qualify(schema: String, name: String) -> String {
+  "\"" <> schema <> "\".\"" <> name <> "\""
+}

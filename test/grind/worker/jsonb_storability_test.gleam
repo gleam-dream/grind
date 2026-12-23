@@ -124,8 +124,13 @@ pub fn admission_accepts_an_escaped_backslash_before_u0000_test() {
 }
 
 pub fn nul_in_handler_output_is_proposed_as_unencodable_test() {
-  definition(fn(_) { Ok("a\u{0}b") })
-  |> worker.execute_encoded("jsonb-input-v1", "\"x\"", context(), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Ok("a\u{0}b") }),
+    "jsonb-input-v1",
+    "\"x\"",
+    context(),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedUnencodable(
     worker.OutputCodec,
     worker.jsonb_unstorable_reason,
@@ -133,8 +138,13 @@ pub fn nul_in_handler_output_is_proposed_as_unencodable_test() {
 }
 
 pub fn nul_in_handler_error_is_proposed_as_unencodable_test() {
-  definition(fn(_) { Error("a\u{0}b") })
-  |> worker.execute_encoded("jsonb-input-v1", "\"x\"", context(), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Error("a\u{0}b") }),
+    "jsonb-input-v1",
+    "\"x\"",
+    context(),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedUnencodable(
     worker.ErrorCodec,
     worker.jsonb_unstorable_reason,

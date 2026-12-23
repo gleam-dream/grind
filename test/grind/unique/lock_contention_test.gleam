@@ -12,7 +12,8 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{database_url, repeatable_read_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, repeatable_read_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_overlap_shape, unique_domain_lock_query, unique_domain_lock_query_like,
@@ -21,9 +22,7 @@ import grind/support/lock_wait.{
 import grind/support/submissions.{
   submit_keep_existing, unique_receipt_exists, unique_test_worker,
 }
-import grind/support/unique_fixture.{
-  unique_test_suffix, with_unique_database, with_unique_databases,
-}
+import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import grind/support/unique_rows.{
   future_available_at, job_available_at_ms, submit_reschedule,
 }
@@ -38,13 +37,7 @@ import pog
 /// `AdmissionContended`, with no job row and no receipt. Once the lock is
 /// released, the same `SubmissionId` succeeds.
 pub fn postgres_submit_unique_contended_lock_wait_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_contended_lock_wait_test(database_url)
-  }
-}
-
-fn run_unique_contended_lock_wait_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.contended-" <> suffix
   let worker_def = unique_test_worker(worker_id)
@@ -139,16 +132,7 @@ fn run_unique_contended_lock_wait_test(database_url: String) -> Nil {
 /// shipped defaults (`unique_lock_wait_ms` 2000, `statement_deadline_ms`
 /// 4000) clear that margin — so this is deterministic today, not a race.
 pub fn postgres_submit_unique_contended_lock_wait_default_settings_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_unique_contended_lock_wait_default_settings_test(database_url)
-  }
-}
-
-fn run_unique_contended_lock_wait_default_settings_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.contended-default-" <> suffix
   let worker_def = unique_test_worker(worker_id)
@@ -226,18 +210,10 @@ fn run_unique_contended_lock_wait_default_settings_test(
 /// 200ms `unique_lock_wait` elapses; the row is left completely unchanged.
 /// Once released, the same reschedule request succeeds.
 pub fn postgres_submit_unique_reschedule_row_lock_contention_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_reschedule_row_lock_test(database_url)
-  }
-}
-
-fn run_unique_reschedule_row_lock_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_reschedule_lock_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "unique.reschedule-lock-" <> suffix
   let worker_def = unique_test_worker(worker_id)
   let test_queue = "unique-reschedule-lock-" <> suffix
@@ -338,13 +314,7 @@ fn run_unique_reschedule_row_lock_test(database_url: String) -> Nil {
 /// on it, `SHOW lock_timeout` on that same pool must read back the
 /// cluster's own default, not `200ms`.
 pub fn postgres_unique_lock_timeout_does_not_leak_to_later_statements_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_lock_timeout_no_leak_test(database_url)
-  }
-}
-
-fn run_unique_lock_timeout_no_leak_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.timeout-leak-" <> suffix
   let worker_def = unique_test_worker(worker_id)
@@ -466,13 +436,7 @@ fn run_unique_lock_timeout_no_leak_test(database_url: String) -> Nil {
 /// produces exactly one `Inserted` and one `Existing` against that same job
 /// id — not two rows.
 pub fn postgres_submit_unique_admission_safe_under_repeatable_read_test() {
-  case repeatable_read_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_repeatable_read_test(database_url)
-  }
-}
-
-fn run_unique_repeatable_read_test(database_url: String) -> Nil {
+  use database_url <- with_url(repeatable_read_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.repeatable-read-" <> suffix
   let worker_def = unique_test_worker(worker_id)

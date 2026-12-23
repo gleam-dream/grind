@@ -1,8 +1,6 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None}
 import gleeunit/should
 import grind/internal/attempt/acknowledgement
@@ -10,15 +8,15 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{
   stored_attempt_identity, wait_for_commit_trigger_backend,
 }
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
@@ -28,10 +26,12 @@ import grind/support/observers.{detach}
 import grind/support/queue_signals.{
   CapacityWorkerStarted, FirstAttemptStarted, WorkerInvoked,
 }
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{
   install_syncrep_reply_trigger, require_syncrep_cluster_configured,
   terminate_backend, wait_for_syncrep_trigger_backend,
 }
+import grind/support/trigger.{stall_commit}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -55,44 +55,18 @@ pub fn postgres_settings_reject_non_positive_observation_capacity_test() {
   |> should.equal(Error(postgres.InvalidObservationCapacity))
 }
 
-pub fn postgres_acknowledged_observation_commit_ordering_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_acknowledged_commit_ordering_test(database_url)
-  }
-}
-
 /// Commit ordering: reading `postgres.state` *from inside* the attached
 /// handler (which runs in the forwarder process) already observes the
 /// committed state — proof the observation is emitted strictly after the
 /// commit, not before it. A handler that read `Executing` here would mean
 /// the emit ran ahead of (or racing) the transaction, not after it.
-fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-ordering-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-ordering-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.ordering",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("ordering-" <> int.to_string(value)) },
-    )
+pub fn postgres_acknowledged_observation_commit_ordering_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("telemetry.ordering", fn(value) {
+      Ok("ordering-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-ordering")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -138,14 +112,6 @@ fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
 }
 
-pub fn postgres_acknowledged_observation_isolation_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_isolation_test(database_url)
-  }
-}
-
 /// Isolation: job A's acknowledgement observation is gate-blocked in the
 /// forwarder process while job B is still executing under the same
 /// coordinator. B's lease keeps renewing and B completes normally while A's
@@ -154,7 +120,8 @@ pub fn postgres_acknowledged_observation_isolation_test() {
 /// `forwarder.emit` call with a direct `sinal.emit` call makes this test
 /// hang (the coordinator itself would run the blocked handler, starving B's
 /// renewal), which is exactly the regression this test exists to catch.
-fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
+pub fn postgres_acknowledged_observation_isolation_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -163,34 +130,16 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-isolation-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-isolation-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.isolation",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, CapacityWorkerStarted(value, release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("isolated-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.isolation", fn(value) {
+      let release = process.new_subject()
+      process.send(started, CapacityWorkerStarted(value, release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("isolated-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-isolation")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =
@@ -262,14 +211,6 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
   process.send(gate, Nil)
 }
 
-pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_absent_on_commit_unknown_test(database_url)
-  }
-}
-
 /// Negative (abort/unknown, sentinel pattern): the ack's COMMIT is aborted by
 /// killing its backend mid-trigger (the same technique as
 /// `postgres_ack_commit_connection_loss_is_unknown_test`), so nothing is
@@ -281,44 +222,21 @@ pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
 /// commit. Named mutation: emitting on this `Error(QueueAckUnknown(..))`
 /// result (instead of only ever emitting from `resolve_ack_transaction_result`'s
 /// proven-commit branches) makes this test fail.
-fn run_acknowledged_observation_absent_on_commit_unknown_test(
-  database_url: String,
-) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-commit-unknown-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-commit-unknown-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
+pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.commit.unknown",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("commit-unknown-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.commit.unknown", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("commit-unknown-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-commit-unknown")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -347,31 +265,13 @@ fn run_acknowledged_observation_absent_on_commit_unknown_test(
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_observation_ack_backend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_observation_ack_backend AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_observation_ack_backend()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_observation_ack_backend ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query(
-        "DROP FUNCTION IF EXISTS grind_test_kill_observation_ack_backend()",
-      )
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(stall_commit(
+    connection,
+    "grind_test_kill_observation_ack_backend",
+    after: "INSERT",
+    on: "grind_job_acknowledgements",
+    matching: "NEW.job_id = " <> int.to_string(job_id),
+  ))
 
   process.send(release, ReleaseAttempt)
   let assert Ok(backend_pid) = wait_for_commit_trigger_backend(connection, 100)
@@ -388,14 +288,6 @@ fn run_acknowledged_observation_absent_on_commit_unknown_test(
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_absent_on_stale_ack_test(database_url)
-  }
-}
-
 /// Negative (rollback/stale, sentinel pattern): a forced lease expiry makes
 /// the fenced `UPDATE` inside `acknowledge_transaction` affect zero rows,
 /// which (finding no matching receipt either) is reported as
@@ -406,44 +298,21 @@ pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
 /// after `acknowledge_transaction` returns (instead of only after
 /// `resolve_ack_transaction_result` reports a proven commit) makes this
 /// test fail.
-fn run_acknowledged_observation_absent_on_stale_ack_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-stale-ack-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-stale-ack-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
+pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define(
-      "telemetry.stale.ack",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("stale-ack-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let slow_worker =
+    int_string_worker("telemetry.stale.ack", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("stale-ack-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-stale-ack")
   let assert Ok(workers) = registry.register(workers, slow_worker)
   let #(workers, sentinel_worker) =
@@ -494,16 +363,6 @@ fn run_acknowledged_observation_absent_on_stale_ack_test(
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_after_lost_reply_test(
-        database_url,
-      )
-  }
-}
-
 /// Lost reply (SyncRep harness, same technique as
 /// `postgres_ack_committed_reply_lost_reconciles_from_receipt_test`): the
 /// ack genuinely commits, but this call's own connection is severed while
@@ -513,46 +372,23 @@ pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
 /// `confirmation` is `Reconciled`, never `Replied`. Named mutation:
 /// hard-coding `Replied` for every `AckCommit` (ignoring
 /// `via_receipt_match`) makes this test fail.
-fn run_acknowledged_observation_reconciled_after_lost_reply_test(
-  database_url: String,
-) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-reply-lost-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-reply-lost-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.reply.lost",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("reply-lost-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.reply.lost", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("reply-lost-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-reply-lost")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =

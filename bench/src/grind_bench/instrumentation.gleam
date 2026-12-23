@@ -32,10 +32,6 @@ import gleam/result
 import grind_bench/harness_db
 import pog
 
-fn qualify(schema: String, name: String) -> String {
-  "\"" <> schema <> "\".\"" <> name <> "\""
-}
-
 fn exec(
   connection: pog.Connection,
   sql: String,
@@ -54,8 +50,8 @@ pub fn install_lease_log(
   grind_connection: pog.Connection,
   grind_schema: String,
 ) -> Result(Nil, pog.QueryError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
-  let function_name = qualify(grind_schema, "bench_lease_log_fn")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
+  let function_name = harness_db.qualify(grind_schema, "bench_lease_log_fn")
   let function_sql =
     "CREATE OR REPLACE FUNCTION "
     <> function_name
@@ -81,7 +77,7 @@ pub fn drop_lease_log(
   grind_connection: pog.Connection,
   grind_schema: String,
 ) -> Result(Nil, pog.QueryError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
   exec(
     grind_connection,
     "DROP TRIGGER IF EXISTS bench_lease_log_trg ON " <> jobs,
@@ -160,8 +156,8 @@ pub fn install_slow_ack(
   grind_schema: String,
   delay_ms: Int,
 ) -> Result(Nil, pog.QueryError) {
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
-  let function_name = qualify(grind_schema, "bench_slow_ack_fn")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
+  let function_name = harness_db.qualify(grind_schema, "bench_slow_ack_fn")
   let delay_seconds = float.to_string(int.to_float(delay_ms) /. 1000.0)
   let function_sql =
     "CREATE OR REPLACE FUNCTION "
@@ -186,7 +182,7 @@ pub fn drop_slow_ack(
   grind_connection: pog.Connection,
   grind_schema: String,
 ) -> Result(Nil, pog.QueryError) {
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   exec(
     grind_connection,
     "DROP TRIGGER IF EXISTS bench_slow_ack_trg ON " <> acks,
@@ -232,14 +228,17 @@ pub fn clear_slow_ack_targets(
   use returned <- result.try(harness_db.execute(query, ledger))
   use Nil <- result.try(
     list.try_each(returned.rows, fn(name) {
-      exec(ledger, "DROP SEQUENCE " <> qualify(grind_schema, name))
+      exec(ledger, "DROP SEQUENCE " <> harness_db.qualify(grind_schema, name))
     }),
   )
   exec(ledger, "TRUNCATE grind_bench.bench_slow_ack_targets")
 }
 
 fn slow_ack_target_sequence(grind_schema: String, job_id: Int) -> String {
-  qualify(grind_schema, "bench_slow_ack_target_" <> int.to_string(job_id))
+  harness_db.qualify(
+    grind_schema,
+    "bench_slow_ack_target_" <> int.to_string(job_id),
+  )
 }
 
 /// One rollback-proof count per selected job. Repeated activations of one
@@ -275,7 +274,7 @@ pub fn sample_leases(
       <> "EXISTS (SELECT 1 FROM grind_bench.bench_effects e WHERE e.bench_index = s.bench_index AND e.finished_at IS NULL), "
       <> "(SELECT count(*)::int FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%grind_job_acknowledgements%') "
       <> "FROM "
-      <> qualify(schema, "grind_jobs")
+      <> harness_db.qualify(schema, "grind_jobs")
       <> " j JOIN grind_bench.bench_submissions s ON s.job_id = j.id WHERE j.attempt_id IS NOT NULL",
   )
 }

@@ -25,30 +25,8 @@ pub fn unique_test_suffix() -> String {
   int.to_string(unique_test_run_id())
 }
 
-/// Starts a pool, migrates, hands the database and a raw connection to
-/// `run`, and closes the pool afterwards — the setup many uniqueness tests need except `run_submit_unique_pre_storage_rejection_test`, which
-/// deliberately closes its pool before migrating. `_label` is unused (the
-/// pool's own name is created inside `postgres.start` and never exposed
-/// back to the caller) — kept as a parameter purely so each call site
-/// still reads as "which scenario this pool is for", not renumbered.
-pub fn with_unique_database(
-  database_url: String,
-  _label: String,
-  run: fn(postgres.Database, pog.Connection) -> Nil,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  run(database, postgres.connection(database))
-}
-
-/// The multi-pool counterpart to `with_unique_database` above: starts one
-/// separate pool (a separate physical connection) per entry in `labels`
-/// (the entries' own text is unused, purely a per-call-site count-and-name
-/// the way `with_unique_database`'s own `_label` is), migrates via the
-/// first, defers closing every one, and hands the whole list of
+/// Starts one separate pool (a separate physical connection) per entry in
+/// `labels` (only their number matters), migrates via the first, defers closing every one, and hands the whole list of
 /// `#(Database, Connection)` pairs to `run` — for concurrent-admission
 /// tests that need several independent connections to the same
 /// database rather than one. Paired with its own connection (rather than

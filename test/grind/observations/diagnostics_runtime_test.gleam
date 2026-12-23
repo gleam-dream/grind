@@ -16,21 +16,17 @@ import grind/support/ack_queries.{count_acknowledgements_for_job}
 import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
 }
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{wait_for_succeeded}
 import grind/support/observers.{detach}
+import grind/support/trigger.{install_trigger}
 import grind/telemetry
 import pog
 
 pub fn postgres_diagnostic_locked_renewal_recovers_after_row_unlock_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> locked_renewal(url)
-  }
-}
-
-fn locked_renewal(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_pool_size(10)
@@ -132,17 +128,8 @@ fn locked_renewal(url: String) -> Nil {
 }
 
 pub fn postgres_diagnostic_claim_failures_identify_storage_stage_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> claim_failures(url)
-  }
-}
-
-fn claim_failures(url: String) -> Nil {
-  let assert Ok(settings) = postgres.settings(url) |> postgres.validate
-  let assert Ok(database) = postgres.start(settings)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use url <- with_url(queue_database_url())
+  use database <- with_database(url)
   let connection = postgres.connection(database)
   let assert Ok(codec) =
     worker.codec(
@@ -176,23 +163,15 @@ fn claim_failures(url: String) -> Nil {
   let assert Ok(consumer) = queue.start(database, workers, policy)
   use <- exception.defer(fn() { queue.stop(consumer) })
 
-  execute(
+  use <- exception.defer(install_trigger(
     connection,
-    "CREATE FUNCTION diagnostic_reject_claim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+    "diagnostic_reject_claim",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(id)
-      <> " AND NEW.state = 'executing' THEN RAISE EXCEPTION 'diagnostic claim fixture' USING ERRCODE = 'P0001'; END IF; RETURN NEW; END $$",
-  )
-  execute(
-    connection,
-    "CREATE TRIGGER diagnostic_reject_claim BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION diagnostic_reject_claim()",
-  )
-  use <- exception.defer(fn() {
-    execute(
-      connection,
-      "DROP TRIGGER IF EXISTS diagnostic_reject_claim ON grind_jobs",
-    )
-    execute(connection, "DROP FUNCTION IF EXISTS diagnostic_reject_claim()")
-  })
+      <> " AND NEW.state = 'executing' THEN RAISE EXCEPTION 'diagnostic claim fixture' USING ERRCODE = 'P0001'; END IF;",
+  ))
   let assert Error(queue.QueueProcessFailed(postgres.QueueClaimFailed(_))) =
     queue.process_one(consumer)
   let assert Ok(#(claim_measurements, claim_metadata)) =
@@ -238,26 +217,15 @@ fn claim_failures(url: String) -> Nil {
     )
     |> pog.parameter(pog.int(id))
     |> pog.execute(on: connection)
-  execute(
+  use <- exception.defer(install_trigger(
     connection,
-    "CREATE FUNCTION diagnostic_reject_quarantine() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+    "diagnostic_reject_quarantine",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(id)
-      <> " AND NEW.state = 'uncertain' THEN RAISE EXCEPTION 'diagnostic quarantine fixture' USING ERRCODE = 'P0001'; END IF; RETURN NEW; END $$",
-  )
-  execute(
-    connection,
-    "CREATE TRIGGER diagnostic_reject_quarantine BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION diagnostic_reject_quarantine()",
-  )
-  use <- exception.defer(fn() {
-    execute(
-      connection,
-      "DROP TRIGGER IF EXISTS diagnostic_reject_quarantine ON grind_jobs",
-    )
-    execute(
-      connection,
-      "DROP FUNCTION IF EXISTS diagnostic_reject_quarantine()",
-    )
-  })
+      <> " AND NEW.state = 'uncertain' THEN RAISE EXCEPTION 'diagnostic quarantine fixture' USING ERRCODE = 'P0001'; END IF;",
+  ))
   let assert Error(queue.QueueProcessFailed(postgres.QueueClaimFailed(_))) =
     queue.process_one(consumer)
   let assert Ok(#(quarantine_measurements, quarantine_metadata)) =
@@ -290,13 +258,7 @@ fn claim_failures(url: String) -> Nil {
 }
 
 pub fn postgres_diagnostic_completion_budget_reports_once_before_quarantine_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> completion_budget(url)
-  }
-}
-
-fn completion_budget(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_unique_lock_wait(1)
@@ -339,23 +301,15 @@ fn completion_budget(url: String) -> Nil {
   let second_id = job.id_value(second)
   // Every ACK write rolls back, but renewal updates remain available. Unlike
   // a slow-commit fixture this cannot consume the whole lease inside one call.
-  execute(
+  use <- exception.defer(install_trigger(
     connection,
-    "CREATE FUNCTION diagnostic_rollback_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+    "diagnostic_rollback_ack",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(first_id)
-      <> " AND NEW.state = 'succeeded' THEN RAISE EXCEPTION 'diagnostic budget fixture' USING ERRCODE = '40001'; END IF; RETURN NEW; END $$",
-  )
-  execute(
-    connection,
-    "CREATE TRIGGER diagnostic_rollback_ack BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION diagnostic_rollback_ack()",
-  )
-  use <- exception.defer(fn() {
-    execute(
-      connection,
-      "DROP TRIGGER IF EXISTS diagnostic_rollback_ack ON grind_jobs",
-    )
-    execute(connection, "DROP FUNCTION IF EXISTS diagnostic_rollback_ack()")
-  })
+      <> " AND NEW.state = 'succeeded' THEN RAISE EXCEPTION 'diagnostic budget fixture' USING ERRCODE = '40001'; END IF;",
+  ))
   // One subject preserves the single renewer's producer order across the
   // exhausted attempt and the sibling that remains eligible for renewal.
   let #(renewals, renewal_attachment) =

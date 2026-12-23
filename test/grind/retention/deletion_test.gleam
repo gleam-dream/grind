@@ -15,13 +15,17 @@ import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
   spawn_submit, unique_test_lock_key,
 }
-import grind/support/env.{prune_owner_b_url, prune_url}
+import grind/support/database.{with_database}
+import grind/support/env.{prune_owner_b_url, prune_url, with_url}
 import grind/support/observers.{detach}
 import grind/support/retention_rows.{
   job_row_exists, seed_acknowledgement_receipt, seed_nonterminal_job,
   seed_resolution_receipt, seed_terminal_job, seed_unique_submission_receipt,
 }
-import grind/support/submissions.{submit_keep_existing, unique_test_worker}
+import grind/support/submissions.{
+  int_string_worker, submit_keep_existing, unique_test_worker,
+}
+import grind/support/trigger.{install_trigger}
 import grind/telemetry
 import pog
 import sinal
@@ -29,15 +33,9 @@ import sinal
 /// Pure validation runs before any query reaches the database at all: every
 /// invalid-argument case below is checked against a pool this block closes
 /// immediately after opening, the same "closed pool proves purity" pattern
-/// `run_submit_unique_pre_storage_rejection_test` already uses.
+/// `postgres_submit_unique_rejects_before_touching_storage_test` already uses.
 pub fn postgres_prune_finished_validates_arguments_test() {
-  case prune_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_prune_validation_test(database_url)
-  }
-}
-
-fn run_prune_validation_test(database_url: String) -> Nil {
+  use database_url <- with_url(prune_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -81,11 +79,7 @@ fn run_prune_finished_test(database_url: String, owner_b_url: String) -> Nil {
   let assert Ok(Nil) = postgres.migrate(database)
   let connection = postgres.connection(database)
 
-  let assert Ok(owner_b_validated) =
-    postgres.settings(owner_b_url) |> postgres.validate
-  let assert Ok(owner_b_database) = postgres.start(owner_b_validated)
-  use <- exception.defer(fn() { postgres.close(owner_b_database) })
-  let assert Ok(Nil) = postgres.migrate(owner_b_database)
+  use owner_b_database <- with_database(owner_b_url)
   let owner_b_connection = postgres.connection(owner_b_database)
 
   // -- Every terminal state, old enough to prune, one carrying real
@@ -317,22 +311,10 @@ fn run_prune_finished_test(database_url: String, owner_b_url: String) -> Nil {
 
   // -- After a job is pruned: everything about it reports "not found",
   // -- never a different, misleading error -----------------------------------
-  let assert Ok(gone_worker) =
-    worker.codec("prune-gone-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(gone_output) =
-    worker.codec(
-      "prune-gone-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(gone_worker_def) =
-    worker.define(
-      "prune.gone-worker",
-      "v1",
-      gone_worker,
-      gone_output,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let gone_worker_def =
+    int_string_worker("prune.gone-worker", fn(value) {
+      Ok(int.to_string(value))
+    })
   let gone_handle =
     job.new_handle(
       old_succeeded,
@@ -491,37 +473,17 @@ fn install_admission_receipt_barrier(
   submission_id: String,
   lock_key: Int,
 ) -> fn() -> Nil {
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.submission_id = '"
+  install_trigger(
+    connection,
+    name,
+    when: "BEFORE INSERT",
+    on: "grind_unique_submissions",
+    run: "IF NEW.submission_id = '"
       <> submission_id
       <> "' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> name
-      <> " BEFORE INSERT ON grind_unique_submissions FOR EACH ROW EXECUTE FUNCTION "
-      <> name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS " <> name <> " ON grind_unique_submissions",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
+      <> "); END IF;",
+  )
 }
 
 /// Polls (bounded) until some other backend is genuinely blocked acquiring
@@ -580,18 +542,8 @@ fn await_admission_blocked_on_receipt_insert(
 /// still-open transaction goes on to commit a receipt that names it,
 /// leaving `grind_unique_submissions` an orphaned row pointing at nothing.
 pub fn postgres_prune_finished_admission_race_keeps_candidate_and_receipt_test() {
-  case prune_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_prune_admission_race_test(database_url)
-  }
-}
-
-fn run_prune_admission_race_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(prune_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
 
   let worker_def = unique_test_worker("prune.race-worker")
@@ -795,18 +747,8 @@ fn await_prune_blocked_on_snapshot_barrier(
 /// statement's own snapshot, so it still finds and removes a receipt
 /// committed in exactly that window.
 pub fn postgres_prune_finished_cascade_survives_late_committed_receipt_test() {
-  case prune_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_prune_cascade_snapshot_race_test(database_url)
-  }
-}
-
-fn run_prune_cascade_snapshot_race_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(prune_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
 
   let target_id =

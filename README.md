@@ -214,6 +214,44 @@ let assert Ok(grind.Inserted(handle)) =
 
 The [runnable transaction example](examples/usage/src/grind_usage/transactions.gleam) also shows rollback behavior.
 
+## Writing with a job's ending
+
+A job that ends without success often has a row of the application's to set aside with it. Written by the handler, that row commits before the job does, so a crash between the two leaves them disagreeing, and a last attempt, a cancellation or a refused output is decided only after the handler returned. `worker.with_ending` gives the worker a function that Grind runs inside the transaction that ends the job:
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/grind_usage/endings.gleam#declare-ending -->
+```gleam
+worker.responding(
+  "invoice.import",
+  input: id(),
+  output: id(),
+  handle: fn(_context, _id) { worker.Discarded("the invoice has no lines") },
+)
+|> worker.with_ending(set_aside(imports))
+```
+
+<!-- snips: examples/usage/src/grind_usage/endings.gleam#set-aside -->
+```gleam
+fn(transaction, job) {
+  pog.query("UPDATE " <> imports <> " SET set_aside = $2 WHERE id = $1")
+  |> pog.parameter(pog.int(ended.input(job)))
+  |> pog.parameter(pog.text(ended.reason(job)))
+  |> pog.execute(on: transaction)
+  |> result.replace(Nil)
+  |> result.map_error(string.inspect)
+}
+```
+
+<!-- prettier-ignore-end -->
+
+The write and the ending commit together or not at all.
+
+- Grind calls it when an attempt ends its job `discarded`, `cancelled` or failed. It does not call it for a success, or for a job no attempt ends: one cancelled while it waits, settled or resolved by an operator.
+- It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
+- Returning `Error` rolls the transaction back, and the attempt tries again without running the handler. After one to two leases of refusals the attempt is lost: `ReplayAfterLeaseExpiry` then runs the handler again, and `HoldUncertain` holds the job. `telemetry.ending_failed` reports each refusal.
+- Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
+
 ## When a job is left uncertain
 
 An attempt is abandoned when its node dies, its handler crashes or its handler exceeds its timeout. A crash is a panic, a failed `let assert` or any other exit of the handler's process; it is not retried as a failed attempt. Under the default policy Grind holds a crashed or timed-out job `uncertain` at once, with its cause and a description (for a crash, the kind of failure and where it happened, never a value it carried). An attempt whose lease a renewal finds lost while its handler runs is abandoned too: Grind stops the handler and sends no acknowledgement, and lease-expiry recovery holds the job with the cause `LeaseExpired`, as for a node that died. Grind cannot know whether its effect happened, so once `with_abandonment` allows no further replay it holds the job `uncertain` and never decides on its own. Declare on the worker how such a job is settled, and the queue's consumer hands it to that function, inside a transaction that also records the decision:

@@ -3,7 +3,7 @@
 import exception
 import gleeunit/should
 import grind/facade/support.{pool_config}
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 
 // snips-start: quick-start
 import gleam/dynamic/decode
@@ -61,17 +61,12 @@ pub fn send(name: process.Name(grind.Message), email: Email) {
 // snips-end: quick-start
 
 pub fn readme_quick_start_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let name = process.new_name("readme_grind")
-      let assert Ok(started) =
-        children(pool_config(url), name) |> supervisor.start
-      use <- exception.defer(fn() { stop_supervisor(started.pid) })
-      send(name, Email("a@b.c", "hi"))
-      |> should.equal(Ok(grind.Succeeded("msg:a@b.c")))
-    }
-  }
+  use url <- with_url(queue_database_url())
+  let name = process.new_name("readme_grind")
+  let assert Ok(started) = children(pool_config(url), name) |> supervisor.start
+  use <- exception.defer(fn() { stop_supervisor(started.pid) })
+  send(name, Email("a@b.c", "hi"))
+  |> should.equal(Ok(grind.Succeeded("msg:a@b.c")))
 }
 
 @external(erlang, "grind_postgres_ffi", "stop_supervisor")

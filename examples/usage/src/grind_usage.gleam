@@ -9,6 +9,7 @@
 
 import gleam/io
 import grind_usage/copy_cost
+import grind_usage/endings
 import grind_usage/handler_testing
 import grind_usage/handlers
 import grind_usage/isolation
@@ -44,6 +45,7 @@ pub fn main() -> Nil {
       observations.run(url)
       uniqueness.run(url)
       uncertain.run(url)
+      endings.run(url)
       retention.run(url)
       migrations.run(url)
     }

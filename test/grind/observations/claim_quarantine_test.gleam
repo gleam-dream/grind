@@ -2,7 +2,6 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
@@ -13,13 +12,15 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/submission
 import grind/internal/unique_admission
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, quarantine_url, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{
+  database_url, quarantine_url, queue_database_url, with_url,
+}
 import grind/support/observers.{detach}
 import grind/support/submissions.{
-  unique_test_worker, unique_test_worker_versioned,
+  int_string_worker, unique_test_worker, unique_test_worker_versioned,
 }
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/telemetry
@@ -27,43 +28,15 @@ import pog
 import sinal
 import sinal/correlation
 
-pub fn postgres_claimed_observation_emission_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_claimed_observation_emission_test(database_url)
-  }
-}
-
 /// The claim itself autocommits as a single fenced `UPDATE ... RETURNING`,
 /// so a returned row is already the proof of commit: `attempt_id`/`epoch`
 /// come from that same row, `attempt` is the row's own `attempt_count`, and
 /// `previous_state` is what the row held immediately before this claim.
-fn run_claimed_observation_emission_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "claimed-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claimed-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "claimed.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_claimed_observation_emission_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("claimed.emission", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("claimed-emission")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -113,41 +86,14 @@ fn run_claimed_observation_emission_test(database_url: String) -> Nil {
   metadata.previous_state |> should.equal(public_job.Queued)
 }
 
-pub fn postgres_claimed_observation_absent_when_nothing_due_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_claimed_observation_absent_when_nothing_due_test(database_url)
-  }
-}
-
 /// `claim_one` returning `Ok(None)` (nothing due) never calls the emit path
 /// at all — proven here by a real claim through the exact same producer
 /// arriving as the very next `claimed` observation.
-fn run_claimed_observation_absent_when_nothing_due_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "claimed-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claimed-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("claimed.absent", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+pub fn postgres_claimed_observation_absent_when_nothing_due_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("claimed.absent", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("claimed-absent")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -184,43 +130,17 @@ fn run_claimed_observation_absent_when_nothing_due_test(
   sentinel_metadata.ref.job_id |> should.equal(sentinel_id)
 }
 
-pub fn postgres_quarantined_observation_emission_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_quarantined_observation_emission_test(database_url)
-  }
-}
-
 /// The claim-time quarantine scan finds at most one abandoned attempt per
 /// call (`LIMIT 1`); this drives it twice to observe one event per row, with
 /// `cancellation_was_requested` distinguishing an ordinary abandoned attempt
 /// from one that also had a pending cancellation request.
-fn run_quarantined_observation_emission_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_quarantined_observation_emission_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("quarantined.emission", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("quarantined-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =
@@ -282,44 +202,18 @@ fn run_quarantined_observation_emission_test(database_url: String) -> Nil {
   postgres.state(database, handle_b) |> should.equal(Ok(job.Uncertain))
 }
 
-pub fn postgres_quarantined_observation_reports_a_replay_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_quarantined_observation_replay_test(database_url)
-  }
-}
-
 /// A replay (`ReplayAfterLeaseExpiry`) clears the row's `attempt_id`, so the
 /// event must name the expired attempt from the row as it was before the
 /// scan, and report `replayed`. The replay refunds the business attempt: the
 /// redelivery is claimed as attempt 1 again. Both scans are covered: the
 /// claim-time scan and the cross-queue `quarantine_expired` sweep.
-fn run_quarantined_observation_replay_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-replay-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-replay-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.replay",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_quarantined_observation_reports_a_replay_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("quarantined.replay", fn(value) {
+      Ok(int.to_string(value))
+    })
   let queue_name = "quarantined-replay-" <> unique_test_suffix()
   let assert Ok(workers) = registry.new(queue_name)
   let assert Ok(workers) = registry.register(workers, definition)
@@ -401,43 +295,17 @@ fn run_quarantined_observation_replay_test(database_url: String) -> Nil {
   returned.rows |> should.equal([#(0, 1, True)])
 }
 
-pub fn postgres_quarantined_observation_absent_when_nothing_expired_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_quarantined_observation_absent_test(database_url)
-  }
-}
-
 /// The quarantine scan runs on every `claim_one` call, whether or not
 /// anything is actually expired; an ordinary claim with nothing to quarantine
 /// must never emit — proven by a genuinely quarantined row through the exact
 /// same producer arriving as the very next `quarantined` observation.
-fn run_quarantined_observation_absent_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "quarantined-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantined-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "quarantined.absent",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_quarantined_observation_absent_when_nothing_expired_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("quarantined.absent", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("quarantined-absent")
   let assert Ok(workers) = registry.register(workers, definition)
 
@@ -486,40 +354,18 @@ type OrderingEvent {
   AcknowledgedOrderingEvent(attempt_id: Int)
 }
 
-pub fn postgres_claimed_observation_precedes_acknowledged_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_claimed_precedes_acknowledged_test(database_url)
-  }
-}
-
 /// This scenario observes `[grind, job, claimed]` before
 /// `[grind, job, acknowledged]`, matched by their shared `attempt_id`.
 /// The coordinator emits the claim and the attempt process emits the ACK.
 /// Sinal's per-producer FIFO contract does not guarantee order across those
 /// producers; this test records the sequence observed in this scenario.
-fn run_claimed_precedes_acknowledged_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("ordering-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ordering-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "ordering.claimed.acknowledged",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_claimed_observation_precedes_acknowledged_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("ordering.claimed.acknowledged", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("ordering-claimed-acknowledged")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(_) =
@@ -570,22 +416,9 @@ fn run_claimed_precedes_acknowledged_test(database_url: String) -> Nil {
 /// `v2` of the same worker id, once its lease has expired — proving the
 /// per-queue scan no longer restricts itself to registered identities.
 pub fn postgres_quarantine_covers_unregistered_worker_version_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_quarantine_covers_unregistered_worker_version_test(database_url)
-  }
-}
-
-fn run_quarantine_covers_unregistered_worker_version_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
 
   let worker_id = "old-version.echo-" <> suffix
   let worker_v1 = unique_test_worker_versioned(worker_id, "v1")
@@ -644,19 +477,9 @@ fn run_quarantine_covers_unregistered_worker_version_test(
 /// one runs — a dedicated database is a dedicated schema, immune to that
 /// ordering.
 pub fn postgres_quarantine_expired_global_operation_test() {
-  case quarantine_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_quarantine_expired_global_test(database_url)
-  }
-}
-
-fn run_quarantine_expired_global_test(database_url: String) -> Nil {
+  use database_url <- with_url(quarantine_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
 
   let worker_def = unique_test_worker("unpolled-queue.echo-" <> suffix)

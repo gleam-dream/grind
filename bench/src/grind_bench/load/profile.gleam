@@ -87,7 +87,6 @@ pub fn run_profile(job_count: Int, consumers: Int, concurrency: Int) -> Nil {
 
   let label = int.to_string(consumers) <> "x" <> int.to_string(concurrency)
   let raw_path = runtime.results_dir() <> "/raw/profile-" <> label <> ".jsonl"
-  let grind_schema = context.schema_of(database)
   let drained =
     drain_measurement.run(
       harness,
@@ -130,7 +129,7 @@ pub fn run_profile(job_count: Int, consumers: Int, concurrency: Int) -> Nil {
       runtime.halt(1)
     }
     Ok(Nil) -> {
-      let elapsed_ms = case report.timestamps_ms(ledger, grind_schema) {
+      let elapsed_ms = case report.timestamps_ms(ledger) {
         Ok(#(t0, t_end)) -> t_end - t0
         Error(Nil) -> -1
       }

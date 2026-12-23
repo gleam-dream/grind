@@ -2,6 +2,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/result
 import grind/support/env.{unique_test_run_id}
+import grind/support/trigger.{install_trigger}
 import pog
 
 pub type LeaseCommand {
@@ -94,35 +95,17 @@ pub fn install_unique_insert_barrier(
   worker_id: String,
   lock_key: Int,
 ) -> fn() -> Nil {
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.worker_id = '"
+  install_trigger(
+    connection,
+    name,
+    when: "BEFORE INSERT",
+    on: "grind_jobs",
+    run: "IF NEW.worker_id = '"
       <> worker_id
       <> "' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> name
-      <> " BEFORE INSERT ON grind_jobs FOR EACH ROW EXECUTE FUNCTION "
-      <> name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> name <> " ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
+      <> "); END IF;",
+  )
 }
 
 /// A deterministic advisory-lock key, distinct per test run (derived from

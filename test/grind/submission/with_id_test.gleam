@@ -10,7 +10,8 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{await_overlap_shape}
 import grind/support/submission_helpers.{submit_with_id_immediately}
@@ -22,22 +23,14 @@ import grind/support/syncrep.{
   require_syncrep_cluster_configured, terminate_backend,
   wait_for_syncrep_trigger_backend,
 }
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import pog
 
 pub fn postgres_submit_with_id_first_submit_inserted_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_with_id_first_submit_test(database_url)
-  }
-}
-
-fn run_submit_with_id_first_submit_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_submit_with_id_first_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("plain-first.echo-" <> suffix)
   let test_queue = "plain-first-" <> suffix
   let submission_text = "plain-first-" <> suffix
@@ -55,18 +48,10 @@ fn run_submit_with_id_first_submit_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_with_id_same_request_retry_returns_original_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_with_id_retry_test(database_url)
-  }
-}
-
-fn run_submit_with_id_retry_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_submit_with_id_retry_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("plain-retry.echo-" <> suffix)
   let test_queue = "plain-retry-" <> suffix
   let submission_text = "plain-retry-" <> suffix
@@ -92,21 +77,10 @@ fn run_submit_with_id_retry_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_with_id_different_input_same_id_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_with_id_different_input_conflict_test(database_url)
-  }
-}
-
-fn run_submit_with_id_different_input_conflict_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_submit_with_id_conflict_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("plain-conflict.echo-" <> suffix)
   let test_queue = "plain-conflict-" <> suffix
   let submission_text = "plain-conflict-" <> suffix
@@ -139,20 +113,9 @@ fn run_submit_with_id_different_input_conflict_test(
 /// follow-up receipt lookup (the identical code `submit_unique` runs
 /// through), not a `CommitUnknown` the caller must separately reconcile.
 pub fn postgres_submit_with_id_committed_reply_lost_returns_inserted_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_with_id_committed_reply_lost_test(database_url)
-  }
-}
-
-fn run_submit_with_id_committed_reply_lost_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
 
@@ -216,18 +179,10 @@ const plain_insert_query_like =
 /// callers converge on `Inserted` with the same job id, and exactly one row
 /// is ever persisted.
 pub fn postgres_submit_with_id_concurrent_same_id_one_row_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_with_id_concurrent_test(database_url)
-  }
-}
-
-fn run_submit_with_id_concurrent_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_submit_with_id_concurrent_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "plain-concurrent.echo-" <> suffix
   let worker_def = unique_test_worker_versioned(worker_id, "v1")
   let test_queue = "plain-concurrent-" <> suffix
@@ -314,21 +269,10 @@ fn run_submit_with_id_concurrent_test(database_url: String) -> Nil {
 /// `SubmissionConflict` rather than converging, exactly like a sequential
 /// different-input-same-id retry, and exactly one row is ever persisted.
 pub fn postgres_submit_with_id_concurrent_different_input_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_with_id_concurrent_different_input_test(database_url)
-  }
-}
-
-fn run_submit_with_id_concurrent_different_input_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_submit_with_id_concurrent_diff_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "plain-concurrent-diff.echo-" <> suffix
   let worker_def = unique_test_worker_versioned(worker_id, "v1")
   let test_queue = "plain-concurrent-diff-" <> suffix

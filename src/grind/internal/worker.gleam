@@ -230,7 +230,52 @@ pub type Worker(input, output, error) {
       fn(pog.Connection, Abandoned(input)) ->
         Result(Settlement(output, error), String),
     ),
+    ending: Option(
+      fn(pog.Connection, Ended(input, error)) -> Result(Nil, String),
+    ),
   )
+}
+
+/// A job that an attempt ends without success, as its worker's ending
+/// function receives it. `grind/ended` reads it.
+pub type Ended(input, error) {
+  Ended(
+    job_id: Int,
+    input: input,
+    attempt: Int,
+    cause: EndedCause,
+    error: Option(error),
+    reason: String,
+    description: String,
+    correlation: Correlation,
+  )
+}
+
+/// What the attempt knows about an ending once the job's row is updated.
+pub type EndingFacts {
+  EndingFacts(
+    job_id: Int,
+    attempt: Int,
+    cause: EndedCause,
+    reason: String,
+    description: String,
+    correlation: Correlation,
+  )
+}
+
+/// A worker's ending function, already holding the input and error of the
+/// invocation it belongs to.
+pub type BoundEnding =
+  fn(pog.Connection, EndingFacts) -> Result(Nil, String)
+
+/// Why an attempt ends its job without success. `grind/ended` states each.
+pub type EndedCause {
+  EndedBudgetExhausted
+  EndedRetryDeclined
+  EndedSnoozeLimitReached
+  EndedResultRefused
+  EndedDiscarded
+  EndedCancelled
 }
 
 /// A job that an abandoned attempt left uncertain, as its worker's declared
@@ -304,6 +349,7 @@ pub fn new(
     max_snoozes: default_max_snoozes,
     abandonment: HoldUncertain,
     settlement: None,
+    ending: None,
   )
 }
 
@@ -613,6 +659,13 @@ pub type Execution {
   ExecutedUnencodable(codec: CodecKind, reason: String)
 }
 
+/// One invocation after the typed worker is erased: its JSON-safe result,
+/// and the worker's ending function, `None` when it declares none or when no
+/// handler ran.
+pub type Executed {
+  Executed(execution: Execution, ending: Option(BoundEnding))
+}
+
 /// The erased invocation. The closure remains bound to this worker's types.
 /// `max_payload_bytes` bounds the encoded output and error.
 pub fn execute_encoded(
@@ -621,18 +674,20 @@ pub fn execute_encoded(
   encoded_input: String,
   context: Context,
   max_payload_bytes: Int,
-) -> Execution {
+) -> Executed {
   case decode_codec(worker.input, input_version, encoded_input) {
-    Error(decode_error) -> ExecutedInvalidInput(string.inspect(decode_error))
+    Error(decode_error) ->
+      Executed(ExecutedInvalidInput(string.inspect(decode_error)), None)
     Ok(input) -> {
       let response = respond(worker, context, input)
+      let ending = bind_ending(worker, input, response)
       let retry_context =
         RetryContext(
           current_attempt: context.attempt,
           max_attempts: context.max_attempts,
           snooze_count: context.snooze_count,
         )
-      case resolve_response(worker, response, retry_context) {
+      let execution = case resolve_response(worker, response, retry_context) {
         ResolvedSucceeded(output) ->
           case bounded(encode_value(worker.output, output), max_payload_bytes) {
             Ok(#(output_version, encoded_output)) ->
@@ -669,7 +724,53 @@ pub fn execute_encoded(
         ResolvedCancelled(reason) -> ExecutedCancelled(reason)
         ResolvedUncertain(evidence) -> ExecutedUncertain(evidence)
       }
+      Executed(execution:, ending:)
     }
+  }
+}
+
+/// Gives the worker's ending function the handler's own input and error, so
+/// neither is read back through a codec. The function captures nothing else
+/// of the worker, because it is sent to the attempt process.
+fn bind_ending(
+  worker: Worker(input, output, error),
+  input: input,
+  response: WorkerResponse(output, error),
+) -> Option(BoundEnding) {
+  use write <- option.map(worker.ending)
+  let returned = case worker.error, response {
+    Some(_), WorkerFailed(error) -> Some(error)
+    _, _ -> None
+  }
+  fn(transaction, facts) {
+    let EndingFacts(
+      job_id:,
+      attempt:,
+      cause:,
+      reason:,
+      description:,
+      correlation:,
+    ) = facts
+    let error = case cause {
+      EndedBudgetExhausted | EndedRetryDeclined -> returned
+      EndedSnoozeLimitReached
+      | EndedResultRefused
+      | EndedDiscarded
+      | EndedCancelled -> None
+    }
+    write(
+      transaction,
+      Ended(
+        job_id:,
+        input:,
+        attempt:,
+        cause:,
+        error:,
+        reason:,
+        description:,
+        correlation:,
+      ),
+    )
   }
 }
 

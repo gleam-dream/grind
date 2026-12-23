@@ -78,14 +78,24 @@ pub fn encode_input_reports_the_codec_reason_test() {
 }
 
 pub fn accepted_output_is_proposed_as_success_test() {
-  definition(fn(_) { Ok("fine") })
-  |> worker.execute_encoded("encoder-input-v1", "1", context(1, 3), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Ok("fine") }),
+    "encoder-input-v1",
+    "1",
+    context(1, 3),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedSuccess("encoder-output-v1", "\"fine\""))
 }
 
 pub fn rejected_output_is_proposed_as_unencodable_test() {
-  definition(fn(_) { Ok("too long") })
-  |> worker.execute_encoded("encoder-input-v1", "1", context(1, 3), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Ok("too long") }),
+    "encoder-input-v1",
+    "1",
+    context(1, 3),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedUnencodable(
     worker.OutputCodec,
     "longer than 4 bytes",
@@ -93,8 +103,13 @@ pub fn rejected_output_is_proposed_as_unencodable_test() {
 }
 
 pub fn rejected_error_with_retries_left_is_not_retried_test() {
-  definition(fn(_) { Error(AccountMissing(-5)) })
-  |> worker.execute_encoded("encoder-input-v1", "1", context(1, 3), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Error(AccountMissing(-5)) }),
+    "encoder-input-v1",
+    "1",
+    context(1, 3),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedUnencodable(
     worker.ErrorCodec,
     "account id must be at least 0",
@@ -102,8 +117,13 @@ pub fn rejected_error_with_retries_left_is_not_retried_test() {
 }
 
 pub fn rejected_error_on_the_last_attempt_is_unencodable_test() {
-  definition(fn(_) { Error(AccountMissing(-5)) })
-  |> worker.execute_encoded("encoder-input-v1", "1", context(3, 3), 1_048_576)
+  worker.execute_encoded(
+    definition(fn(_) { Error(AccountMissing(-5)) }),
+    "encoder-input-v1",
+    "1",
+    context(3, 3),
+    1_048_576,
+  ).execution
   |> should.equal(worker.ExecutedUnencodable(
     worker.ErrorCodec,
     "account id must be at least 0",
@@ -117,8 +137,13 @@ pub fn accepted_error_keeps_the_retry_disposition_test() {
     _description,
     _delay,
   ) =
-    definition(fn(_) { Error(AccountMissing(5)) })
-    |> worker.execute_encoded("encoder-input-v1", "1", context(1, 3), 1_048_576)
+    worker.execute_encoded(
+      definition(fn(_) { Error(AccountMissing(5)) }),
+      "encoder-input-v1",
+      "1",
+      context(1, 3),
+      1_048_576,
+    ).execution
   error_version |> should.be_some
   encoded_error |> should.be_some
 }

@@ -5,7 +5,6 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -16,10 +15,12 @@ import grind/internal/job
 import grind/internal/migrations
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
+import grind/support/env.{with_url}
 import grind/support/migration_fixtures.{grind_catalog_digest}
+import grind/support/submissions.{int_string_worker}
 import pog
 import simplifile
 
@@ -282,26 +283,10 @@ fn run_cigogne_e2e_test(e2e_url: String, fresh_url: String) -> Nil {
 
   // 3. Fully functional for ordinary API traffic: submit, claim, and run a
   // job to completion against the cigogne-applied schema.
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cigogne-e2e-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cigogne-e2e-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cigogne.e2e-worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("cigogne-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("cigogne.e2e-worker", fn(value) {
+      Ok("cigogne-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("cigogne-e2e")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -319,11 +304,7 @@ fn run_cigogne_e2e_test(e2e_url: String, fresh_url: String) -> Nil {
   // exact same steps — cigogne's own real DDL execution produced the exact
   // same schema `migrate` itself would have, not merely "a schema that
   // happens to pass validation".
-  let assert Ok(fresh_validated) =
-    postgres.settings(fresh_url) |> postgres.validate
-  let assert Ok(fresh_database) = postgres.start(fresh_validated)
-  use <- exception.defer(fn() { postgres.close(fresh_database) })
-  let assert Ok(Nil) = postgres.migrate(fresh_database)
+  use fresh_database <- with_database(fresh_url)
   grind_catalog_digest(connection)
   |> should.equal(grind_catalog_digest(postgres.connection(fresh_database)))
 
@@ -477,13 +458,7 @@ fn await_migrate_waiting_on_cigogne(
 /// blocked by Cigogne's backend. Committing the test transaction releases
 /// Cigogne to finish, after which `migrate` re-reads v12 and skips it.
 pub fn cigogne_apply_serializes_with_concurrent_migrate_test() {
-  case cigogne_concurrent_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cigogne_concurrent_test(database_url)
-  }
-}
-
-fn run_cigogne_concurrent_test(database_url: String) -> Nil {
+  use database_url <- with_url(cigogne_concurrent_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)

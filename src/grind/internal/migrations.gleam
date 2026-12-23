@@ -229,6 +229,29 @@ fn v11_shape() -> List(ExpectedRelation) {
   ]
 }
 
+/// A version's shape: the previous one plus the `grind_jobs` columns and the
+/// indexes the version adds.
+fn extend(
+  shape: List(ExpectedRelation),
+  job_columns: List(String),
+  indexes: List(String),
+) -> List(ExpectedRelation) {
+  shape
+  |> list.map(fn(relation) {
+    case relation.name {
+      "grind_jobs" ->
+        ExpectedRelation(
+          ..relation,
+          key_columns: list.append(relation.key_columns, job_columns),
+        )
+      _ -> relation
+    }
+  })
+  |> list.append(
+    list.map(indexes, fn(name) { ExpectedRelation(name, Index, []) }),
+  )
+}
+
 /// `grind_jobs_quarantine_idx` deliberately omits `queue` and
 /// `lease_expires_at` from its columns, even though both the per-queue scan
 /// (`grind/internal/lease.quarantine_expired_in_queue_measured`) and the public
@@ -370,30 +393,14 @@ fn v12_statements() -> List(String) {
 /// empirically the same way `v11_shape`'s own doc comment describes, against
 /// a real freshly `migrate`d v12 schema.
 fn v12_shape() -> List(ExpectedRelation) {
-  [
-    ExpectedRelation("grind_schema_migrations", Table, []),
-    ExpectedRelation("grind_schema_migrations_pkey", Index, []),
-    ExpectedRelation("grind_jobs", Table, [
-      "unique_key_contract", "unique_key_sha256", "finished_at",
-    ]),
-    ExpectedRelation("grind_jobs_id_seq", Sequence, []),
-    ExpectedRelation("grind_jobs_pkey", Index, []),
-    ExpectedRelation("grind_jobs_unique_candidate_idx", Index, []),
-    ExpectedRelation("grind_jobs_finished_idx", Index, []),
-    ExpectedRelation("grind_jobs_claim_idx", Index, []),
-    ExpectedRelation("grind_jobs_quarantine_idx", Index, []),
-    ExpectedRelation("grind_job_resolutions", Table, []),
-    ExpectedRelation("grind_job_resolutions_pkey", Index, []),
-    ExpectedRelation("grind_job_resolutions_job_idx", Index, []),
-    ExpectedRelation("grind_job_acknowledgements", Table, []),
-    ExpectedRelation("grind_job_acknowledgements_pkey", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_attempt_key", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_job_idx", Index, []),
-    ExpectedRelation("grind_attempts_id_seq", Sequence, []),
-    ExpectedRelation("grind_unique_submissions", Table, []),
-    ExpectedRelation("grind_unique_submissions_pkey", Index, []),
-    ExpectedRelation("grind_unique_submissions_job_idx", Index, []),
-  ]
+  extend(v11_shape(), ["finished_at"], [
+    "grind_jobs_finished_idx",
+    "grind_jobs_claim_idx",
+    "grind_jobs_quarantine_idx",
+    "grind_job_resolutions_job_idx",
+    "grind_job_acknowledgements_job_idx",
+    "grind_unique_submissions_job_idx",
+  ])
 }
 
 /// `grind_v12`'s own cumulative foreign-key set: the three `ON DELETE
@@ -450,32 +457,9 @@ fn v13_statements() -> List(String) {
 }
 
 fn v13_shape() -> List(ExpectedRelation) {
-  [
-    ExpectedRelation("grind_schema_migrations", Table, []),
-    ExpectedRelation("grind_schema_migrations_pkey", Index, []),
-    ExpectedRelation("grind_jobs", Table, [
-      "unique_key_contract", "unique_key_sha256", "finished_at", "correlation",
-      "max_replays", "replay_count",
-    ]),
-    ExpectedRelation("grind_jobs_id_seq", Sequence, []),
-    ExpectedRelation("grind_jobs_pkey", Index, []),
-    ExpectedRelation("grind_jobs_unique_candidate_idx", Index, []),
-    ExpectedRelation("grind_jobs_finished_idx", Index, []),
-    ExpectedRelation("grind_jobs_claim_idx", Index, []),
-    ExpectedRelation("grind_jobs_quarantine_idx", Index, []),
-    ExpectedRelation("grind_jobs_uncertain_idx", Index, []),
-    ExpectedRelation("grind_job_resolutions", Table, []),
-    ExpectedRelation("grind_job_resolutions_pkey", Index, []),
-    ExpectedRelation("grind_job_resolutions_job_idx", Index, []),
-    ExpectedRelation("grind_job_acknowledgements", Table, []),
-    ExpectedRelation("grind_job_acknowledgements_pkey", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_attempt_key", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_job_idx", Index, []),
-    ExpectedRelation("grind_attempts_id_seq", Sequence, []),
-    ExpectedRelation("grind_unique_submissions", Table, []),
-    ExpectedRelation("grind_unique_submissions_pkey", Index, []),
-    ExpectedRelation("grind_unique_submissions_job_idx", Index, []),
-  ]
+  extend(v12_shape(), ["correlation", "max_replays", "replay_count"], [
+    "grind_jobs_uncertain_idx",
+  ])
 }
 
 /// Version 14 adds the settlement mark of a job held uncertain by an
@@ -513,33 +497,7 @@ fn v14_statements() -> List(String) {
 }
 
 fn v14_shape() -> List(ExpectedRelation) {
-  [
-    ExpectedRelation("grind_schema_migrations", Table, []),
-    ExpectedRelation("grind_schema_migrations_pkey", Index, []),
-    ExpectedRelation("grind_jobs", Table, [
-      "unique_key_contract", "unique_key_sha256", "finished_at", "correlation",
-      "max_replays", "replay_count", "settle_attempt_id", "settle_at",
-      "settle_tries",
-    ]),
-    ExpectedRelation("grind_jobs_id_seq", Sequence, []),
-    ExpectedRelation("grind_jobs_pkey", Index, []),
-    ExpectedRelation("grind_jobs_unique_candidate_idx", Index, []),
-    ExpectedRelation("grind_jobs_finished_idx", Index, []),
-    ExpectedRelation("grind_jobs_claim_idx", Index, []),
-    ExpectedRelation("grind_jobs_quarantine_idx", Index, []),
-    ExpectedRelation("grind_jobs_uncertain_idx", Index, []),
-    ExpectedRelation("grind_job_resolutions", Table, []),
-    ExpectedRelation("grind_job_resolutions_pkey", Index, []),
-    ExpectedRelation("grind_job_resolutions_job_idx", Index, []),
-    ExpectedRelation("grind_job_acknowledgements", Table, []),
-    ExpectedRelation("grind_job_acknowledgements_pkey", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_attempt_key", Index, []),
-    ExpectedRelation("grind_job_acknowledgements_job_idx", Index, []),
-    ExpectedRelation("grind_attempts_id_seq", Sequence, []),
-    ExpectedRelation("grind_unique_submissions", Table, []),
-    ExpectedRelation("grind_unique_submissions_pkey", Index, []),
-    ExpectedRelation("grind_unique_submissions_job_idx", Index, []),
-  ]
+  extend(v13_shape(), ["settle_attempt_id", "settle_at", "settle_tries"], [])
 }
 
 /// Version 15 indexes the settler's due jobs (ADR-0023): the uncertain jobs

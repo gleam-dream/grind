@@ -17,6 +17,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import grind/internal/application_write
 import grind/internal/diagnostics
 import grind/internal/events
 import grind/internal/job.{type State}
@@ -324,36 +325,21 @@ fn run_linked_try(
   taken: Taken,
   settle: declared.Settle,
 ) -> Outcome {
-  let reply = process.new_subject()
-  let committing = process.new_subject()
-  let pid =
-    process.spawn(fn() {
-      process.send(reply, try_once(database, taken, settle, committing))
-    })
-  let monitor = process.monitor(pid)
   let deadline_ms = postgres.statement_deadline_ms(database) + 1000
-  let outcome = case process.receive(reply, within: deadline_ms) {
+  case
+    application_write.run_linked(
+      within: deadline_ms,
+      transaction: fn(committing) {
+        try_once(database, taken, settle, committing)
+      },
+    )
+  {
     Ok(outcome) -> outcome
-    Error(Nil) -> {
-      process.unlink(pid)
-      process.kill(pid)
-      // The kill is asynchronous: wait for the try to be gone, so a commit
-      // intent it sent before dying is in the mailbox when we look.
-      let _ =
-        process.new_selector()
-        |> process.select_specific_monitor(monitor, fn(_) { Nil })
-        |> process.selector_receive(within: deadline_ms)
-      case process.receive(committing, within: 0) {
-        Ok(Nil) -> CommitUnknown(taken.job_id)
-        Error(Nil) -> TryFailed(taken.job_id, FunctionTimedOut)
-      }
-    }
+    Error(application_write.Cut(committing: True, ..)) ->
+      CommitUnknown(taken.job_id)
+    Error(application_write.Cut(committing: False, ..)) ->
+      TryFailed(taken.job_id, FunctionTimedOut)
   }
-  // Leave nothing of the try in the caller's mailbox: a long-lived settler
-  // runs one try after another.
-  process.demonitor_process(monitor)
-  let _ = process.receive(committing, within: 0)
-  outcome
 }
 
 type Locked {
@@ -404,7 +390,8 @@ fn try_once(
     store.transaction_safely(postgres.connection(database), fn(transaction) {
       use locked <- result.try(lock(transaction, job_id, attempt_id))
       use Nil <- result.try(
-        enter_application(transaction) |> result.map_error(Failed),
+        application_write.enter_application(transaction)
+        |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
       )
       let request =
         declared.Request(
@@ -580,21 +567,6 @@ fn lock(
   })
 }
 
-/// Sets the application's `search_path`, saved by the managed checkout,
-/// for the rest of the transaction. A pool Grind owns alone has none, and
-/// the function sees Grind's schema.
-fn enter_application(transaction: pog.Connection) -> Result(Nil, TryFailure) {
-  case application_search_path() {
-    None -> Ok(Nil)
-    Some(search_path) ->
-      pog.query("SELECT set_config('search_path', $1, true)")
-      |> pog.parameter(pog.text(search_path))
-      |> store.execute_safely(on: transaction)
-      |> result.replace(Nil)
-      |> result.map_error(storage_failed)
-  }
-}
-
 /// Scopes the transaction to Grind again after the function returned, and
 /// refuses a transaction the function ended or replaced.
 fn enter_grind(
@@ -603,26 +575,18 @@ fn enter_grind(
   deadline_ms: Int,
   transaction_id: String,
 ) -> Result(Nil, TryFailure) {
-  use current <- result.try(
-    pog.query("SELECT pg_current_xact_id()::text")
-    |> pog.returning(decode.field(0, decode.string, decode.success))
-    |> store.execute_safely(on: transaction)
-    |> result.map_error(fn(error) {
-      case error {
-        // A failed statement of the function aborted the transaction and
-        // the function went on as if it had not.
-        pog.PostgresqlError(code: "25P02", ..) ->
+  use Nil <- result.try(
+    application_write.still_open(transaction, transaction_id)
+    |> result.map_error(fn(broken) {
+      case broken {
+        application_write.Aborted ->
           FunctionFailed(
             "a failed statement aborted the settlement transaction",
           )
-        _ -> TransactionEnded
+        application_write.Ended -> TransactionEnded
       }
     }),
   )
-  use Nil <- result.try(case current.rows {
-    [id] if id == transaction_id -> Ok(Nil)
-    _ -> Error(TransactionEnded)
-  })
   resolution_transaction.enter(transaction, installation, deadline_ms)
   |> result.replace(Nil)
   |> result.map_error(fn(error) {
@@ -672,6 +636,3 @@ fn end_mark(
 fn storage_failed(error: pog.QueryError) -> TryFailure {
   StorageFailed(string.inspect(error))
 }
-
-@external(erlang, "grind_postgres_ffi", "application_search_path")
-fn application_search_path() -> Option(String)

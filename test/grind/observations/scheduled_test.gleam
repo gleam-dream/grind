@@ -12,55 +12,28 @@ import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
   attach_acknowledged_observer, register_sentinel_worker,
 }
 import grind/support/observers.{detach}
 import grind/support/queue_timing.{database_time_milliseconds}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
-
-pub fn postgres_acknowledged_observation_available_at_for_committed_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_available_at_retry_test(database_url)
-  }
-}
 
 /// `available_at_unix_ms` for a genuinely committed `retryable` outcome:
 /// `Some` and within the default backoff's bounds, read from the commit
 /// (`RETURNING`), not re-derived from the proposal.
-fn run_acknowledged_observation_available_at_retry_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-available-at-retry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-available-at-retry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.available-at.retry",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Error(AccountMissing(value)) },
-    )
+pub fn postgres_acknowledged_observation_available_at_for_committed_retry_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("telemetry.available-at.retry", fn(value) {
+      Error(AccountMissing(value))
+    })
   let assert Ok(workers) = registry.new("observation-available-at-retry")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -90,24 +63,11 @@ fn run_acknowledged_observation_available_at_retry_test(
   should.be_true(available_at_ms <= after_ack_ms + 16_500)
 }
 
-pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_available_at_snooze_test(database_url)
-  }
-}
-
 /// `available_at_unix_ms` for a genuinely committed snooze (`scheduled`)
 /// outcome: `Some` and within the requested delay's bounds.
-fn run_acknowledged_observation_available_at_snooze_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-available-at-snooze-input-v1",
@@ -161,16 +121,6 @@ fn run_acknowledged_observation_available_at_snooze_test(
   should.be_true(available_at_ms <= after_ack_ms + 60_000)
 }
 
-pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_available_at_cancel_overrides_retry_test(
-        database_url,
-      )
-  }
-}
-
 /// `available_at_unix_ms` must come from the *committed* state, not the
 /// proposed one: a proposed retry (`ProposedRetryable`) overridden by a
 /// concurrent cancellation commits `cancelled`, whose row's `available_at`
@@ -178,42 +128,19 @@ pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides
 /// `Some`. Named mutation: gating on `proposed_state` instead of
 /// `committed_state` (the exact bug this test was written to catch) makes
 /// this test fail.
-fn run_acknowledged_observation_available_at_cancel_overrides_retry_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-available-at-cancel-retry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-available-at-cancel-retry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
+pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.available-at.cancel-retry",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Error(AccountMissing(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.available-at.cancel-retry", fn(value) {
+      let release = process.new_subject()
+      process.send(started, LongHandlerStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Error(AccountMissing(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-available-at-cancel-retry")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =

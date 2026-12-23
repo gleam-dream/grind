@@ -8,58 +8,50 @@ import gleam/list
 import gleeunit/should
 import grind/internal/migrations
 import grind/internal/postgres
-import grind/support/env.{database_url, unique_test_run_id}
+import grind/support/env.{database_url, unique_test_run_id, with_url}
 import grind/support/migration_fixtures.{schema_marker_max_version}
 import pog
 
 const index = "grind_jobs_settle_due_idx"
 
 pub fn postgres_migrate_builds_the_settle_due_index_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      use database <- with_fresh_schema(url, "concurrent_fresh")
-      postgres.migrate(database) |> should.equal(Ok(Nil))
-      let connection = postgres.connection(database)
-      index_validity(connection) |> should.equal([True])
-      schema_marker_max_version(connection) |> should.equal(15)
-      // Applying again changes nothing.
-      postgres.migrate(database) |> should.equal(Ok(Nil))
-      index_validity(connection) |> should.equal([True])
-    }
-  }
+  use url <- with_url(database_url())
+  use database <- with_fresh_schema(url, "concurrent_fresh")
+  postgres.migrate(database) |> should.equal(Ok(Nil))
+  let connection = postgres.connection(database)
+  index_validity(connection) |> should.equal([True])
+  schema_marker_max_version(connection) |> should.equal(15)
+  // Applying again changes nothing.
+  postgres.migrate(database) |> should.equal(Ok(Nil))
+  index_validity(connection) |> should.equal([True])
 }
 
 /// A concurrent build that failed leaves an invalid index behind. The next
 /// `migrate` drops it and builds it again before it writes the marker.
 pub fn postgres_migrate_rebuilds_an_invalid_concurrent_index_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      use database <- with_fresh_schema(url, "concurrent_invalid")
-      let before =
-        list.filter(migrations.migrations(), fn(step) { step.version < 15 })
-      postgres.migrate_with(database, before) |> should.equal(Ok(Nil))
-      let connection = postgres.connection(database)
-      let assert Ok(_) =
-        pog.query(
-          "CREATE INDEX " <> index <> " ON grind_jobs (queue, settle_at, id)",
-        )
-        |> pog.execute(on: connection)
-      let assert Ok(_) =
-        pog.query(
-          "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(quote_ident(current_schema()) || '."
-          <> index
-          <> "')",
-        )
-        |> pog.execute(on: connection)
-      index_validity(connection) |> should.equal([False])
+  use url <- with_url(database_url())
+  use database <- with_fresh_schema(url, "concurrent_invalid")
+  let before =
+    list.filter(migrations.migrations(), fn(step) { step.version < 15 })
+  postgres.migrate_with(database, before) |> should.equal(Ok(Nil))
+  let connection = postgres.connection(database)
+  let assert Ok(_) =
+    pog.query(
+      "CREATE INDEX " <> index <> " ON grind_jobs (queue, settle_at, id)",
+    )
+    |> pog.execute(on: connection)
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(quote_ident(current_schema()) || '."
+      <> index
+      <> "')",
+    )
+    |> pog.execute(on: connection)
+  index_validity(connection) |> should.equal([False])
 
-      postgres.migrate(database) |> should.equal(Ok(Nil))
-      index_validity(connection) |> should.equal([True])
-      schema_marker_max_version(connection) |> should.equal(15)
-    }
-  }
+  postgres.migrate(database) |> should.equal(Ok(Nil))
+  index_validity(connection) |> should.equal([True])
+  schema_marker_max_version(connection) |> should.equal(15)
 }
 
 fn index_validity(connection: pog.Connection) -> List(Bool) {

@@ -18,6 +18,7 @@
 
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
+import gleam/list
 import gleam/result
 import grind_bench/harness_db
 import pog
@@ -80,23 +81,10 @@ pub fn snapshot(connection: pog.Connection) -> Result(Totals, Nil) {
   case harness_db.execute(query, connection) {
     Error(_) -> Error(Nil)
     Ok(returned) ->
-      Ok(
-        returned.rows
-        |> list_fold_into_dict,
-      )
-  }
-}
-
-fn list_fold_into_dict(rows: List(#(Bucket, Int, Float))) -> Totals {
-  rows
-  |> fold_rows(dict.new())
-}
-
-fn fold_rows(rows: List(#(Bucket, Int, Float)), acc: Totals) -> Totals {
-  case rows {
-    [] -> acc
-    [#(bucket, calls, total_ms), ..rest] ->
-      fold_rows(rest, dict.insert(acc, bucket, #(calls, total_ms)))
+      returned.rows
+      |> list.map(fn(row: #(Bucket, Int, Float)) { #(row.0, #(row.1, row.2)) })
+      |> dict.from_list
+      |> Ok
   }
 }
 
@@ -115,24 +103,12 @@ pub fn diff(
       let before_totals = result.unwrap(before, dict.new())
       after_totals
       |> dict.to_list
-      |> list_map_diff(before_totals)
-    }
-  }
-}
-
-fn list_map_diff(
-  rows: List(#(Bucket, #(Int, Float))),
-  before: Totals,
-) -> List(#(Bucket, Int, Float)) {
-  case rows {
-    [] -> []
-    [#(bucket, #(calls, total_ms)), ..rest] -> {
-      let #(before_calls, before_total_ms) =
-        result.unwrap(dict.get(before, bucket), #(0, 0.0))
-      [
-        #(bucket, calls - before_calls, total_ms -. before_total_ms),
-        ..list_map_diff(rest, before)
-      ]
+      |> list.map(fn(row) {
+        let #(bucket, #(calls, total_ms)) = row
+        let #(before_calls, before_total_ms) =
+          result.unwrap(dict.get(before_totals, bucket), #(0, 0.0))
+        #(bucket, calls - before_calls, total_ms -. before_total_ms)
+      })
     }
   }
 }

@@ -11,14 +11,14 @@ import grind/internal/consumer
 import grind/internal/runtime
 import grind/job
 import grind/queue
-import grind/support/env.{monotonic_ms, queue_database_url}
+import grind/support/env.{monotonic_ms, queue_database_url, with_url}
 import grind/worker
 
 /// A job that outlives its grace is reported, after that one grace. A second
 /// grace during the supervisor's shutdown would double the wait, and with
 /// the default grace it exceeds the shutdown bound.
 pub fn facade_stop_waits_one_grace_for_a_job_that_outlives_it_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let grace_ms = 2000
   let #(jobs, _) = start_with_running_jobs(url, [grace_ms])
   let started_at = monotonic_ms()
@@ -29,7 +29,7 @@ pub fn facade_stop_waits_one_grace_for_a_job_that_outlives_it_test() {
 /// Each queue is waited for as long as its own grace, whatever order the
 /// queues answer in.
 pub fn facade_stop_counts_queues_with_different_graces_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, _) = start_with_running_jobs(url, [100, 4000, 100])
   grind.stop(jobs) |> should.equal(Ok(grind.StoppedWithActiveWork(3)))
 }
@@ -37,7 +37,7 @@ pub fn facade_stop_counts_queues_with_different_graces_test() {
 /// A coordinator blocked in a storage call does not answer the drain, so its
 /// running job is unaccounted for.
 pub fn facade_stop_reports_a_queue_that_does_not_answer_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, coordinators) = start_with_running_jobs(url, [100])
   let assert [coordinator] = coordinators
   let assert Ok(pid) = process.named(coordinator)
@@ -47,7 +47,7 @@ pub fn facade_stop_reports_a_queue_that_does_not_answer_test() {
 
 /// A queue that answers does not hide one that does not.
 pub fn facade_stop_reports_a_silent_queue_beside_a_busy_one_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, coordinators) = start_with_running_jobs(url, [100, 100])
   let assert [silent, _] = coordinators
   let assert Ok(pid) = process.named(silent)
@@ -59,7 +59,7 @@ pub fn facade_stop_reports_a_silent_queue_beside_a_busy_one_test() {
 /// running. Its supervisor is suspended so it stays absent until the drain
 /// is over and the shutdown has begun.
 pub fn facade_stop_reports_a_queue_without_a_coordinator_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, coordinators) = start_with_running_jobs(url, [100])
   let assert [coordinator] = coordinators
   let assert Ok(pid) = process.named(coordinator)
@@ -78,13 +78,6 @@ pub fn facade_stop_reports_a_queue_without_a_coordinator_test() {
   resume(supervisor)
   process.receive(stopped, within: 10_000)
   |> should.equal(Ok(Error(grind.StopTimedOut)))
-}
-
-fn with_database(run: fn(String) -> Nil) -> Nil {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run(url)
-  }
 }
 
 /// Starts a runtime with one queue per grace, each running one job that

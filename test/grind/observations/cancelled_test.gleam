@@ -1,73 +1,44 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{terminate_backend}
+import grind/support/trigger.{stall_commit}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
-import pog
 import sinal
-
-pub fn postgres_cancellation_observation_before_run_and_requested_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancellation_observation_emission_test(database_url)
-  }
-}
 
 /// `CancelledBeforeRun` (a queued job cancelled before any attempt) and
 /// `CancellationRequested` (an executing job) are the only two genuine
 /// writes; `CancellationRequested` can repeat verbatim for an idempotent
 /// re-request (`cancel_executing`'s own `COALESCE` re-affirms rather than
 /// rejects), proven here by cancelling the same executing job twice.
-fn run_cancellation_observation_emission_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
+pub fn postgres_cancellation_observation_before_run_and_requested_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok(int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("cancellation.emission", fn(value) {
+      let release = process.new_subject()
+      process.send(started, LongHandlerStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok(int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("cancellation-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(queued_handle) =
@@ -128,44 +99,18 @@ fn run_cancellation_observation_emission_test(database_url: String) -> Nil {
   postgres.state(database, executing_handle) |> should.equal(Ok(job.Succeeded))
 }
 
-pub fn postgres_cancellation_observation_absent_on_already_cancelled_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancellation_observation_absent_test(database_url)
-  }
-}
-
 /// The read-only outcomes (`AlreadyCancelled`, `AlreadyUncertain`,
 /// `AlreadyFinished`) commit nothing and must never emit — proven here by
 /// cancelling an already-cancelled job, then a genuine cancellation through
 /// the exact same producer arriving as the very next `cancellation`
 /// observation.
-fn run_cancellation_observation_absent_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.absent",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_cancellation_observation_absent_on_already_cancelled_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("cancellation.absent", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "cancellation-absent", definition, 1)
   let assert Ok(other_handle) =
@@ -206,49 +151,20 @@ fn run_cancellation_observation_absent_test(database_url: String) -> Nil {
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(other_handle))
 }
 
-pub fn postgres_cancellation_observation_absent_on_commit_unknown_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_cancellation_observation_commit_unknown_test(database_url)
-  }
-}
-
 /// A genuinely aborted commit (a deferred trigger's `pg_sleep` fires during
 /// `cancel`'s own transaction `COMMIT`; killing that backend aborts the
 /// whole transaction, including its own `grind_jobs` update) reports
 /// `CancellationCommitUnknown` and must never emit. Once the trigger is
 /// dropped, cancelling the same still-`queued` job for real is the sentinel
 /// through the same producer.
-fn run_cancellation_observation_commit_unknown_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_cancellation_observation_absent_on_commit_unknown_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-commit-unknown-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-commit-unknown-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.commit.unknown",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("cancellation.commit.unknown", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "cancellation-commit-unknown", definition, 1)
   let assert Ok(sentinel_handle) =
@@ -257,33 +173,14 @@ fn run_cancellation_observation_commit_unknown_test(
   let job_id = job.id_value(handle)
 
   let trigger_name = "grind_test_cancellation_commit_unknown_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT (NEW.id = "
-      <> int.to_string(job_id)
-      <> ") THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
+  let drop_trigger =
+    stall_commit(
+      connection,
+      trigger_name,
+      after: "UPDATE",
+      on: "grind_jobs",
+      matching: "NEW.id = " <> int.to_string(job_id),
     )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER "
-      <> trigger_name
-      <> " AFTER UPDATE ON grind_jobs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  let drop_trigger = fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
   use <- exception.defer(drop_trigger)
 
   let signal = process.new_subject()

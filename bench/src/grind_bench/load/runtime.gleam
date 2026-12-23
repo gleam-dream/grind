@@ -22,7 +22,7 @@ pub fn halt(code: Int) -> Nil
 pub fn monotonic_ms() -> Int
 
 @external(erlang, "grind_bench_ffi", "wall_clock_unix_ms")
-fn wall_clock_unix_ms() -> Int
+pub fn wall_clock_unix_ms() -> Int
 
 @external(erlang, "grind_bench_ffi", "cpu_times_ms")
 pub fn cpu_times_ms_ffi(pg_data_dir: String) -> Result(Int, Nil)

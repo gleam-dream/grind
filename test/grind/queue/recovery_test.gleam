@@ -2,17 +2,16 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/result
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{
   attempt_snapshot, wait_for_job_state, wait_for_succeeded,
 }
@@ -22,58 +21,15 @@ import grind/support/queue_signals.{
   WorkerInvoked,
 }
 import grind/support/queue_timing.{await_new_coordinator_pid, database_time_ms}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import pog
 
-pub fn postgres_stopped_consumer_handle_does_not_retarget_after_restart_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_stale_consumer_handle_test(database_url)
-  }
-}
-
 pub fn postgres_supervised_owner_restart_resumes_automatic_polling_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_owner_restart_test(database_url)
-  }
-}
-
-pub fn postgres_coordinator_loss_with_active_work_quarantines_without_replay_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_coordinator_loss_test(database_url)
-  }
-}
-
-pub fn postgres_owner_loss_recovers_on_fresh_consumer_after_pool_restart_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_owner_loss_recovers_after_pool_restart_test(database_url)
-  }
-}
-
-fn run_owner_restart_test(database_url: String) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "owner-restart-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "owner-restart-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("owner.restart", "v1", input_codec, output_codec, fn(value) {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("owner.restart", fn(value) {
       Ok("restarted-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("owner-restart")
@@ -152,7 +108,8 @@ fn attempt_accounting(
   })
 }
 
-fn run_coordinator_loss_test(database_url: String) -> Nil {
+pub fn postgres_coordinator_loss_with_active_work_quarantines_without_replay_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -161,36 +118,18 @@ fn run_coordinator_loss_test(database_url: String) -> Nil {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "coordinator-loss-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "coordinator-loss-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "coordinator.loss",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(invoked, WorkerInvoked)
-        process.send(started, CoordinatorLossStarted(process.self(), release))
-        case process.receive(release, within: 20_000) {
-          Ok(ReleaseAttempt) -> Ok("coordinator-loss-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("coordinator.loss", fn(value) {
+      let release = process.new_subject()
+      process.send(invoked, WorkerInvoked)
+      process.send(started, CoordinatorLossStarted(process.self(), release))
+      case process.receive(release, within: 20_000) {
+        Ok(ReleaseAttempt) -> Ok("coordinator-loss-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("coordinator-loss")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -300,26 +239,11 @@ fn run_coordinator_loss_test(database_url: String) -> Nil {
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedCleanly))
 }
 
-fn run_stale_consumer_handle_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "stale-consumer-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "stale-consumer-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("stale.consumer", "v1", input_codec, output_codec, fn(value) {
+pub fn postgres_stopped_consumer_handle_does_not_retarget_after_restart_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("stale.consumer", fn(value) {
       Ok("generation-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("stale-consumer")
@@ -341,34 +265,12 @@ fn run_stale_consumer_handle_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_manual_wait_survives_a_handler_longer_than_thirty_seconds_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_long_handler_wait_test(database_url)
-  }
-}
-
-fn run_long_handler_wait_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "long-handler-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "long-handler-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let started = process.new_subject()
   let finished = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("long.handler", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("long.handler", fn(value) {
       let release = process.new_subject()
       process.send(started, LongHandlerStarted(release))
       let _ = process.receive(release, within: 60_000)
@@ -414,9 +316,8 @@ fn run_long_handler_wait_test(database_url: String) -> Nil {
 /// only closed and reopened after the owner and its cascaded worker are both
 /// confirmed dead, as recovery plumbing following that death, not as a second
 /// failure landing during active work.
-fn run_owner_loss_recovers_after_pool_restart_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_owner_loss_recovers_on_fresh_consumer_after_pool_restart_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -425,22 +326,10 @@ fn run_owner_loss_recovers_after_pool_restart_test(
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "owner-pool-loss-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "owner-pool-loss-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("owner.pool.loss", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("owner.pool.loss", fn(value) {
       let release = process.new_subject()
       process.send(invoked, WorkerInvoked)
       process.send(started, OwnerPoolLossStarted(process.self(), release))

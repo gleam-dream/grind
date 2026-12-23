@@ -1,27 +1,27 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None, Some}
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/concurrency.{spawn_submit}
-import grind/support/env.{database_url, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/observers.{detach}
 import grind/support/submission_helpers.{submit_with_id_immediately}
-import grind/support/submissions.{submit_keep_existing, unique_test_worker}
+import grind/support/submissions.{
+  int_string_worker, submit_keep_existing, unique_test_worker,
+}
 import grind/support/syncrep.{
   backend_pid_is_alive, install_syncrep_reply_trigger,
   require_syncrep_cluster_configured, terminate_backend, wait_for_backend_gone,
   wait_for_syncrep_trigger_backend,
 }
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/telemetry
 import pog
 import sinal
@@ -38,38 +38,14 @@ import sinal
 // above (per-producer FIFO through one Forwarder makes this deterministic,
 // not racy).
 
-pub fn postgres_admitted_observation_plain_submit_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_admitted_plain_submit_test(database_url)
-  }
-}
-
 /// Plain `submit`/`submit_at`: `committed_state` and `available_at_unix_ms`
 /// come from the insert's own `RETURNING`, `submission_id` is the id Grind
 /// generated for the submission's receipt, and `confirmation` is `Replied`.
-fn run_admitted_plain_submit_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "admitted-plain-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "admitted-plain-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("admitted.plain", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+pub fn postgres_admitted_observation_plain_submit_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("admitted.plain", fn(value) { Ok(int.to_string(value)) })
   let signal = process.new_subject()
   let attachment =
     sinal.observe(telemetry.admitted(), fn(measurements, metadata) {
@@ -118,14 +94,6 @@ fn run_admitted_plain_submit_test(database_url: String) -> Nil {
   past_metadata.committed_state |> should.equal(public_job.Queued)
 }
 
-pub fn postgres_admitted_observation_unique_inserted_and_reconciled_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_admitted_unique_inserted_reconciled_test(database_url)
-  }
-}
-
 /// A fresh unique admission (`Inserted`) is `Replied`, with a known
 /// `available_at_unix_ms`. Replaying the exact same `submission_id` and
 /// request hits the receipt inside `admission_transaction` itself before any
@@ -134,12 +102,10 @@ pub fn postgres_admitted_observation_unique_inserted_and_reconciled_test() {
 /// `available_at_unix_ms: None` (the receipt-matched path never re-derives
 /// it, the same limitation `acknowledged` documents for its own
 /// receipt-matched commits).
-fn run_admitted_unique_inserted_reconciled_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_unique_inserted_and_reconciled_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_admitted_unique_inserted",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("admitted.unique.inserted-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -193,23 +159,14 @@ fn run_admitted_unique_inserted_reconciled_test(database_url: String) -> Nil {
   second_metadata.available_at_unix_ms |> should.equal(None)
 }
 
-pub fn postgres_admitted_observation_unique_existing_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_admitted_unique_existing_test(database_url)
-  }
-}
-
 /// A distinct `submission_id` that lands on an already-occupied uniqueness
 /// key (`Existing`) is its own fresh commit (`Replied`) — this exact
 /// submission's own receipt row is what got written, even though the job row
 /// itself is untouched.
-fn run_admitted_unique_existing_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_unique_existing_conflict_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_admitted_unique_existing",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("admitted.unique.existing-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -264,24 +221,16 @@ fn run_admitted_unique_existing_test(database_url: String) -> Nil {
   metadata.committed_state |> should.equal(public_job.Queued)
 }
 
-pub fn postgres_admitted_observation_existing_over_executing_available_at_none_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_admitted_existing_over_executing_test(database_url)
-  }
-}
-
 /// `available_at_unix_ms` is `Some` only when the committed/observed state
 /// is `Queued`, `Scheduled`, or `Retryable` — an `Existing` conflict can
 /// land on any other policy-eligible state too (`Incomplete` reaches as far
 /// as `Executing`), where the row's raw `available_at` is not a real
 /// next-run time and must be reported `None`.
-fn run_admitted_existing_over_executing_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_existing_over_executing_available_at_none_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_admitted_existing_executing_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("admitted.existing.executing-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -335,24 +284,15 @@ fn run_admitted_existing_over_executing_test(database_url: String) -> Nil {
   metadata.available_at_unix_ms |> should.equal(None)
 }
 
-pub fn postgres_admitted_observation_absent_on_submission_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_admitted_absent_on_conflict_test(database_url)
-  }
-}
-
 /// `SubmissionConflict` (the same `submission_id` reused for a materially
 /// different request) never reaches the database's own commit, so it must
 /// never emit — proven here by a subsequent, distinct submission through the
 /// exact same producer/forwarder arriving as the very next `admitted`
 /// observation.
-fn run_admitted_absent_on_conflict_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_absent_on_submission_conflict_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_admitted_conflict",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("admitted.conflict-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -407,26 +347,19 @@ fn run_admitted_absent_on_conflict_test(database_url: String) -> Nil {
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
 }
 
-pub fn postgres_admitted_observation_absent_from_reconcile_unique_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_admitted_absent_from_reconcile_unique_test(database_url)
-  }
-}
-
 /// Public `reconcile_unique` follows round 1's decision for
 /// `reconcile_acknowledgement`: it never emits, even though it can recover a
 /// genuine committed outcome (`Inserted`) from a `CommitUnknown` command —
 /// reusing the exact "(d) committed, reply lost, pool closed" scenario from
-/// `run_unique_committed_reply_lost_store_unavailable_test` above. Both are
+/// `postgres_submit_unique_committed_reply_lost_store_unavailable_test` above. Both are
 /// pure receipt reads offered for a caller to recover its own return value
 /// after a lost reply, not a fresh proof of commit tied to a call this
 /// module owns end to end — `submit_unique` itself already emits
 /// `Reconciled` for the equivalent in-call recovery (see the
 /// inserted-and-reconciled test above); a separate, possibly much later
 /// `reconcile_unique` call must not double-report the same commit.
-fn run_admitted_absent_from_reconcile_unique_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_absent_from_reconcile_unique_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let signal = process.new_subject()
   let attachment =
@@ -525,13 +458,6 @@ fn run_admitted_absent_from_reconcile_unique_test(database_url: String) -> Nil {
   sentinel_metadata.ref.job_id |> should.equal(job.id_value(sentinel_handle))
 }
 
-pub fn postgres_admitted_observation_in_call_post_commit_unknown_reconciled_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_admitted_in_call_reconciled_test(database_url)
-  }
-}
-
 /// The other `Reconciled` path, distinct from the in-transaction receipt hit
 /// the inserted-and-reconciled test above proves: `submit_unique`'s own
 /// commit reply is lost (the `SyncRep`-park-then-terminate harness), so its
@@ -539,10 +465,11 @@ pub fn postgres_admitted_observation_in_call_post_commit_unknown_reconciled_test
 /// `run`'s own follow-up `reconcile_from_receipt` call, made within this
 /// exact same `submit_unique` call before it ever returns, finds the
 /// now-visible receipt and resolves `Ok(Inserted(handle))` transparently
-/// (`run_unique_committed_reply_lost_test`'s own scenario). This is proven
+/// (`postgres_submit_unique_committed_reply_lost_returns_inserted_test`'s own scenario). This is proven
 /// committed by a receipt read, not a fresh write, so exactly one `admitted`
 /// event is emitted, `Reconciled`, with `available_at_unix_ms: None`.
-fn run_admitted_in_call_reconciled_test(database_url: String) -> Nil {
+pub fn postgres_admitted_observation_in_call_post_commit_unknown_reconciled_test() {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let signal = process.new_subject()
   let attachment =
@@ -551,11 +478,7 @@ fn run_admitted_in_call_reconciled_test(database_url: String) -> Nil {
     })
   use <- exception.defer(fn() { detach(attachment) })
 
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
 
@@ -626,19 +549,9 @@ fn run_admitted_in_call_reconciled_test(database_url: String) -> Nil {
 /// has (`postgres_admitted_observation_unique_inserted_and_reconciled_test`),
 /// proven here for the "no policy" path.
 pub fn postgres_admitted_observation_submit_with_id_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_admitted_observation_submit_with_id_test(database_url)
-  }
-}
-
-fn run_admitted_observation_submit_with_id_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_admitted_submit_with_id_" <> suffix,
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("admitted.submit-with-id-" <> suffix)
   let test_queue = "admitted-submit-with-id-" <> suffix
   let submission_text = "admitted-submit-with-id-" <> suffix

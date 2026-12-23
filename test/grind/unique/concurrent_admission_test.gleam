@@ -10,7 +10,7 @@ import grind/support/concurrency.{
   install_unique_insert_barrier, spawn_lock_holder, spawn_submit,
   unique_test_lock_key,
 }
-import grind/support/env.{database_url}
+import grind/support/env.{database_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_overlap_shape, unique_domain_lock_query_like, unique_insert_query_like,
@@ -30,13 +30,7 @@ import pog
 /// `Inserted` and the other two settle as `Existing` referencing that same
 /// job id, and exactly one row is ever persisted.
 pub fn postgres_submit_unique_concurrent_admission_forced_overlap_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_concurrent_overlap_test(database_url)
-  }
-}
-
-fn run_unique_concurrent_overlap_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.overlap-" <> suffix
   let worker_def = unique_test_worker(worker_id)
@@ -181,13 +175,7 @@ fn run_unique_concurrent_overlap_test(database_url: String) -> Nil {
 /// another, on the same key, still serialize against each other: one row,
 /// not two.
 pub fn postgres_submit_unique_concurrent_admission_mixed_scope_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_concurrent_mixed_scope_test(database_url)
-  }
-}
-
-fn run_unique_concurrent_mixed_scope_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.mixed-scope-" <> suffix
   let worker_def = unique_test_worker(worker_id)
@@ -330,13 +318,7 @@ fn run_unique_concurrent_mixed_scope_test(database_url: String) -> Nil {
 /// receipt lookup genuinely runs, and matches, before B ever performs its
 /// own candidate selection.
 pub fn postgres_submit_unique_receipt_ordering_returns_committed_decision_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_receipt_ordering_test(database_url)
-  }
-}
-
-fn run_unique_receipt_ordering_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let worker_id = "unique.receipt-order-" <> suffix
   let worker_def = unique_test_worker(worker_id)

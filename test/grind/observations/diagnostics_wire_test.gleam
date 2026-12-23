@@ -440,6 +440,32 @@ pub fn parking_failed_native_contract_test() {
   rejects_enum(event, measurements, base, "failure")
 }
 
+pub fn ending_failed_native_contract_test() {
+  let event = telemetry.ending_failed()
+  let measurements =
+    native_map([#("count", dynamic.int(1)), #("monotonic_ms", dynamic.int(99))])
+  use #(failure, name) <- list.each([
+    #(telemetry.EndingFunctionFailed, "function_failed"),
+    #(telemetry.EndingFunctionCrashed, "function_crashed"),
+    #(telemetry.EndingFunctionTimedOut, "function_timed_out"),
+    #(telemetry.EndingTransactionEnded, "transaction_ended"),
+    #(telemetry.EndingStorageFailed, "storage_failed"),
+  ])
+  let base =
+    native_map(
+      list.append(context_entries(), [#("failure", dynamic.string(name))]),
+    )
+  round_trip(
+    event,
+    "ending_failed",
+    telemetry.JobMeasurements(1, 99),
+    telemetry.EndingFailedMetadata(context(), failure),
+    measurements,
+    base,
+  )
+  rejects_enum(event, measurements, base, "failure")
+}
+
 pub fn capacity_native_contract_test() {
   let event = telemetry.capacity()
   let measurements =

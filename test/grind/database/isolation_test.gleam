@@ -1,27 +1,20 @@
 import exception
 import gleam/dynamic/decode
 import gleam/int
-import gleam/json
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
-import grind/internal/worker
 import grind/support/env.{
   database_url, owner_a_url, unique_test_run_id, user_schema_fallback_url,
+  with_url,
 }
 import grind/support/schema_roles.{
   create_isolated_schema_role, drop_isolated_schema_role, role_scoped_url,
 }
+import grind/support/submissions.{int_string_worker}
 import pog
-
-pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
-  case owner_a_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_two_schemas_isolated_test(database_url)
-  }
-}
 
 /// Isolation between logically distinct Grind installations is the
 /// PostgreSQL schema (`search_path`) alone now — never a `storage_owner`
@@ -45,7 +38,8 @@ pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
 /// expected consequence of per-schema isolation, not a bug, and precisely
 /// why row counts (not cross-schema handle reads) are the correct proof
 /// here.
-fn run_two_schemas_isolated_test(base_url: String) -> Nil {
+pub fn postgres_two_schemas_share_a_database_but_stay_isolated_test() {
+  use base_url <- with_url(owner_a_url())
   let assert Ok(admin_validated) =
     postgres.settings(base_url) |> postgres.validate
   let assert Ok(admin_database) = postgres.start(admin_validated)
@@ -78,26 +72,8 @@ fn run_two_schemas_isolated_test(base_url: String) -> Nil {
   let connection_a = postgres.connection(database_a)
   let connection_b = postgres.connection(database_b)
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "schema-isolation-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "schema-isolation-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker_def) =
-    worker.define(
-      "schema.isolation",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker_def =
+    int_string_worker("schema.isolation", fn(value) { Ok(int.to_string(value)) })
 
   // Jobs: one submission per schema, but each schema's own `grind_jobs`
   // holds exactly its own row — never the other schema's.
@@ -181,13 +157,6 @@ fn count_grind_jobs(connection: pog.Connection) -> Int {
   count
 }
 
-pub fn postgres_two_urls_to_the_same_schema_share_it_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_two_urls_same_schema_test(database_url)
-  }
-}
-
 /// Two pools reaching the exact same physical database/schema through
 /// textually different connection strings — the second carries an extra,
 /// unrecognized query parameter `pog.url_config` inspects only for
@@ -203,7 +172,8 @@ pub fn postgres_two_urls_to_the_same_schema_share_it_test() {
 /// address this suite's disposable cluster binds, which is not guaranteed
 /// on every machine or CI image (an IPv6-first resolver could send
 /// `localhost` to `::1` instead, where nothing is listening).
-fn run_two_urls_same_schema_test(database_url: String) -> Nil {
+pub fn postgres_two_urls_to_the_same_schema_share_it_test() {
+  use database_url <- with_url(database_url())
   let differently_decorated_url = database_url <> "&grind_test_marker=b"
   differently_decorated_url |> should.not_equal(database_url)
   let assert Ok(validated_a) =
@@ -216,26 +186,10 @@ fn run_two_urls_same_schema_test(database_url: String) -> Nil {
   use <- exception.defer(fn() { postgres.close(database_b) })
   let assert Ok(Nil) = postgres.migrate(database_a)
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cross-endpoint-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cross-endpoint-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cross-endpoint.owner",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("cross-endpoint.owner", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database_a, "cross-endpoint-owner", definition, 7)
 
@@ -269,13 +223,7 @@ fn run_two_urls_same_schema_test(database_url: String) -> Nil {
 /// key from both roles concurrently and asserts exactly one is `Inserted`
 /// and the other observes it as `Existing` — never two independent rows.
 pub fn postgres_user_schema_fallback_shares_one_installation_test() {
-  case user_schema_fallback_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_user_schema_fallback_test(database_url)
-  }
-}
-
-fn run_user_schema_fallback_test(base_url: String) -> Nil {
+  use base_url <- with_url(user_schema_fallback_url())
   let assert Ok(admin_validated) =
     postgres.settings(base_url) |> postgres.validate
   let assert Ok(admin_database) = postgres.start(admin_validated)
@@ -308,26 +256,10 @@ fn run_user_schema_fallback_test(base_url: String) -> Nil {
   postgres.installation(database_x)
   |> should.equal(postgres.installation(database_y))
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "user-schema-fallback-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "user-schema-fallback-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker_def) =
-    worker.define(
-      "user-schema-fallback.worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker_def =
+    int_string_worker("user-schema-fallback.worker", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(period) =
     unique.within_milliseconds(60_000, unique.FromInsertion)
   let policy =

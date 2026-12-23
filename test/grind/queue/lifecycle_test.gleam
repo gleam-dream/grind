@@ -1,36 +1,28 @@
-import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/json
 import gleam/list
 import gleeunit/should
 import grind/internal/consumer as queue
-import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 
 pub fn postgres_consumer_stop_cleans_only_its_own_normal_exit_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let reply = process.new_subject()
-      let _ =
-        process.spawn_unlinked(fn() {
-          process.trap_exits(True)
-          stop_cycles(url)
-          process.send(reply, Nil)
-        })
-      process.receive(reply, 10_000) |> should.equal(Ok(Nil))
-    }
-  }
+  use url <- with_url(queue_database_url())
+  let reply = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      process.trap_exits(True)
+      stop_cycles(url)
+      process.send(reply, Nil)
+    })
+  process.receive(reply, 10_000) |> should.equal(Ok(Nil))
 }
 
 fn stop_cycles(url: String) -> Nil {
-  let assert Ok(settings) = postgres.settings(url) |> postgres.validate
-  let assert Ok(database) = postgres.start(settings)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(url)
   let assert Ok(codec) =
     worker.codec("lifecycle-int", worker.infallible(json.int), decode.int)
   let assert Ok(definition) =

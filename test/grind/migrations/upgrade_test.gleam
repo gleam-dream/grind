@@ -3,7 +3,6 @@ import fault_proxy
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None}
 import gleam/result
@@ -18,13 +17,15 @@ import grind/internal/unique
 import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{schema_upgrade_fresh_url, schema_upgrade_url}
+import grind/support/env.{schema_upgrade_fresh_url, schema_upgrade_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/migration_fixtures.{
   apply_sql_statements, grind_catalog_digest, latest_migration,
   read_sql_statements_from_file,
 }
-import grind/support/submissions.{submit_keep_existing, unique_receipt_exists}
+import grind/support/submissions.{
+  int_string_worker, submit_keep_existing, unique_receipt_exists,
+}
 import grind/support/syncrep.{
   install_syncrep_reply_trigger, require_syncrep_cluster_configured,
   terminate_backend, wait_for_backend_gone, wait_for_syncrep_trigger_backend,
@@ -81,26 +82,10 @@ pub fn postgres_migrate_upgrade_from_frozen_v11_fixture_test() {
 }
 
 fn legacy_upgrade_worker() -> worker.Worker(Int, String, LookupFailure) {
-  let assert Ok(input_codec) =
-    worker.codec(
-      "upgrade-legacy-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "upgrade-legacy-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker_def) =
-    worker.define(
-      "upgrade.legacy-worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker_def =
+    int_string_worker("upgrade.legacy-worker", fn(value) {
+      Ok(int.to_string(value))
+    })
   worker_def
 }
 
@@ -383,26 +368,10 @@ fn run_upgrade_harness_test(upgrade_url: String, fresh_url: String) -> Nil {
 
   // The upgraded schema is fully functional for ordinary new traffic:
   // submit/claim/ack on a fresh job.
-  let assert Ok(input_codec) =
-    worker.codec(
-      "upgrade-smoke-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "upgrade-smoke-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(smoke_worker) =
-    worker.define(
-      "upgrade.smoke-worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let smoke_worker =
+    int_string_worker("upgrade.smoke-worker", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("upgrade-smoke")
   let assert Ok(workers) = registry.register(workers, smoke_worker)
   let assert Ok(handle) =
@@ -587,7 +556,7 @@ fn job_id_for_queue(
 /// Two independent submissions are seeded against the frozen v11 fixture:
 ///
 /// (a) Genuinely committed, reply lost — the same deferred-constraint
-/// `synchronous_commit` trigger `run_unique_committed_reply_lost_store_unavailable_test`
+/// `synchronous_commit` trigger `postgres_submit_unique_committed_reply_lost_store_unavailable_test`
 /// uses, not the TCP fault proxy: **empirically, the TCP
 /// proxy's `OnCommit`/`DropReply` does not produce this half for
 /// `submit_unique`.** Traced with `pg_stat_activity` while debugging this
@@ -630,13 +599,7 @@ fn job_id_for_queue(
 /// committed, so there is nothing to find on either schema, never a false
 /// positive.
 pub fn postgres_migrate_upgrade_reconcile_unique_lost_reply_test() {
-  case upgrade_lost_reply_url() {
-    Error(Nil) -> Nil
-    Ok(direct_url) -> run_upgrade_reconcile_unique_lost_reply_test(direct_url)
-  }
-}
-
-fn run_upgrade_reconcile_unique_lost_reply_test(direct_url: String) -> Nil {
+  use direct_url <- with_url(upgrade_lost_reply_url())
   let assert Ok(direct_validated) =
     postgres.settings(direct_url) |> postgres.validate
   let assert Ok(direct_database) = postgres.start(direct_validated)

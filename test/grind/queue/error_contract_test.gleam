@@ -17,7 +17,8 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/worker_failure.{
   type LookupFailure, AccountMissing, decode_lookup_failure,
   encode_lookup_failure,
@@ -26,41 +27,6 @@ import one_shot
 import pog
 
 const error_contract = "error-contract-error-v1"
-
-pub fn postgres_snoozed_job_with_error_codec_runs_again_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_snooze_then_run_test(database_url)
-  }
-}
-
-pub fn postgres_succeeded_job_with_error_codec_binds_handle_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_success_then_bind_test(database_url)
-  }
-}
-
-pub fn postgres_failed_job_with_error_codec_binds_handle_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_failure_then_bind_test(database_url)
-  }
-}
-
-pub fn postgres_discarded_and_cancelled_jobs_with_error_codec_bind_handle_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_discard_and_cancel_then_bind_test(database_url)
-  }
-}
-
-pub fn postgres_replayed_job_with_error_codec_runs_again_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_replay_then_run_test(database_url)
-  }
-}
 
 fn typed_worker(
   id: String,
@@ -102,11 +68,7 @@ fn with_consumer(
   definitions: List(worker.Worker(Int, String, LookupFailure)),
   next: fn(postgres.Database, queue.Consumer) -> Nil,
 ) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let assert Ok(workers) = registry.new(queue_name)
   let workers =
     definitions
@@ -135,7 +97,8 @@ fn stored_error_version(
   version
 }
 
-fn run_snooze_then_run_test(database_url: String) -> Nil {
+pub fn postgres_snoozed_job_with_error_codec_runs_again_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(no_delay) = worker.retry_delay(0)
   let snooze_once = one_shot.armed()
   let definition =
@@ -168,7 +131,8 @@ fn run_snooze_then_run_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("ran after snooze 1")))
 }
 
-fn run_success_then_bind_test(database_url: String) -> Nil {
+pub fn postgres_succeeded_job_with_error_codec_binds_handle_test() {
+  use database_url <- with_url(queue_database_url())
   let definition =
     typed_worker("error-contract.success", fn(value) {
       worker.WorkerSucceeded("done " <> int.to_string(value))
@@ -189,7 +153,8 @@ fn run_success_then_bind_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("done 2")))
 }
 
-fn run_failure_then_bind_test(database_url: String) -> Nil {
+pub fn postgres_failed_job_with_error_codec_binds_handle_test() {
+  use database_url <- with_url(queue_database_url())
   let typed =
     typed_worker("error-contract.failure", fn(value) {
       worker.WorkerFailed(AccountMissing(value))
@@ -213,7 +178,8 @@ fn run_failure_then_bind_test(database_url: String) -> Nil {
   )
 }
 
-fn run_discard_and_cancel_then_bind_test(database_url: String) -> Nil {
+pub fn postgres_discarded_and_cancelled_jobs_with_error_codec_bind_handle_test() {
+  use database_url <- with_url(queue_database_url())
   let discarding =
     typed_worker("error-contract.discard", fn(_) {
       worker.WorkerDiscarded("not worth retrying")
@@ -245,7 +211,8 @@ fn run_discard_and_cancel_then_bind_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.CancelledWithReason("cancelled by caller")))
 }
 
-fn run_replay_then_run_test(database_url: String) -> Nil {
+pub fn postgres_replayed_job_with_error_codec_runs_again_test() {
+  use database_url <- with_url(queue_database_url())
   let uncertain_once = one_shot.armed()
   let definition =
     typed_worker("error-contract.replay", fn(value) {

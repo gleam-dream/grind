@@ -13,48 +13,24 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/job as public_job
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
 import grind/telemetry
 import pog
 import sinal
 
-pub fn postgres_released_observation_emission_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_released_observation_emission_test(database_url)
-  }
-}
-
 /// `release_unstarted_claim` refunds a claim whose temporary worker child
 /// never started (before `execute_claim`/`acknowledge_claim` ever run).
 /// `restored_state` is the same state the row held before this claim.
-fn run_released_observation_emission_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "released-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "released-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "released.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_released_observation_emission_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("released.emission", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("released-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -96,39 +72,15 @@ fn run_released_observation_emission_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Queued))
 }
 
-pub fn postgres_released_observation_absent_when_not_unstarted_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_released_observation_absent_test(database_url)
-  }
-}
-
 /// `release_unstarted_claim` returning `Ok(False)` (the attempt fence no
 /// longer matches — here, because the claim was already acknowledged) must
 /// never emit — proven by a genuine release through the exact same producer
 /// arriving as the very next `released` observation.
-fn run_released_observation_absent_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "released-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "released-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("released.absent", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+pub fn postgres_released_observation_absent_when_not_unstarted_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("released.absent", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("released-absent")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(_) = postgres.submit(database, "released-absent", definition, 1)
@@ -148,7 +100,7 @@ fn run_released_observation_absent_test(database_url: String) -> Nil {
       "released-absent-owner",
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   attempt.acknowledge(
     database,
     "released-absent",
@@ -189,26 +141,13 @@ fn run_released_observation_absent_test(database_url: String) -> Nil {
   sentinel_metadata.ref.job_id |> should.equal(sentinel_id)
 }
 
-pub fn postgres_contract_mismatch_observation_emission_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_contract_mismatch_observation_emission_test(database_url)
-  }
-}
-
 /// A stored `output_version` that no longer matches the currently registered
 /// worker's codec (a deploy changed the codec without a worker/version bump)
 /// releases the claim as `contract_mismatch` — the same forced mismatch
 /// `run_batch_partial_error_test` uses.
-fn run_contract_mismatch_observation_emission_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_contract_mismatch_observation_emission_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "contract-mismatch-input-v1",
@@ -278,24 +217,13 @@ fn run_contract_mismatch_observation_emission_test(
   metadata.actual_version |> should.equal("contract-mismatch-output-v1")
 }
 
-pub fn postgres_contract_mismatch_observation_absent_on_matching_codec_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_contract_mismatch_observation_absent_test(database_url)
-  }
-}
-
 /// An ordinary claim whose stored codec versions match the registered worker
 /// never releases as `contract_mismatch` — proven by a following genuine
 /// mismatch through the exact same producer arriving as the very next
 /// `contract_mismatch` observation.
-fn run_contract_mismatch_observation_absent_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_contract_mismatch_observation_absent_on_matching_codec_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "contract-mismatch-absent-input-v1",

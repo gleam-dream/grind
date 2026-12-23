@@ -5,7 +5,10 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
 import grind/internal/diagnostics
+import grind/internal/ending
 import grind/internal/job
 import grind/internal/lease
 import grind/internal/postgres
@@ -143,6 +146,16 @@ fn reconcile_unknown_ack(
   }
 }
 
+/// Runs the worker's ending function in the acknowledgement transaction,
+/// given the state and description the job's row now has. It does nothing
+/// for a state that is no ending of its worker's.
+pub type End =
+  fn(pog.Connection, String, Option(String)) -> Result(Nil, ending.Failure)
+
+/// Commits `proposal` under the attempt's fence with its receipt. `end` runs
+/// between the two writes: after the fenced update, so a stale attempt never
+/// runs it, and before the receipt, so a retry that finds the receipt knows
+/// its writes committed.
 pub fn acknowledge_transaction(
   connection: pog.Connection,
   queue: String,
@@ -152,6 +165,7 @@ pub fn acknowledge_transaction(
   proposal: AckProposal,
   execution: worker.Execution,
   expected_output_version: String,
+  end: Option(End),
 ) -> Result(AckCommit, postgres.QueueRunError) {
   case
     matching_acknowledgement(
@@ -387,21 +401,42 @@ pub fn acknowledge_transaction(
                   )
                 Error(error) -> Error(error)
               }
-            [#(_, committed_state, _committed_description, available_at_ms)] ->
-              insert_acknowledgement(
-                connection,
-                queue,
-                attempt_owner,
-                claim,
-                command_id,
-                proposal,
-                committed_state,
-                available_at_for_observation(committed_state, available_at_ms),
-              )
+            [#(_, committed_state, committed_description, available_at_ms)] -> {
+              let insert = fn() {
+                insert_acknowledgement(
+                  connection,
+                  queue,
+                  attempt_owner,
+                  claim,
+                  command_id,
+                  proposal,
+                  committed_state,
+                  available_at_for_observation(committed_state, available_at_ms),
+                )
+              }
+              case end {
+                None -> insert()
+                Some(end) ->
+                  case end(connection, committed_state, committed_description) {
+                    Error(failure) -> Error(postgres.QueueEndingFailed(failure))
+                    Ok(Nil) -> insert() |> result.map_error(after_ending)
+                  }
+              }
+            }
             _ -> Error(postgres.QueueStorageInvariantViolated)
           }
       }
     }
+  }
+}
+
+/// The fenced update accepted the proposed values, so an error after the
+/// ending function ran says nothing about them.
+fn after_ending(error: postgres.QueueRunError) -> postgres.QueueRunError {
+  case error {
+    postgres.QueueAckFailed(error) ->
+      postgres.QueueEndingFailed(ending.StorageFailed(string.inspect(error)))
+    _ -> error
   }
 }
 

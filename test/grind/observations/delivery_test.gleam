@@ -1,8 +1,6 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
@@ -11,7 +9,6 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{count_acknowledgements_for_job}
 import grind/support/concurrency.{
@@ -19,7 +16,8 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, repeatable_read_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, repeatable_read_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, DroppedSignal, OverflowGateEntered,
@@ -27,26 +25,19 @@ import grind/support/observation_fixtures.{
   attach_dropped_observer, drain_subject_count, register_sentinel_worker,
 }
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import grind/telemetry
 import pog
 import sinal
 
-pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_overflow_reports_dropped_test(database_url)
-  }
-}
-
 /// One real checkout diagnostic blocks the shared forwarder. The following
 /// empty candidate query, two admissions, and six events per completed job
 /// are rejected while its only slot is occupied: exactly fifteen drops.
 /// Handler execution and durable ACKs continue through the blocked subscriber.
-fn run_acknowledged_observation_overflow_reports_dropped_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_observation_capacity(1)
@@ -54,26 +45,10 @@ fn run_acknowledged_observation_overflow_reports_dropped_test(
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-overflow-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-overflow-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.overflow",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("overflow-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.overflow", fn(value) {
+      Ok("overflow-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-overflow")
   let assert Ok(workers) = registry.register(workers, definition)
   let gate_entered = process.new_subject()
@@ -123,7 +98,7 @@ fn run_acknowledged_observation_overflow_reports_dropped_test(
         "overflow-owner",
         30_000,
       )
-    let execution = attempt.execute_claim_inline(claimed)
+    let execution = attempt.execute_claim_inline(claimed).execution
     attempt.acknowledge(
       database,
       "observation-overflow",
@@ -144,46 +119,17 @@ fn run_acknowledged_observation_overflow_reports_dropped_test(
   postgres.state(database, handle_b) |> should.equal(Ok(job.Succeeded))
 }
 
-pub fn postgres_acknowledged_observation_raising_handler_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_raising_handler_test(database_url)
-  }
-}
-
 /// A handler that raises never affects the job's own committed outcome:
 /// native `:telemetry` isolates the raise (detaching the faulty handler),
 /// and by the time any handler runs at all, `forwarder.emit`'s own hand-off
 /// to the forwarder has already returned, decoupled from the coordinator.
-fn run_acknowledged_observation_raising_handler_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-raising-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-raising-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.raising",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("raising-" <> int.to_string(value)) },
-    )
+pub fn postgres_acknowledged_observation_raising_handler_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("telemetry.raising", fn(value) {
+      Ok("raising-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-raising")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -200,13 +146,6 @@ fn run_acknowledged_observation_raising_handler_test(
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
   postgres.outcome(database, handle)
   |> should.equal(Ok(job.SucceededWith("raising-7")))
-}
-
-pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_forwarder_crash_loop_test(database_url)
-  }
 }
 
 /// Isolation hole (coordinator review, round 1 follow-up): a handler that
@@ -226,26 +165,11 @@ pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
 /// events, each killing whichever forwarder incarnation handles it, to
 /// exceed the default restart intensity well within its period, then proves
 /// the pool still serves a fresh submit and ack afterward.
-fn run_forwarder_crash_loop_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "forwarder-crash-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "forwarder-crash-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("forwarder.crash", "v1", input_codec, output_codec, fn(value) {
+pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("forwarder.crash", fn(value) {
       Ok("crash-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("forwarder-crash")
@@ -308,16 +232,6 @@ fn run_forwarder_crash_loop_test(database_url: String) -> Nil {
   drain_subject_count(observed, 0) |> should.equal(0)
 }
 
-pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_sequential_duplicate_test(
-        database_url,
-      )
-  }
-}
-
 /// Coordinator review, round 1 follow-up: proves the *early* receipt-match
 /// site — the `matching_acknowledgement` check at the very top of
 /// `acknowledge_transaction`, before any `UPDATE` is attempted — is also
@@ -328,34 +242,13 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
 /// the first call's own receipt already durably recorded. Named mutation:
 /// hardcoding `via_receipt_match: False` at this site makes this test fail
 /// (the second event would report `Replied`, not `Reconciled`).
-fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-dup-sequential-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-dup-sequential-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.dup.sequential",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let definition =
+    int_string_worker("telemetry.dup.sequential", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-dup-sequential")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -371,7 +264,7 @@ fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
       attempt_owner,
       30_000,
     )
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
 
   let signal = process.new_subject()
   let attachment =
@@ -421,7 +314,8 @@ fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
       attempt_owner,
       30_000,
     )
-  let sentinel_execution = attempt.execute_claim_inline(sentinel_claimed)
+  let sentinel_execution =
+    attempt.execute_claim_inline(sentinel_claimed).execution
   let #(sentinel_job_id, _, _) = attempt.claim_identity(sentinel_claimed)
   attempt.acknowledge(
     database,
@@ -434,20 +328,10 @@ fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
 }
 
-pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
-  case repeatable_read_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_concurrent_duplicate_test(
-        database_url,
-      )
-  }
-}
-
 /// Coordinator review, round 1 follow-up: proves the *other* untested
 /// receipt-match site — the re-check after a 0-row fenced `UPDATE` inside
 /// `acknowledge_transaction` — is `Reconciled`. Reuses
-/// `run_ack_duplicate_repeatable_read_test`'s exact forced-overlap
+/// `postgres_ack_duplicate_reports_ok_under_pinned_isolation_test`'s exact forced-overlap
 /// mechanism (a `BEFORE UPDATE` trigger parking the first acknowledgement
 /// behind a held advisory lock while a second, concurrent acknowledgement
 /// for the *same* claim genuinely waits on the row lock the first holds —
@@ -459,9 +343,8 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
 /// `via_receipt_match: False` at this site makes this test fail (B's event
 /// would report `Replied`, not `Reconciled`, and/or a second `Replied`
 /// event would appear instead of one `Replied` and one `Reconciled`).
-fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
+  use database_url <- with_url(repeatable_read_url())
   let suffix = unique_test_suffix()
   use entries <- with_unique_databases(database_url, [
     "grind_ack_obs_rr_a_" <> suffix,
@@ -469,26 +352,10 @@ fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
   ])
   let assert [#(database_a, connection_a), #(database_b, _)] = entries
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "ack-obs-rr-input-" <> suffix <> "-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ack-obs-rr-output-" <> suffix <> "-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "ack.obs.rr-" <> suffix,
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("ack.obs.rr-" <> suffix, fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("ack-obs-rr-" <> suffix)
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -500,7 +367,7 @@ fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
     postgres.submit(database_a, test_queue, definition, 8)
   let assert Ok(Some(claimed)) =
     attempt.claim_one(database_a, test_queue, workers, attempt_owner, 30_000)
-  let execution = attempt.execute_claim_inline(claimed)
+  let execution = attempt.execute_claim_inline(claimed).execution
   let #(job_id, _, _) = attempt.claim_identity(claimed)
 
   let signal = process.new_subject()
@@ -512,35 +379,17 @@ fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
 
   let lock_key = unique_test_lock_key(5)
   let trigger_name = "grind_test_ack_obs_overlap_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection_a,
+    trigger_name,
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
       <> " AND OLD.state = 'executing' AND NEW.state <> 'executing' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection_a)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> trigger_name
-      <> " BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection_a)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection_a)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection_a)
-    Nil
-  })
+      <> "); END IF;",
+  ))
 
   let acquire_query =
     pog.query(
@@ -604,7 +453,8 @@ fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
     postgres.submit(database_a, test_queue, sentinel_worker, 11)
   let assert Ok(Some(sentinel_claimed)) =
     attempt.claim_one(database_a, test_queue, workers, attempt_owner, 30_000)
-  let sentinel_execution = attempt.execute_claim_inline(sentinel_claimed)
+  let sentinel_execution =
+    attempt.execute_claim_inline(sentinel_claimed).execution
   let #(sentinel_job_id, _, _) = attempt.claim_identity(sentinel_claimed)
   attempt.acknowledge(
     database_a,
