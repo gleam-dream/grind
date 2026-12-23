@@ -2,7 +2,6 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None}
 import gleeunit/should
 import grind/internal/consumer as queue
@@ -15,6 +14,7 @@ import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import pog
 
@@ -27,30 +27,12 @@ import pog
 pub fn postgres_cancel_queued_job_before_execution_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-before-run-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-before-run-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let probe = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "worker.cancel.before.run",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        process.send(probe, WorkerInvoked)
-        Ok(int.to_string(value))
-      },
-    )
+  let definition =
+    int_string_worker("worker.cancel.before.run", fn(value) {
+      process.send(probe, WorkerInvoked)
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("cancel-before-run")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -87,35 +69,17 @@ pub fn postgres_cancel_queued_job_before_execution_test() {
 pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-running-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-running-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "worker.cancel.running",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) ->
-            Ok("completed-despite-cancel-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("worker.cancel.running", fn(value) {
+      let release = process.new_subject()
+      process.send(started, LongHandlerStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) ->
+          Ok("completed-despite-cancel-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("cancel-running")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -205,27 +169,11 @@ pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
 pub fn postgres_cancel_running_uncertain_proposal_is_preserved_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-uncertain-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-uncertain-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(ordinary) =
-    worker.define(
-      "worker.cancel.uncertain",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("ordinary-" <> int.to_string(value)) },
-    )
+  let ordinary =
+    int_string_worker("worker.cancel.uncertain", fn(value) {
+      Ok("ordinary-" <> int.to_string(value))
+    })
   let definition =
     worker.with_queue_handler(ordinary, fn(value) {
       let release = process.new_subject()
@@ -344,27 +292,11 @@ pub fn postgres_cancel_running_uncertain_proposal_is_preserved_test() {
 pub fn postgres_cancelled_expired_attempt_is_quarantined_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancel-expired-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancel-expired-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(ordinary) =
-    worker.define(
-      "worker.cancel.expired.replay",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let ordinary =
+    int_string_worker("worker.cancel.expired.replay", fn(value) {
+      Ok(int.to_string(value))
+    })
   let definition =
     worker.with_queue_handler(ordinary, fn(value) {
       let release = process.new_subject()

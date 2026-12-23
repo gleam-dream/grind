@@ -14,6 +14,7 @@ import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{RetryPolicyInvoked, WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
 }
@@ -66,18 +67,8 @@ pub fn postgres_queue_persists_typed_business_failure_test() {
 pub fn postgres_worker_discard_has_distinct_committed_outcome_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("discard-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "discard-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(ordinary) =
-    worker.define("worker.discard", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let ordinary =
+    int_string_worker("worker.discard", fn(value) { Ok(int.to_string(value)) })
   let discarding =
     worker.with_queue_handler(ordinary, fn(_) {
       worker.WorkerDiscarded("not needed")
@@ -122,22 +113,8 @@ pub fn postgres_worker_discard_has_distinct_committed_outcome_test() {
 pub fn postgres_worker_cancel_has_distinct_committed_outcome_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "worker-cancel-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "worker-cancel-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(ordinary) =
-    worker.define("worker.cancel", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let ordinary =
+    int_string_worker("worker.cancel", fn(value) { Ok(int.to_string(value)) })
   let cancelling =
     worker.with_queue_handler(ordinary, fn(_) {
       worker.WorkerCancelled("worker declined the job")
@@ -183,27 +160,13 @@ pub fn postgres_worker_cancel_has_distinct_committed_outcome_test() {
 pub fn postgres_worker_uncertainty_is_reconcilable_without_retry_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("uncertain-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "uncertain-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let effect_probe = process.new_subject()
   let policy_probe = process.new_subject()
-  let assert Ok(ordinary) =
-    worker.define(
-      "worker.effect.uncertain",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        process.send(effect_probe, WorkerInvoked)
-        Error(AccountMissing(value))
-      },
-    )
+  let ordinary =
+    int_string_worker("worker.effect.uncertain", fn(value) {
+      process.send(effect_probe, WorkerInvoked)
+      Error(AccountMissing(value))
+    })
   let assert Ok(limited) = worker.with_max_attempts(ordinary, 2)
   let assert Ok(retry_delay) = worker.retry_delay(1000)
   let retry_policy =
@@ -357,16 +320,8 @@ pub fn postgres_queue_rejects_output_codec_drift_before_invocation_test() {
 pub fn postgres_queue_commits_typed_worker_success_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("queue-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "queue-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(increment) =
-    worker.define("queue.increment", "v1", input_codec, output_codec, fn(value) {
+  let increment =
+    int_string_worker("queue.increment", fn(value) {
       Ok(int.to_string(value + 1))
     })
   let assert Ok(workers) = registry.new("default")

@@ -5,7 +5,6 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -16,12 +15,12 @@ import grind/internal/job
 import grind/internal/migrations
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{with_url}
 import grind/support/migration_fixtures.{grind_catalog_digest}
+import grind/support/submissions.{int_string_worker}
 import pog
 import simplifile
 
@@ -284,26 +283,10 @@ fn run_cigogne_e2e_test(e2e_url: String, fresh_url: String) -> Nil {
 
   // 3. Fully functional for ordinary API traffic: submit, claim, and run a
   // job to completion against the cigogne-applied schema.
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cigogne-e2e-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cigogne-e2e-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cigogne.e2e-worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("cigogne-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("cigogne.e2e-worker", fn(value) {
+      Ok("cigogne-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("cigogne-e2e")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =

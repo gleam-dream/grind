@@ -25,6 +25,8 @@ import grind/support/observers.{detach}
 import grind/support/queue_signals.{
   ConcurrentClaimWorkerStarted, WorkerDeathStarted, WorkerInvoked,
 }
+import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import one_shot
@@ -38,17 +40,9 @@ pub fn postgres_overlapping_claim_transactions_respect_skip_locked_test() {
 pub fn postgres_dead_idle_worker_is_released_before_activation_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("dead-idle-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "dead-idle-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("dead.idle", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("dead.idle", fn(value) {
       process.send(invoked, WorkerInvoked)
       Ok("activated-" <> int.to_string(value))
     })
@@ -123,27 +117,13 @@ pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
   submit_fill_yield_backlog(database, definition, job_count)
 
   let connection = postgres.connection(database)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_fill_yield_barrier() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.queue = 'fill-yield-shutdown' AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74911, 62); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER grind_test_fill_yield_barrier BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION grind_test_fill_yield_barrier()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_fill_yield_barrier ON grind_jobs",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_fill_yield_barrier()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_fill_yield_barrier",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.queue = 'fill-yield-shutdown' AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74911, 62); END IF;",
+  ))
 
   let #(lock_ready, lock_finished) =
     spawn_lock_holder(
@@ -236,17 +216,9 @@ pub fn postgres_independent_consumers_compete_for_one_live_claim_test() {
   let assert Ok(database_b) = postgres.start(settings_b)
   use <- exception.defer(fn() { postgres.close(database_b) })
   let assert Ok(Nil) = postgres.migrate(database_a)
-  let assert Ok(input_codec) =
-    worker.codec("claim-race-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claim-race-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let signals = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("claim.race", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("claim.race", fn(value) {
       let release = process.new_subject()
       process.send(signals, ConcurrentClaimWorkerStarted(release))
       case process.receive(release, within: 10_000) {
@@ -327,21 +299,9 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
   let assert Ok(database_b) = postgres.start(settings_b)
   use <- exception.defer(fn() { postgres.close(database_b) })
   let assert Ok(Nil) = postgres.migrate(database_a)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "claim-overlap-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "claim-overlap-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("claim.overlap", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("claim.overlap", fn(value) {
       process.send(invoked, value)
       Ok("overlap-" <> int.to_string(value))
     })
@@ -354,27 +314,15 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
 
   let connection = postgres.connection(database_a)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_claim_overlap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_claim_overlap",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
-      <> " AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74126, 31); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER grind_test_claim_overlap BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION grind_test_claim_overlap()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS grind_test_claim_overlap ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_claim_overlap()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+      <> " AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74126, 31); END IF;",
+  ))
 
   let #(lock_ready, lock_finished) =
     spawn_lock_holder(
@@ -427,22 +375,10 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
 pub fn postgres_temporary_worker_death_quarantines_without_replay_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "worker-death-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "worker-death-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("worker.death", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("worker.death", fn(value) {
       let release = process.new_subject()
       process.send(started, WorkerDeathStarted(process.self(), release))
       process.send(invoked, WorkerInvoked)
@@ -514,21 +450,9 @@ pub fn postgres_temporary_worker_death_quarantines_without_replay_test() {
 pub fn postgres_known_worker_start_failure_releases_unstarted_claim_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "start-failure-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "start-failure-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("start.failure", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("start.failure", fn(value) {
       process.send(invoked, Nil)
       Ok("started-" <> int.to_string(value))
     })

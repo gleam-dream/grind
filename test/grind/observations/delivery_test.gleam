@@ -1,8 +1,6 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
@@ -11,7 +9,6 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{count_acknowledgements_for_job}
 import grind/support/concurrency.{
@@ -28,6 +25,8 @@ import grind/support/observation_fixtures.{
   attach_dropped_observer, drain_subject_count, register_sentinel_worker,
 }
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import grind/telemetry
 import pog
@@ -46,26 +45,10 @@ pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-overflow-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-overflow-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.overflow",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("overflow-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.overflow", fn(value) {
+      Ok("overflow-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-overflow")
   let assert Ok(workers) = registry.register(workers, definition)
   let gate_entered = process.new_subject()
@@ -143,26 +126,10 @@ pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
 pub fn postgres_acknowledged_observation_raising_handler_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-raising-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-raising-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.raising",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("raising-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.raising", fn(value) {
+      Ok("raising-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-raising")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -201,20 +168,8 @@ pub fn postgres_acknowledged_observation_raising_handler_test() {
 pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "forwarder-crash-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "forwarder-crash-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("forwarder.crash", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("forwarder.crash", fn(value) {
       Ok("crash-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("forwarder-crash")
@@ -290,26 +245,10 @@ pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
 pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-dup-sequential-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-dup-sequential-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.dup.sequential",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.dup.sequential", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-dup-sequential")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -413,26 +352,10 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
   ])
   let assert [#(database_a, connection_a), #(database_b, _)] = entries
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "ack-obs-rr-input-" <> suffix <> "-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ack-obs-rr-output-" <> suffix <> "-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "ack.obs.rr-" <> suffix,
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("ack.obs.rr-" <> suffix, fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("ack-obs-rr-" <> suffix)
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -456,35 +379,17 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
 
   let lock_key = unique_test_lock_key(5)
   let trigger_name = "grind_test_ack_obs_overlap_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection_a,
+    trigger_name,
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
       <> " AND OLD.state = 'executing' AND NEW.state <> 'executing' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection_a)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> trigger_name
-      <> " BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection_a)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection_a)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection_a)
-    Nil
-  })
+      <> "); END IF;",
+  ))
 
   let acquire_query =
     pog.query(

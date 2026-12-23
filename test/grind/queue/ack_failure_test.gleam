@@ -23,11 +23,13 @@ import grind/support/job_state.{
 }
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted, WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{
   backend_pid_is_alive, install_syncrep_reply_trigger,
   require_syncrep_cluster_configured, terminate_backend,
   wait_for_syncrep_trigger_backend,
 }
+import grind/support/trigger.{stall_commit}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -83,29 +85,13 @@ fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(stall_commit(
+    connection,
+    "grind_test_kill_ack_backend",
+    after: "INSERT",
+    on: "grind_job_acknowledgements",
+    matching: "NEW.job_id = " <> int.to_string(job_id),
+  ))
 
   process.send(release, ReleaseAttempt)
   let assert Ok(backend_pid) = wait_for_commit_trigger_backend(connection, 100)
@@ -151,34 +137,16 @@ pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-ack-commit-loss-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-ack-commit-loss-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "auto.ack.commit.loss",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("auto-terminated-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("auto.ack.commit.loss", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("auto-terminated-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("auto-ack-commit-loss")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -208,29 +176,14 @@ pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend_auto() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
+  let drop_trigger =
+    stall_commit(
+      connection,
+      "grind_test_kill_ack_backend_auto",
+      after: "INSERT",
+      on: "grind_job_acknowledgements",
+      matching: "NEW.job_id = " <> int.to_string(job_id),
     )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend_auto AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend_auto()",
-    )
-    |> pog.execute(on: connection)
-  let drop_trigger = fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend_auto ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend_auto()")
-      |> pog.execute(on: connection)
-    Nil
-  }
   use <- exception.defer(drop_trigger)
 
   process.send(release, ReleaseAttempt)
@@ -314,34 +267,16 @@ pub fn postgres_automatic_ack_retry_bounded_eventually_uncertain_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-ack-bounded-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-ack-bounded-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "auto.ack.bounded",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("bounded-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("auto.ack.bounded", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("bounded-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("auto-ack-bounded")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -363,29 +298,13 @@ pub fn postgres_automatic_ack_retry_bounded_eventually_uncertain_test() {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend_bounded() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend_bounded AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend_bounded()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend_bounded ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend_bounded()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(stall_commit(
+    connection,
+    "grind_test_kill_ack_backend_bounded",
+    after: "INSERT",
+    on: "grind_job_acknowledgements",
+    matching: "NEW.job_id = " <> int.to_string(job_id),
+  ))
 
   process.send(release, ReleaseAttempt)
 
@@ -466,22 +385,10 @@ pub fn postgres_ack_committed_reply_lost_reconciles_from_receipt_test() {
   use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "ack-reply-lost-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ack-reply-lost-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("ack.reply.lost", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("ack.reply.lost", fn(value) {
       let release = process.new_subject()
       process.send(started, FirstAttemptStarted(release))
       process.send(invoked, WorkerInvoked)
@@ -544,26 +451,10 @@ pub fn postgres_ack_committed_reply_lost_reconciles_from_receipt_test() {
 pub fn postgres_reconcile_acknowledgement_wrong_job_command_id_is_receipt_job_mismatch_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "receipt-job-mismatch-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "receipt-job-mismatch-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "receipt.job.mismatch",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("receipt.job.mismatch", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("receipt-job-mismatch")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =

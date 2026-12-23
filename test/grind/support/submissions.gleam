@@ -82,3 +82,22 @@ pub fn unique_receipt_exists(
   let assert [exists] = returned.rows
   exists
 }
+
+/// A worker with `Int` input and `String` output that runs `perform`. A test
+/// that asserts a codec version or needs other types defines its own.
+pub fn int_string_worker(
+  id: String,
+  perform: fn(Int) -> Result(String, error),
+) -> worker.Worker(Int, String, error) {
+  let assert Ok(input_codec) =
+    worker.codec(id <> "-input-v1", worker.infallible(json.int), decode.int)
+  let assert Ok(output_codec) =
+    worker.codec(
+      id <> "-output-v1",
+      worker.infallible(json.string),
+      decode.string,
+    )
+  let assert Ok(definition) =
+    worker.define(id, "v1", input_codec, output_codec, perform)
+  definition
+}
