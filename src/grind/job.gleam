@@ -62,7 +62,8 @@ pub type State {
   /// The input could not be decoded, or the handler's output or error was
   /// rejected by its codec or exceeded the payload limit.
   RuntimeFailed
-  /// The stored codec versions no longer match the registered worker.
+  /// A node before 0.5.0 refused the job, because its stored codec versions did
+  /// not match the registered worker. Such a job now stays `Queued`.
   ContractMismatch
   /// The attempt's effect is unknown; waits for an audited resolution.
   Uncertain

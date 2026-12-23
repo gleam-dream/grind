@@ -5,20 +5,24 @@
 ### Breaking
 
 - A handler that traps exits is now killed, without a message, once its queue's shutdown grace expires or its queue's process crashes. It used to receive the shutdown signal as a message and keep running, so lease recovery could start a second attempt beside it. Cleanup that must happen has to finish within the grace or live in another process. Handlers that do not trap exits end as before.
-- Read errors and events name codec and worker versions by what they are. `registered` is what your worker declares, `stored` is what the job holds. Do not search and replace `expected` and `actual`: `grind.ReadError` and the event used them for opposite sides. The text of `grind.describe_read_error` is unchanged. `grind.QueueMismatch` keeps its fields.
+- Read errors name codec and worker versions by what they are. `registered` is what your worker declares, `stored` is what the job holds. Do not search and replace `expected` and `actual`: in 0.4 `grind.ReadError` and the event `contract_mismatch_recorded` used them for opposite sides. The text of `grind.describe_read_error` is unchanged. `grind.QueueMismatch` keeps its fields.
 
-  | In                                                                   | Before             | Now                  |
-  | -------------------------------------------------------------------- | ------------------ | -------------------- |
-  | `grind.CodecMismatch`                                                | `expected`         | `registered`         |
-  | `grind.CodecMismatch`                                                | `actual`           | `stored`             |
-  | `grind.WorkerMismatch`                                               | `expected_id`      | `registered_id`      |
-  | `grind.WorkerMismatch`                                               | `expected_version` | `registered_version` |
-  | `grind.WorkerMismatch`                                               | `actual_id`        | `stored_id`          |
-  | `grind.WorkerMismatch`                                               | `actual_version`   | `stored_version`     |
-  | `telemetry.ContractMismatchMetadata` and the native event's metadata | `expected_version` | `stored_version`     |
-  | `telemetry.ContractMismatchMetadata` and the native event's metadata | `actual_version`   | `registered_version` |
+  | In                     | Before             | Now                  |
+  | ---------------------- | ------------------ | -------------------- |
+  | `grind.CodecMismatch`  | `expected`         | `registered`         |
+  | `grind.CodecMismatch`  | `actual`           | `stored`             |
+  | `grind.WorkerMismatch` | `expected_id`      | `registered_id`      |
+  | `grind.WorkerMismatch` | `expected_version` | `registered_version` |
+  | `grind.WorkerMismatch` | `actual_id`        | `stored_id`          |
+  | `grind.WorkerMismatch` | `actual_version`   | `stored_version`     |
 
-  The compiler finds every Gleam use of an old label. A pattern without labels, such as `CodecMismatch(kind, a, b)`, still means the same, because the order is unchanged. Nothing finds a log query, dashboard or Erlang handler that reads the metadata of `[grind, job, contract_mismatch_recorded]` by key: change those by hand.
+  The compiler finds every Gleam use of an old label. A pattern without labels, such as `CodecMismatch(kind, a, b)`, still means the same, because the order is unchanged.
+
+- A server takes only jobs whose worker, version **and codec versions** it registers. It used to take a job with other codec versions and end it as `contract_mismatch`, although another server could have run it, for example during a rolling deploy. Such a job now stays queued, spends no attempt and keeps its unique key. See ADR-0027.
+  - Let the jobs of an old codec version finish before you remove it from your code. To give one up, cancel it with the handle of its submission.
+  - A caller that waits for the result of such a job now keeps waiting. It used to get `Failed(ContractMismatch, ..)`.
+  - `job.ContractMismatch` and `grind.ContractMismatch` stay, for the jobs that already ended so. During the deploy of 0.5.0 itself, servers on 0.4 still end jobs that way.
+- `telemetry.contract_mismatch_recorded` and `telemetry.ContractMismatchMetadata` are removed, because nothing records a mismatch any more. Delete their handlers, or move an alert to `telemetry.unrunnable_jobs` with the work `Unclaimed`. A handler outside Gleam that is attached to `[grind, job, contract_mismatch_recorded]` just gets no more events.
 
 ### Added
 
@@ -27,8 +31,7 @@
 - `testing.ended` builds the value an ending function receives, for a test. `testing.drain` runs the endings of the jobs it runs, and `admin.settle_due` runs due endings after due settlements.
 - `telemetry.ended` is a new lifecycle event, `[grind, job, ended]`. For a worker with an ending it says that the job is over; the `acknowledged` and `resolved` events of such a job say `Executing`. A count of failures for such a worker reads this event.
 - `telemetry.ending_failed` is a new diagnostic event, `[grind, diagnostic, ending_failed]`, with the job, the attempt, the try and the kind of failure of an ending function.
-- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own sends it at most once a minute, when its queue holds due jobs that this node leaves alone: `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. During a rolling deploy it is normal.
-- `telemetry.parking_failed` is a new diagnostic event, `[grind, diagnostic, parking_failed]`. It reports a claimed job whose stored codec version no longer matches its worker when the write that would mark it `contract_mismatch` fails. It carries the job, the attempt, both codec versions and the kind of failure. Previously nothing said why such a job later turned uncertain although its handler never ran.
+- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own sends it at most once a minute, when its queue holds due jobs that this node leaves alone: `Unclaimed` for jobs whose worker, version or codec versions it does not register, `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. During a rolling deploy it is normal.
 
 ### Changed
 

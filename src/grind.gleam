@@ -1174,7 +1174,8 @@ pub type Failure(error) {
   /// The input could not be decoded, or the output or error was rejected
   /// by its codec or exceeded the payload limit.
   RuntimeFailure
-  /// The stored codec versions no longer match the registered worker.
+  /// A node before 0.5.0 refused the job, because its stored codec versions did
+  /// not match the registered worker. Such a job now waits.
   ContractMismatch
 }
 

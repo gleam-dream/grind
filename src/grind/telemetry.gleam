@@ -10,14 +10,14 @@
 ////
 //// Lifecycle events, named `[grind, job, <event>]`, are emitted once a
 //// commit is proven: `admitted`, `claimed`, `acknowledged`, `quarantined`,
-//// `resolved`, `ended`, `cancellation_decided`, `released` and
-//// `contract_mismatch_recorded`. Each carries a `JobRef` with the job's
+//// `resolved`, `ended`, `cancellation_decided` and `released`. Each carries a `JobRef` with the job's
 //// correlation (the one given with `job.with_correlation`, or one Grind
 //// generated), and `JobMeasurements` with the node's monotonic time.
 //// `[grind, prune, completed]` and `[grind, prune, failed]` report one
 //// pruner batch. Diagnostic events, named `[grind, diagnostic, <event>]`,
 //// report renewal, acknowledgement, retry, checkout, claim-failure,
-//// parking-failure, capacity and settlement details; they do not imply a committed state.
+//// capacity, settlement, ending and unrunnable-job details; they do not imply a
+//// committed state.
 ////
 //// Events go through the runtime's bounded forwarder (1,024 in flight by
 //// default), so a slow handler never stalls a consumer. Delivery is
@@ -85,7 +85,7 @@ pub type JobRef {
 
 /// Shared attempt fencing fields carried by every event that is about one
 /// claimed attempt rather than the job as a whole (`acknowledged`, `claimed`,
-/// `quarantined`, `released`, `contract_mismatch_recorded`). `attempt` is the attempt
+/// `quarantined`, `released`). `attempt` is the attempt
 /// number (`grind_jobs.attempt_count` at the time of the event), distinct
 /// from `attempt_id` (the durable per-attempt identity) and `epoch` (this
 /// job's own attempt-fencing counter).
@@ -282,24 +282,6 @@ pub type ReleasedMetadata {
   ReleasedMetadata(ref: JobRef, attempt: AttemptRef, restored_state: job.State)
 }
 
-/// `[grind, job, contract_mismatch_recorded]` metadata: a claimed attempt parked in
-/// the terminal, nonclaimable `contract_mismatch` state (not returned to
-/// `queued` — contrast `released` above) because the registered worker's
-/// codec contract no longer matches what was persisted when the job was
-/// admitted (a deploy changed a codec version without a matching
-/// worker/version bump). `stored_version` is what the job holds;
-/// `registered_version` is what the registered worker declares. `grind.ReadError`
-/// uses the same two words.
-pub type ContractMismatchMetadata {
-  ContractMismatchMetadata(
-    ref: JobRef,
-    attempt: AttemptRef,
-    kind: job.CodecKind,
-    stored_version: String,
-    registered_version: String,
-  )
-}
-
 /// `[grind, prune, completed]` measurements: how many rows one
 /// `admin.prune_finished` call actually deleted from `grind_jobs` (each deleted job's own
 /// acknowledgement/uniqueness-submission/resolution receipts cascade with
@@ -422,20 +404,6 @@ fn cancellation_outcome_field() -> fields.Fields(CancellationOutcome) {
       case outcome {
         CancellationDecidedBeforeRun -> "cancelled_before_run"
         CancellationDecidedWhileRunning -> "cancellation_requested"
-      }
-    },
-  )
-}
-
-fn codec_kind_field() -> fields.Fields(job.CodecKind) {
-  fields.enum(
-    "kind",
-    [job.InputCodec, job.OutputCodec, job.ErrorCodec],
-    fn(kind) {
-      case kind {
-        job.InputCodec -> "input"
-        job.OutputCodec -> "output"
-        job.ErrorCodec -> "error"
       }
     },
   )
@@ -646,29 +614,6 @@ fn released_metadata_fields() -> fields.Fields(ReleasedMetadata) {
   fields.success(ReleasedMetadata(ref:, attempt:, restored_state:))
 }
 
-fn contract_mismatch_metadata_fields() -> fields.Fields(
-  ContractMismatchMetadata,
-) {
-  use ref <- fields.include(job_ref_fields(), get: fn(m) { m.ref })
-  use attempt <- fields.include(attempt_ref_fields(), get: fn(m) { m.attempt })
-  use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use stored_version <- fields.include(
-    fields.string("stored_version"),
-    get: fn(m) { m.stored_version },
-  )
-  use registered_version <- fields.include(
-    fields.string("registered_version"),
-    get: fn(m) { m.registered_version },
-  )
-  fields.success(ContractMismatchMetadata(
-    ref:,
-    attempt:,
-    kind:,
-    stored_version:,
-    registered_version:,
-  ))
-}
-
 fn prune_completed_measurements_fields() -> fields.Fields(
   PruneCompletedMeasurements,
 ) {
@@ -868,22 +813,6 @@ pub fn released() -> Event(JobMeasurements, ReleasedMetadata) {
   )
 }
 
-/// The `[grind, job, contract_mismatch_recorded]` event descriptor: a claimed attempt
-/// parked in the terminal, nonclaimable `contract_mismatch` state because a
-/// registered worker's codec contract no longer matches what was persisted
-/// at admission. Emitted strictly after the mismatch's own fenced
-/// `UPDATE ... RETURNING` returns a row.
-pub fn contract_mismatch_recorded() -> Event(
-  JobMeasurements,
-  ContractMismatchMetadata,
-) {
-  sinal.event(
-    job_event_name("contract_mismatch_recorded"),
-    job_measurement_fields(),
-    contract_mismatch_metadata_fields(),
-  )
-}
-
 /// The `[grind, prune, completed]` event descriptor: one aggregate per
 /// `admin.prune_finished` call, emitted strictly after that call's own
 /// autocommitted delete has already returned its counts — never one event
@@ -1019,7 +948,7 @@ pub type RenewalMetadata {
 }
 
 /// One returned ACK transaction/reconciliation path; duration includes reconciliation.
-/// Proposal validation before storage and contract-mismatch parking are excluded.
+/// Proposal validation before storage is excluded.
 pub type AcknowledgementMeasurements {
   AcknowledgementMeasurements(count: Int, duration_us: Int)
 }
@@ -1089,24 +1018,6 @@ pub type ClaimFailedMetadata {
   ClaimFailedMetadata(queue: QueueRef, stage: Operation, failure: FailureKind)
 }
 
-/// `[grind, diagnostic, parking_failed]` metadata: a claimed attempt whose
-/// stored codec version no longer matches the registered worker, and that
-/// could not be confirmed parked as `contract_mismatch`. Its handler never
-/// ran. Unless the write committed and only its reply was lost, the job stays
-/// executing until its lease expires, and is then recovered as an abandoned
-/// attempt: held uncertain, or replayed if its worker allows that.
-/// `stored_version` is what the job holds; `registered_version` is what the
-/// registered worker declares.
-pub type ParkingFailedMetadata {
-  ParkingFailedMetadata(
-    context: AttemptContext,
-    kind: job.CodecKind,
-    stored_version: String,
-    registered_version: String,
-    failure: FailureKind,
-  )
-}
-
 /// Why a try of the function a worker declares with `worker.with_ending`
 /// did not end its job.
 pub type EndingFailure {
@@ -1144,6 +1055,10 @@ pub type EndingFailedMetadata {
 
 /// Why this node leaves jobs of a queue alone.
 pub type UnrunnableWork {
+  /// The jobs are due to run, and this node registers no worker with their id,
+  /// version and codec versions. They stay queued. Only the first 1,000 due
+  /// jobs of the queue are looked at.
+  Unclaimed
   /// The jobs are answered and due to end, and no worker this node registers
   /// for the queue has an ending for them: it lacks the worker, its version,
   /// its codec versions or the ending, or a newer Grind stored the answer.
@@ -1350,19 +1265,13 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
   )
 }
 
-/// `[grind, diagnostic, parking_failed]`, one per job of the failed write.
-pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
-  sinal.event(
-    ["grind", "diagnostic", "parking_failed"],
-    job_measurement_fields(),
-    parking_failed_metadata_fields(),
-  )
-}
-
 /// `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own
 /// sends it at most once a minute, and only when it finds such jobs. During a
 /// rolling deploy it is normal. It means a problem when it does not stop after
-/// the deploy. For `Unended`, deploy the worker with its ending again, or end
+/// the deploy. Two services that register different workers on one queue report
+/// each other's jobs at all times: give each its own queue. For `Unclaimed`,
+/// deploy a worker with the versions of the event, or cancel the jobs. For
+/// `Unended`, deploy the worker with its ending again, or end
 /// the jobs with `admin.end_answered_in`. For `Unsettled`, deploy the worker with
 /// the codec versions of the event again, or decide the jobs with
 /// `admin.resolve_uncertain`.
@@ -1386,8 +1295,9 @@ fn unrunnable_jobs_measurements_fields() -> fields.Fields(
 
 fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
   use work <- fields.include(
-    fields.enum("work", [Unended, Unsettled], fn(work) {
+    fields.enum("work", [Unclaimed, Unended, Unsettled], fn(work) {
       case work {
+        Unclaimed -> "unclaimed"
         Unended -> "unended"
         Unsettled -> "unsettled"
       }
@@ -1645,29 +1555,6 @@ fn failure_field() -> fields.Fields(FailureKind) {
     [TimedOut, ConnectionUnavailable, Rejected, UnexpectedResult],
     failure_kind_to_string,
   )
-}
-
-fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
-  use context <- fields.include(attempt_context_fields(), get: fn(m) {
-    m.context
-  })
-  use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use stored_version <- fields.include(
-    fields.string("stored_version"),
-    get: fn(m) { m.stored_version },
-  )
-  use registered_version <- fields.include(
-    fields.string("registered_version"),
-    get: fn(m) { m.registered_version },
-  )
-  use failure <- fields.include(failure_field(), get: fn(m) { m.failure })
-  fields.success(ParkingFailedMetadata(
-    context:,
-    kind:,
-    stored_version:,
-    registered_version:,
-    failure:,
-  ))
 }
 
 fn ending_failed_metadata_fields() -> fields.Fields(EndingFailedMetadata) {

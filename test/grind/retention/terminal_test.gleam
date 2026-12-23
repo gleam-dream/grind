@@ -154,7 +154,7 @@ fn drive_cancel_while_executing(
 /// unconditional, since a concurrent cancellation only ever overrides one
 /// terminal outcome with another; `retryable`, `scheduled` (from a worker
 /// snooze), and `uncertain` are non-terminal unless that same override
-/// fires), `attempt.mark_contract_mismatch`, `sql.cancel_before_run`, and
+/// fires), `sql.cancel_before_run`, and
 /// `postgres.write_resolution`'s own `UPDATE` for both of its terminal
 /// target states — and stays null after every non-terminal one, including
 /// `AuthorizeReplay`, whose target state (`queued`) is the one non-terminal
@@ -419,21 +419,6 @@ pub fn postgres_finished_at_written_at_every_terminal_path_test() {
   postgres.state(database, runtime_failed_handle)
   |> should.equal(Ok(job.RuntimeFailed))
   finished_at_is_set(connection, job.id_value(runtime_failed_handle))
-  |> should.equal(True)
-
-  // attempt.mark_contract_mismatch: the claim itself never runs the worker.
-  let assert Ok(contract_mismatch_handle) =
-    postgres.submit(database, run_queue, succeeded_worker, 6)
-  let assert Ok(_) =
-    pog.query(
-      "UPDATE grind_jobs SET output_version = 'finished-at-drifted' WHERE id = $1",
-    )
-    |> pog.parameter(pog.int(job.id_value(contract_mismatch_handle)))
-    |> pog.execute(on: connection)
-  let assert Error(_) = queue.process_one(consumer)
-  postgres.state(database, contract_mismatch_handle)
-  |> should.equal(Ok(job.ContractMismatch))
-  finished_at_is_set(connection, job.id_value(contract_mismatch_handle))
   |> should.equal(True)
 
   // sql.cancel_before_run: never claimed at all.

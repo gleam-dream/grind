@@ -6,9 +6,9 @@
 //// for a declared settlement, and ends the jobs whose stored answer waits for
 //// its worker's ending, one try at a time, while one is due. Each try runs in
 //// a process that ends with the settler. Once a minute it reports due jobs that
-//// this node can neither settle nor end. The settler runs under a supervisor of its own, so its
-//// crash restarts only it and never the consumer's coordinator or renewal
-//// pool.
+//// this node can neither run, settle nor end. The settler runs under a
+//// supervisor of its own, so its crash restarts only it and never the
+//// consumer's coordinator or renewal pool.
 
 import gleam/erlang/process
 import gleam/list
@@ -17,6 +17,7 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor
 import gleam/otp/supervision
 import gleam/result
+import grind/internal/attempt
 import grind/internal/due
 import grind/internal/ending
 import grind/internal/postgres.{type Database}
@@ -28,7 +29,7 @@ import pog
 pub opaque type Message {
   /// Look for due jobs now.
   Look
-  /// Report the answers this node cannot end.
+  /// Report the due jobs this node leaves alone.
   Report
 }
 
@@ -91,8 +92,9 @@ fn start(
   |> actor.start
 }
 
-/// Reports the due jobs that this node can neither settle nor end.
+/// Reports the due jobs that this node can neither run, settle nor end.
 pub fn report_unrunnable(database: Database, duties: Duties) -> Nil {
+  attempt.report_unclaimed(database, duties.queue, duties.runs)
   settlement.report_unsettled(database, duties.queue, duties.settlements)
   ending.report_unended(database, duties.queue, duties.endings)
 }
@@ -136,7 +138,7 @@ pub fn settle_one(
   lease_ms: Int,
   already: List(Int),
 ) -> Result(settlement.Outcome, pog.QueryError) {
-  let Duties(queue:, settlements:, endings:) = duties
+  let Duties(queue:, settlements:, endings:, ..) = duties
   let has_ending = fn(contract) {
     due.for_contract(endings, contract) |> result.is_ok
   }

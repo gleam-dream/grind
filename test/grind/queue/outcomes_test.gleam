@@ -272,51 +272,6 @@ pub fn postgres_worker_uncertainty_is_reconcilable_without_retry_test() {
   process.receive(effect_probe, within: 0) |> should.equal(Error(Nil))
 }
 
-pub fn postgres_queue_rejects_output_codec_drift_before_invocation_test() {
-  use database_url <- with_url(queue_database_url())
-  use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("mismatch-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "mismatch-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let probe = process.new_subject()
-  let assert Ok(effect) =
-    worker.define("codec.drift", "v1", input_codec, output_codec, fn(value) {
-      process.send(probe, WorkerInvoked)
-      Ok(int.to_string(value))
-    })
-  let assert Ok(workers) = registry.new("codec-drift")
-  let assert Ok(workers) = registry.register(workers, effect)
-  let assert Ok(handle) = postgres.submit(database, "codec-drift", effect, 9)
-  let connection = postgres.connection(database)
-  let assert Ok(_) =
-    pog.query("UPDATE grind_jobs SET output_version = $1 WHERE worker_id = $2")
-    |> pog.parameter(pog.text("mismatch-output-v2"))
-    |> pog.parameter(pog.text("codec.drift"))
-    |> pog.execute(on: connection)
-  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-  use <- exception.defer(fn() { queue.stop(consumer) })
-
-  queue.process_one(consumer)
-  |> should.equal(
-    Error(
-      queue.QueueProcessFailed(postgres.QueueCodecMismatch(
-        kind: worker.OutputCodec,
-        stored: "mismatch-output-v2",
-        registered: "mismatch-output-v1",
-      )),
-    ),
-  )
-  postgres.state(database, handle)
-  |> should.equal(Ok(job.ContractMismatch))
-  process.receive(probe, within: 0)
-  |> should.equal(Error(Nil))
-}
-
 pub fn postgres_queue_commits_typed_worker_success_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)

@@ -18,7 +18,7 @@ import grind/internal/attempt/acknowledgement.{
 } as attempt_acknowledgement
 import grind/internal/convert
 import grind/internal/diagnostics
-import grind/internal/due
+import grind/internal/due.{type Contract, Contract}
 import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type State}
@@ -27,6 +27,7 @@ import grind/internal/postgres.{type Database}
 import grind/internal/registry.{type Registry}
 import grind/internal/sql
 import grind/internal/store
+import grind/internal/unrunnable
 import grind/internal/worker
 import grind/telemetry
 import pog
@@ -51,26 +52,6 @@ pub opaque type ClaimedJob {
   )
 }
 
-/// One row of a batch claim: runnable here, holding a codec contract that no
-/// longer matches its registered worker (it must be parked), or unable to run
-/// for another reason.
-pub type ClaimedRow {
-  Runnable(ClaimedJob)
-  Mismatched(Mismatch)
-  Unrunnable(postgres.QueueRunError)
-}
-
-/// A claimed row whose stored codec version differs from the registered one.
-/// Nothing is written for it until `park` runs.
-pub opaque type Mismatch {
-  Mismatch(
-    claim: Claim,
-    kind: worker.CodecKind,
-    stored: String,
-    registered: String,
-  )
-}
-
 /// Atomically claims one due row without running its handler in the caller.
 /// The attempt process owns acknowledgement; its consumer's independent
 /// renewer extends the live lease after this boundary.
@@ -86,18 +67,7 @@ pub fn claim_one(
   {
     Error(error) -> Error(error)
     Ok([]) -> Ok(None)
-    Ok([Runnable(claimed)]) -> Ok(Some(claimed))
-    Ok([Mismatched(mismatch)]) ->
-      case park(database, queue, attempt_owner, [mismatch]) {
-        Ok(Nil) ->
-          Error(postgres.QueueCodecMismatch(
-            kind: mismatch.kind,
-            stored: mismatch.stored,
-            registered: mismatch.registered,
-          ))
-        Error(error) -> Error(error)
-      }
-    Ok([Unrunnable(error)]) -> Error(error)
+    Ok([claimed]) -> Ok(Some(claimed))
     Ok([_, _, ..]) -> Error(postgres.QueueStorageInvariantViolated)
   }
 }
@@ -109,11 +79,10 @@ pub fn claim_one(
 ///
 /// The outer error means no claim was returned to the caller, not that none
 /// committed: a lost reply after the claim statement committed leaves its
-/// rows executing until lease-expiry recovery. A `Mismatched` row is not
-/// written here: the caller starts the batch's runnable rows first and then
-/// passes each mismatch to `park`, so no parking write ever runs between a
-/// runnable row's claim and its start. The other rows of the batch stay
-/// claimed whatever happens to one row.
+/// rows executing until lease-expiry recovery.
+///
+/// Only rows whose whole contract is registered are claimed. The others stay
+/// queued for a node that can run them (docs/adr/0027).
 pub fn claim_batch(
   database: Database,
   queue: String,
@@ -121,7 +90,7 @@ pub fn claim_batch(
   attempt_owner: String,
   lease_duration_ms: Int,
   limit: Int,
-) -> Result(List(ClaimedRow), postgres.QueueRunError) {
+) -> Result(List(ClaimedJob), postgres.QueueRunError) {
   let fwd = postgres.forwarder(database)
   let reference = diagnostics.queue_ref(queue, attempt_owner)
   let measured =
@@ -155,7 +124,6 @@ pub fn claim_batch(
         queue,
         workers,
         attempt_owner,
-        registry.identities(workers),
         lease_duration_ms,
         limit,
       )
@@ -654,22 +622,14 @@ fn claim_registered_jobs(
   queue: String,
   workers: Registry,
   attempt_owner: String,
-  identities: List(#(String, String)),
   lease_duration_ms: Int,
   limit: Int,
-) -> Result(List(ClaimedRow), postgres.QueueRunError) {
+) -> Result(List(ClaimedJob), postgres.QueueRunError) {
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
+  let contracts = registry.contracts(workers)
   let eligibility =
-    list.index_map(identities, fn(_, index) {
-      let id_parameter = 5 + index * 2
-      let version_parameter = id_parameter + 1
-      "(worker_id = $"
-      <> int.to_string(id_parameter)
-      <> " AND worker_version = $"
-      <> int.to_string(version_parameter)
-      <> ")"
-    })
+    list.index_map(contracts, fn(_, index) { matches_sql(5 + index * 5) })
     |> string.join(" OR ")
   // `statement_timestamp()` (stable for this statement's whole duration,
   // unlike the per-row-volatile `clock_timestamp()`) so the planner can
@@ -679,8 +639,6 @@ fn claim_registered_jobs(
   // stay on `clock_timestamp()`, see `lease.live_lease_predicate`'s own doc
   // comment): this is a plain "is this job due yet" eligibility check, not
   // a fence against another process's concurrent claim.
-  let eligible_state =
-    "state IN ('queued', 'scheduled', 'retryable') AND available_at <= statement_timestamp()"
   // `FOR NO KEY UPDATE`, not `FOR UPDATE`: this candidate lock's own
   // `UPDATE` never touches `id` (the only column any unique index on
   // `grind_jobs` covers), so the weaker mode is exactly as safe and does
@@ -697,8 +655,8 @@ fn claim_registered_jobs(
   // coordinator starts the attempts in.
   let sql =
     "WITH candidate AS (SELECT id, state AS previous_state FROM grind_jobs WHERE queue = $1 AND "
-    <> eligible_state
-    <> " AND cancel_requested_at IS NULL AND ("
+    <> is_due
+    <> " AND ("
     <> eligibility
     <> ") ORDER BY available_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT $4), claimed AS (UPDATE grind_jobs AS job SET state = 'executing', attempt_id = nextval('grind_attempts_id_seq'), attempt_epoch = job.attempt_epoch + 1, attempt_owner = $2, lease_expires_at = clock_timestamp() + ($3::double precision * interval '1 millisecond'), attempt_count = job.attempt_count + 1, delivery_count = job.delivery_count + 1 FROM candidate WHERE job.id = candidate.id RETURNING job.id, job.attempt_id, job.attempt_epoch, job.input_version, job.input::text, job.worker_id, job.worker_version, job.output_version, job.error_version, job.attempt_count, job.max_attempts, job.snooze_count, job.delivery_count, candidate.previous_state, job.correlation, job.available_at) SELECT id, attempt_id, attempt_epoch, input_version, input, worker_id, worker_version, output_version, error_version, attempt_count, max_attempts, snooze_count, delivery_count, previous_state, correlation FROM claimed ORDER BY available_at, id"
   let parameters =
@@ -709,9 +667,14 @@ fn claim_registered_jobs(
         pog.int(lease_duration_ms),
         pog.int(limit),
       ],
-      list.flat_map(identities, fn(identity) {
-        let #(worker_id, worker_version) = identity
-        [pog.text(worker_id), pog.text(worker_version)]
+      list.flat_map(contracts, fn(contract) {
+        [
+          pog.text(contract.worker_id),
+          pog.text(contract.worker_version),
+          pog.text(contract.input_version),
+          pog.text(contract.output_version),
+          pog.nullable(pog.text, contract.error_version),
+        ]
       }),
     )
   let query =
@@ -782,15 +745,55 @@ fn claim_registered_jobs(
   }
 }
 
-/// Binds one claimed row to its registered worker, or reports a row whose
-/// stored codec contract differs from the registered one, without writing.
+/// Which waiting jobs are due to run.
+const is_due =
+  "state IN ('queued', 'scheduled', 'retryable') AND available_at <= statement_timestamp() AND cancel_requested_at IS NULL"
+
+/// Whether a row was admitted under the contract in the five parameters from
+/// `first` on. A worker without an error codec stores NULL, which `=` never
+/// matches.
+fn matches_sql(first: Int) -> String {
+  let parameter = fn(offset) { "$" <> int.to_string(first + offset) }
+  "(worker_id = "
+  <> parameter(0)
+  <> " AND worker_version = "
+  <> parameter(1)
+  <> " AND input_version = "
+  <> parameter(2)
+  <> " AND output_version = "
+  <> parameter(3)
+  <> " AND error_version IS NOT DISTINCT FROM "
+  <> parameter(4)
+  <> ")"
+}
+
+/// Reports the due jobs of `queue` that match none of `contracts`, the ones this
+/// node registers. Such jobs collect at the front of the queue, so it looks at
+/// the first 1,000 due jobs only and never reads a whole backlog.
+pub fn report_unclaimed(
+  database: Database,
+  queue: String,
+  contracts: List(Contract),
+) -> Nil {
+  unrunnable.report(
+    database,
+    queue,
+    telemetry.Unclaimed,
+    "id = ANY(ARRAY(SELECT id FROM grind_jobs WHERE queue = $1 AND "
+      <> is_due
+      <> " ORDER BY available_at, id LIMIT 1000)) AND NOT "
+      <> due.fits_sql("$2"),
+    [due.contracts(contracts)],
+  )
+}
+
+/// Binds one claimed row to its registered worker.
 fn claimed_job(
   database: Database,
   queue: String,
   workers: Registry,
   claim: Claim,
-) -> ClaimedRow {
-  let forwarder = postgres.forwarder(database)
+) -> ClaimedJob {
   let Claim(
     input_version:,
     encoded_input:,
@@ -803,65 +806,34 @@ fn claimed_job(
   ) = claim
   case job.state_of_stored(previous_state) {
     Error(Nil) -> Nil
-    Ok(previous_state) -> emit_claimed(forwarder, claim, queue, previous_state)
+    Ok(previous_state) ->
+      emit_claimed(postgres.forwarder(database), claim, queue, previous_state)
   }
-  case registry.select(workers, queue, worker_id, worker_version) {
-    Error(_) -> Unrunnable(postgres.QueueStorageInvariantViolated)
-    Ok(registry.Selected(
-      input_version: registered_input,
-      output_version: registered_output,
-      error_version: registered_error,
-      run:,
-      timeout_ms:,
-      abandonment:,
-      end:,
-    )) ->
-      case
-        codec_contract_mismatch(
-          input_version,
-          registered_input,
-          output_version,
-          registered_output,
-          error_version,
-          registered_error,
-        )
-      {
-        Some(#(kind, stored, registered)) ->
-          Mismatched(Mismatch(claim:, kind:, stored:, registered:))
-        None -> {
-          let max_payload_bytes = postgres.max_payload_bytes(database)
-          Runnable(ClaimedJob(
-            claim:,
-            queue:,
-            run: fn(context) {
-              run(input_version, encoded_input, context, max_payload_bytes)
-            },
-            timeout_ms:,
-            abandonment:,
-            has_ending: option.is_some(end),
-            end:,
-            connection: postgres.connection(database),
-          ))
-        }
-      }
-  }
-}
-
-/// Parks mismatched claimed rows as `contract_mismatch` in one statement,
-/// each under its claim token (attempt id, epoch and owner) and with no
-/// lease condition: the row never ran, so parking is right however late it
-/// comes. A row whose token no longer holds was already taken by lease-expiry
-/// recovery and is left to it.
-pub fn park(
-  database: Database,
-  queue: String,
-  attempt_owner: String,
-  mismatches: List(Mismatch),
-) -> Result(Nil, postgres.QueueRunError) {
-  case mismatches {
-    [] -> Ok(Nil)
-    _ -> mark_contract_mismatches(database, queue, attempt_owner, mismatches)
-  }
+  // The claim statement selects registered contracts only.
+  let assert Ok(registry.Selection(run:, timeout_ms:, abandonment:, end:, ..)) =
+    registry.select(
+      workers,
+      Contract(
+        worker_id:,
+        worker_version:,
+        input_version:,
+        output_version:,
+        error_version:,
+      ),
+    )
+  let max_payload_bytes = postgres.max_payload_bytes(database)
+  ClaimedJob(
+    claim:,
+    queue:,
+    run: fn(context) {
+      run(input_version, encoded_input, context, max_payload_bytes)
+    },
+    timeout_ms:,
+    abandonment:,
+    has_ending: option.is_some(end),
+    end:,
+    connection: postgres.connection(database),
+  )
 }
 
 /// Builds and forwards `[grind, job, claimed]` for one freshly claimed row.
@@ -890,163 +862,11 @@ fn emit_claimed(
   Nil
 }
 
-fn codec_contract_mismatch(
-  stored_input: String,
-  registered_input: String,
-  stored_output: String,
-  registered_output: String,
-  stored_error: Option(String),
-  registered_error: Option(String),
-) -> Option(#(worker.CodecKind, String, String)) {
-  case stored_input == registered_input {
-    False -> Some(#(worker.InputCodec, stored_input, registered_input))
-    True ->
-      case stored_output == registered_output {
-        False -> Some(#(worker.OutputCodec, stored_output, registered_output))
-        True ->
-          case stored_error == registered_error {
-            False ->
-              Some(#(
-                worker.ErrorCodec,
-                option_version(stored_error),
-                option_version(registered_error),
-              ))
-            True -> None
-          }
-      }
-  }
-}
-
-/// The word the stored failure description uses.
-fn codec_kind_text(kind: worker.CodecKind) -> String {
-  case kind {
-    worker.InputCodec -> "input"
-    worker.OutputCodec -> "output"
-    worker.ErrorCodec -> "error"
-  }
-}
-
 fn option_version(version: Option(String)) -> String {
   case version {
     Some(version) -> version
     None -> "none"
   }
-}
-
-fn mark_contract_mismatches(
-  database: Database,
-  queue: String,
-  attempt_owner: String,
-  mismatches: List(Mismatch),
-) -> Result(Nil, postgres.QueueRunError) {
-  let connection = postgres.connection(database)
-  let forwarder = postgres.forwarder(database)
-  let claims = list.map(mismatches, fn(mismatch) { mismatch.claim })
-  let query =
-    pog.query(
-      "UPDATE grind_jobs AS job SET state = 'contract_mismatch', failure_description = parked.description, attempt_id = NULL, attempt_owner = NULL, lease_expires_at = NULL, attempt_count = GREATEST(job.attempt_count - 1, 0), finished_at = clock_timestamp() FROM unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::text[]) AS parked(id, attempt_id, epoch, description) WHERE job.id = parked.id AND job.queue = $5 AND job.state = 'executing' AND job.attempt_id = parked.attempt_id AND job.attempt_epoch = parked.epoch AND job.attempt_owner = $6 RETURNING job.id",
-    )
-    |> pog.parameter(pog.array(
-      pog.int,
-      list.map(claims, fn(claim) { claim.id }),
-    ))
-    |> pog.parameter(pog.array(
-      pog.int,
-      list.map(claims, fn(claim) { claim.attempt_id }),
-    ))
-    |> pog.parameter(pog.array(
-      pog.int,
-      list.map(claims, fn(claim) { claim.epoch }),
-    ))
-    |> pog.parameter(pog.array(
-      pog.text,
-      list.map(mismatches, fn(mismatch) {
-        "stored "
-        <> codec_kind_text(mismatch.kind)
-        <> " codec version "
-        <> mismatch.stored
-        <> " does not match registered version "
-        <> mismatch.registered
-      }),
-    ))
-    |> pog.parameter(pog.text(queue))
-    |> pog.parameter(pog.text(attempt_owner))
-    |> pog.returning(decode.at([0], decode.int))
-  case store.execute_safely(query, on: connection) {
-    Error(error) -> {
-      list.each(mismatches, fn(mismatch) {
-        emit_parking_failed(
-          forwarder,
-          queue,
-          attempt_owner,
-          mismatch,
-          diagnostics.failure_kind(error),
-        )
-      })
-      Error(postgres.QueueAckFailed(error))
-    }
-    Ok(returned) -> {
-      list.each(mismatches, fn(mismatch) {
-        case list.contains(returned.rows, mismatch.claim.id) {
-          True -> emit_contract_mismatch(forwarder, queue, mismatch)
-          False -> Nil
-        }
-      })
-      Ok(Nil)
-    }
-  }
-}
-
-/// Builds and forwards `[grind, job, contract_mismatch_recorded]` for a claim released
-/// because a registered worker's codec contract no longer matches what was
-/// persisted at admission. Called only after this release's own fenced
-/// `UPDATE ... RETURNING` already returned that row.
-fn emit_contract_mismatch(
-  fwd: Forwarder,
-  queue: String,
-  mismatch: Mismatch,
-) -> Nil {
-  let Mismatch(claim:, kind:, stored:, registered:) = mismatch
-  let _ =
-    forwarder.emit(
-      fwd,
-      telemetry.contract_mismatch_recorded(),
-      events.job_measurements(),
-      telemetry.ContractMismatchMetadata(
-        ref: job_ref(claim, queue),
-        attempt: attempt_ref(claim),
-        kind: convert.codec_kind(kind),
-        stored_version: stored,
-        registered_version: registered,
-      ),
-    )
-  Nil
-}
-
-/// Forwards `[grind, diagnostic, parking_failed]` for one row of a parking
-/// write that returned an error.
-fn emit_parking_failed(
-  fwd: Forwarder,
-  queue: String,
-  attempt_owner: String,
-  mismatch: Mismatch,
-  failure: telemetry.FailureKind,
-) -> Nil {
-  let Mismatch(claim:, kind:, stored:, registered:) = mismatch
-  let _ =
-    forwarder.emit(
-      fwd,
-      telemetry.parking_failed(),
-      events.job_measurements(),
-      telemetry.ParkingFailedMetadata(
-        context: attempt_context(claim, queue, attempt_owner),
-        kind: convert.codec_kind(kind),
-        stored_version: stored,
-        registered_version: registered,
-        failure:,
-      ),
-    )
-  Nil
 }
 
 fn run_acknowledgement(

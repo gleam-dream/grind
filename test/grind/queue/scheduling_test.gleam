@@ -253,8 +253,8 @@ pub fn postgres_automatic_queue_skips_incompatible_job_test() {
 
   process.receive(probe, within: 5000)
   |> should.equal(Ok(LaterWorkerInvoked))
-  wait_for_job_state(database, incompatible_handle, job.ContractMismatch, 250)
-  |> should.equal(True)
   wait_for_job_state(database, later_handle, job.Succeeded, 250)
   |> should.equal(True)
+  postgres.state(database, incompatible_handle)
+  |> should.equal(Ok(job.Queued))
 }

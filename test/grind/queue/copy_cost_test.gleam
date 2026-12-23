@@ -201,10 +201,13 @@ pub fn selecting_a_worker_carries_that_worker_only_test() {
     registry.register(workers, capturing_worker("copy.large"))
   let assert Ok(workers) =
     registry.register(workers, constant_worker("copy.small"))
-  let assert Ok(registry.Selected(run: small_run, ..)) =
-    registry.select(workers, "copy-cost", "copy.small", "1")
-  let assert Ok(registry.Selected(run: large_run, ..)) =
-    registry.select(workers, "copy-cost", "copy.large", "1")
+  let assert [small, large] = registry.contracts(workers)
+  #(small.worker_id, large.worker_id)
+  |> should.equal(#("copy.small", "copy.large"))
+  let assert Ok(registry.Selection(run: small_run, ..)) =
+    registry.select(workers, small)
+  let assert Ok(registry.Selection(run: large_run, ..)) =
+    registry.select(workers, large)
   should.be_true(flat_bytes(small_run) < 2048)
   should.be_true(flat_bytes(large_run) > 100_000)
 }
