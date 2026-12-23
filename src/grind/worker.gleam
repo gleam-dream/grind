@@ -534,10 +534,14 @@ pub fn with_settlement(
 /// worker's job without success, so both commit or neither does.
 ///
 /// When the handler or the settlement answers without success, Grind first
-/// stores that answer. The queue's settler then calls `write` with an open
-/// transaction and the job (`grind/ended`), and ends the job in the same
-/// commit. Until then the job is `Executing`. **Neither the handler nor the
-/// settlement runs again because `write` refuses.**
+/// stores that answer. It then calls `write` with an open transaction and the job
+/// (`grind/ended`), and ends the job in the same commit. Until then the job is
+/// `Executing`. **Neither the handler nor the settlement runs again because
+/// `write` refuses.**
+///
+/// The attempt makes the first try and keeps its concurrency slot until that try
+/// ends, at most for the storage deadline. Later tries, and the endings of
+/// settled jobs, run one at a time for each queue and node.
 ///
 /// It runs for every `ended.Cause`: the last attempt, a declined retry, the
 /// snooze limit, a result Grind refuses, a discard, a cancellation of a job

@@ -2,8 +2,9 @@
 //// (`grind/worker.with_ending`; docs/design/design.typ, "Answers and
 //// endings"; ADR-0026).
 ////
-//// `end_next` takes the next stored answer that is due and that this node has
-//// an ending for, in a committed statement that counts the try and postpones
+//// The attempt that stored an answer calls `end_job` for its own job, and the
+//// queue's settler calls `end_next` for what is left over. Each takes a stored
+//// answer that is due and that this node has an ending for, in a committed statement that counts the try and postpones
 //// the next one. The try then locks the job, runs the function with the stored
 //// answer and ends the job, in one transaction. A function that refuses,
 //// crashes or hangs leaves the answer stored, and a later try runs it again.

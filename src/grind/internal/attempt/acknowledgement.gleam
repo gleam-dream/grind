@@ -166,8 +166,8 @@ type Written {
 }
 
 /// Commits `proposal` under the attempt's fence with its receipt. An answer of
-/// a worker that `has_ending` stays stored for the queue's settler; every
-/// other one ends the job here.
+/// a worker that `has_ending` stays stored until that ending ran; every other
+/// one ends the job here.
 pub fn acknowledge_transaction(
   connection: pog.Connection,
   queue: String,
@@ -300,8 +300,8 @@ fn written_answer(stored: answer.Stored, waits waits: Bool) -> Written {
   )
 }
 
-/// Leaves a stored answer to the settler when the worker has an ending, and
-/// ends the job with it otherwise.
+/// Leaves a stored answer to the worker's ending when it has one, and ends the
+/// job with it otherwise.
 fn end_unless_waiting(
   connection: pog.Connection,
   job_id: Int,
@@ -781,8 +781,8 @@ fn insert_acknowledgement(
     Ok(returned) ->
       case returned.rows {
         [_] -> {
-          // The receipt keeps the state the job ends in. Until the settler
-          // ends it, the job is `executing`, and that is what is announced.
+          // The receipt keeps the state the job ends in. Until the ending
+          // ran, the job is `executing`, and that is what is announced.
           let #(committed_state, failure_cause) = case written.waits {
             True -> #("executing", None)
             False -> #(written.final_state, written.failure_cause)
