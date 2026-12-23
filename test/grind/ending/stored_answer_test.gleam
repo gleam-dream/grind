@@ -106,6 +106,93 @@ pub fn a_row_refused_at_commit_never_runs_the_handler_again_test() {
   drain(runs) |> list.length |> should.equal(1)
 }
 
+// -- Every failing cause ------------------------------------------------------------
+//
+// A cause that skipped the ending would leave its row pending for good. A
+// failure confirmed by a settlement is tested in the next section.
+
+pub fn an_exhausted_budget_ends_with_its_row_test() {
+  ends_with_its_row(
+    ended.BudgetExhausted,
+    "business_failed",
+    fn() { worker.Failed("rejected") },
+    worker.with_max_attempts(_, 1),
+  )
+}
+
+pub fn a_declined_retry_ends_with_its_row_test() {
+  ends_with_its_row(
+    ended.RetryDeclined,
+    "business_failed",
+    fn() { worker.Failed("rejected") },
+    worker.with_retry_policy(_, fn(_, _) { worker.DoNotRetry }),
+  )
+}
+
+pub fn the_snooze_limit_ends_with_its_row_test() {
+  ends_with_its_row(
+    ended.SnoozeLimitReached,
+    "business_failed",
+    fn() { worker.Snoozed(duration.seconds(60), "not ready") },
+    worker.with_max_snoozes(_, 0),
+  )
+}
+
+pub fn a_refused_result_ends_with_its_row_test() {
+  ends_with_its_row(
+    ended.ResultRefused,
+    "runtime_failed",
+    // PostgreSQL cannot store a NUL character.
+    fn() { worker.Succeeded("\u{0000}") },
+    fn(worker) { worker },
+  )
+}
+
+pub fn a_discard_ends_with_its_row_test() {
+  ends_with_its_row(
+    ended.Discarded,
+    "discarded",
+    fn() { worker.Discarded("nothing to import") },
+    fn(worker) { worker },
+  )
+}
+
+/// The first row is refused. The answer then waits without an attempt, and a
+/// later try ends the job with its row. The handler runs once.
+fn ends_with_its_row(
+  cause: ended.Cause,
+  state: String,
+  respond: fn() -> worker.Response(String, String),
+  configure: fn(worker.Worker(String, String, String)) ->
+    worker.Worker(String, String, String),
+) -> Nil {
+  use observer <- with_database
+  let queue_name = unique("answer-cause")
+  let table = rows_table(observer, queue_name)
+  let runs = process.new_subject()
+  let causes = process.new_subject()
+  let worker =
+    responding(queue_name, runs, respond)
+    |> configure
+    |> worker.with_ending(fn(transaction, ending) {
+      process.send(causes, ended.cause(ending))
+      write(transaction, table, ended.job_id(ending))
+    })
+  use _, handle <- running(worker)
+  let id = job.id(handle)
+
+  process.receive(causes, within: 5000) |> should.equal(Ok(cause))
+  process.sleep(500)
+  stored_state(observer, id) |> should.equal("executing")
+  is_held(observer, id) |> should.be_false
+  repair(observer, table)
+
+  await_state(observer, id, state, ended_within_ms)
+  drain(causes) |> list.unique |> should.equal([cause])
+  count_rows(observer, table) |> should.equal(1)
+  drain(runs) |> list.length |> should.equal(1)
+}
+
 // -- 1. A settlement's answer -----------------------------------------------------
 
 /// Asked again, this settlement would authorize a replay.
@@ -382,13 +469,22 @@ fn discarding(
   queue_name: String,
   runs: process.Subject(Nil),
 ) -> worker.Worker(String, String, String) {
+  use <- responding(queue_name, runs)
+  worker.Discarded("nothing to import")
+}
+
+fn responding(
+  queue_name: String,
+  runs: process.Subject(Nil),
+  respond: fn() -> worker.Response(String, String),
+) -> worker.Worker(String, String, String) {
   worker.responding(
-    "answer.discarding",
+    "answer.responding",
     input: string_codec(),
     output: string_codec(),
     handle: fn(_, _) {
       process.send(runs, Nil)
-      worker.Discarded("nothing to import")
+      respond()
     },
   )
   |> worker.with_queue(queue_name)
