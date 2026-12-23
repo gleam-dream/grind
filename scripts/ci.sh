@@ -18,16 +18,16 @@ bootstrap_oracle() {
   (cd oracle && mix local.hex --force --if-missing && mix deps.get --check-locked)
 }
 fast() {
-  for project in . consumer examples/usage resilience; do
+  for project in . bench consumer examples/usage resilience; do
     (cd "$project" && gleam build --warnings-as-errors)
   done
   bootstrap_oracle
-  find src test consumer/test examples/usage/src examples/usage/test resilience/src -name '*.erl' -type f -exec erlc -Werror -pa "$repo_root/build/dev/erlang/pgo/ebin" -o "$mix_root" {} +
+  find src test bench/src bench/test consumer/test examples/usage/src examples/usage/test resilience/src -name '*.erl' -type f -exec erlc -Werror -pa "$repo_root/build/dev/erlang/pgo/ebin" -o "$mix_root" {} +
   (cd oracle && mix compile --warnings-as-errors)
   (
     # Fast tests cannot inherit caller database targets; full tests set their own
     # disposable URLs in scripts/test-postgres.sh.
-    test_variables=$(python3 -c 'import os; print("\n".join(name for name in os.environ if name.startswith("GRIND_TEST_")))')
+    test_variables=$(python3 -c 'import os; print("\n".join(name for name in os.environ if name.startswith(("GRIND_TEST_", "GRIND_USAGE_"))))')
     while IFS= read -r name; do
       if [[ -n "$name" ]]; then unset "$name"; fi
     done <<< "$test_variables"
