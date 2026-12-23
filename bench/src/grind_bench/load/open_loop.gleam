@@ -302,7 +302,7 @@ pub fn run_l3(arrival_per_sec: Int, duration_ms: Int, repeat: Int) -> Nil {
     }
     Ok(Nil) -> {
       let cpu_after = report.cpu_ms_now()
-      let elapsed_ms = case report.timestamps_ms(ledger, grind_schema) {
+      let elapsed_ms = case report.timestamps_ms(ledger) {
         Ok(#(t0, t_end)) -> t_end - t0
         Error(Nil) -> -1
       }

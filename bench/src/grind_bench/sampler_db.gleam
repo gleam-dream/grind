@@ -16,17 +16,10 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/json
 import gleam/list
-import gleam/string
-import gleam/time/timestamp
 import grind_bench/harness_db
+import grind_bench/load/runtime
 import pog
 import simplifile
-
-fn now_unix_ms() -> Int {
-  let #(seconds, nanoseconds) =
-    timestamp.system_time() |> timestamp.to_unix_seconds_and_nanoseconds
-  seconds * 1000 + nanoseconds / 1_000_000
-}
 
 type StatementTotals =
   Dict(Int, #(Int, Float))
@@ -42,7 +35,7 @@ pub fn run(
   interval_ms: Int,
   max_ticks: Int,
 ) -> Nil {
-  let _ = simplifile.create_directory_all(parent_dir(path))
+  let _ = simplifile.create_directory_all(runtime.parent_dir(path))
   let _ = simplifile.write(to: path, contents: "")
   loop(connection, path, interval_ms, max_ticks, dict.new())
 }
@@ -76,7 +69,7 @@ fn snapshot_line(
     statement_deltas(connection, previous_statements)
   let line =
     json.object([
-      #("unix_ms", json.int(now_unix_ms())),
+      #("unix_ms", json.int(runtime.wall_clock_unix_ms())),
       #(
         "activity_by_state",
         json.array(activity, fn(entry) {
@@ -183,19 +176,5 @@ fn statement_deltas(
         })
       #(deltas, next_statements)
     }
-  }
-}
-
-/// The directory portion of a `/`-joined path, `"."` if `path` has no `/` at
-/// all -- the same plain `gleam/string`/`gleam/list` approach as
-/// `grind_bench/sampler_beam.parent_dir`.
-fn parent_dir(path: String) -> String {
-  case string.split(path, "/") {
-    [] | [_] -> "."
-    parts ->
-      case list.take(parts, list.length(parts) - 1) {
-        [] -> "."
-        directories -> string.join(directories, "/")
-      }
   }
 }
