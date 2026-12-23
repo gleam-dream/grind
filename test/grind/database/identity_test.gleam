@@ -57,16 +57,9 @@ fn run_installations_differ_across_databases_test(
   |> should.not_equal(postgres.installation(database_b))
 }
 
-/// Red-first proof of the coordinator review's handle-binding fix (item 2):
-/// a `JobHandle` minted against one schema, used against a `Database`
-/// pointed at a *different* schema of the same physical database, where
-/// both schemas happen to hold a row with the identical numeric job id —
-/// today (before this fix) `state`/`cancel`/etc. would silently read or
-/// mutate the other schema's row, since nothing on the handle ever recorded
-/// which installation minted it. After this fix, every read/write function
-/// checks the handle's own `Installation` token against the `Database` it
-/// is called on first, purely in memory, before any storage call —
-/// `postgres.HandleFromAnotherInstallation` for `state`,
+/// Two schemas of one database each hold a job with the same id. A handle
+/// from one, used with a `Database` on the other, is refused in memory before
+/// any storage call: `HandleFromAnotherInstallation` for `state`,
 /// `CancellationFromAnotherInstallation` for `cancel`.
 pub fn postgres_handle_from_another_installation_is_rejected_test() {
   use base_url <- with_url(owner_a_url())
@@ -137,28 +130,12 @@ pub fn postgres_handle_from_another_installation_is_rejected_test() {
   postgres.state(database_a, handle_a) |> should.equal(Ok(job.Queued))
 }
 
-/// Red-first proof of the coordinator review's `read_cluster_identifier`
-/// guard. Stock, unmodified PostgreSQL does *not* actually restrict
-/// `EXECUTE` on `pg_control_system()` at all (confirmed empirically against
-/// this disposable cluster — any ordinary role can call it by default);
-/// some managed/hardened deployments revoke it from `PUBLIC`, which is the
-/// scenario `read_cluster_identifier`'s guard exists for. This test
-/// reproduces that scenario directly, by revoking it from `PUBLIC` for the
-/// life of this one test and restoring it unconditionally afterward, rather
-/// than relying on a default this cluster does not actually enforce. Once
-/// revoked, an ordinary role calling `pg_control_system()` raw surfaces a
-/// genuine PostgreSQL `ERROR:  permission denied for function
-/// pg_control_system` on the server — even though this read is meant to be
-/// a silent, best-effort improvement `postgres.start` never depends on. The
-/// pre-existing swallow into `None` already made that failure invisible to
-/// the *caller*, so a plain return-value assertion cannot tell the guarded
-/// query apart from the unguarded one (both resolve to `None` for this role
-/// either way); the disposable cluster's own server log
-/// (`GRIND_TEST_POSTGRES_LOG`) is what actually distinguishes them:
-/// `postgres.start` must still succeed for the role, its `Installation`
-/// still falls back to no cluster identifier, and — the part only the
-/// guard changes — PostgreSQL itself must never have raised, or logged,
-/// that permission error while getting there.
+/// Hardened deployments revoke `pg_control_system()` from `PUBLIC`, and this
+/// test does the same for its duration. `postgres.start` must still succeed
+/// for an ordinary role, with no cluster identifier. The return value is the
+/// same whether or not the privilege is checked first, so the test also reads
+/// the server log (`GRIND_TEST_POSTGRES_LOG`): the permission error must never
+/// have been raised.
 pub fn postgres_start_with_non_superuser_role_never_logs_a_permission_error_test() {
   case owner_a_url(), postgres_log_path() {
     Error(Nil), _ | _, Error(Nil) -> Nil
@@ -287,19 +264,11 @@ pub fn postgres_call_safely_wrapper_reports_closed_pool_test() {
   |> should.equal(Error(postgres.JobReadQueryFailed(pog.ConnectionUnavailable)))
 }
 
-/// Regression test: `close` on a *stale* `Database` handle (one whose own
-/// supervisor has already stopped) must never erase the checkout deadline
-/// of a different, currently live pool that has since reused the same
-/// registered name. `validate` gives every `start`/`close` cycle of the
-/// same `ValidatedSettings` the identical pool name (see `validate`'s own
-/// doc comment), so a stray double-`close` on an old handle previously
-/// erased the live pool's deadline entry unconditionally, silently
-/// downgrading every later storage call on that live pool to the FFI's own
-/// hardcoded 5000ms fallback instead of the smaller, distinctive value
-/// configured here. Named mutation: reverting `postgres.close` to
-/// unconditionally call `store.clear_deadline` (the pre-fix behavior) makes
-/// the probe query below succeed instead of erroring, since 4200ms clears
-/// the distinctive 3200ms deadline but not the 5000ms fallback.
+/// Every `start` of the same `ValidatedSettings` reuses one pool name.
+/// Closing a stale `Database` again must not erase the checkout deadline of
+/// the live pool that now has that name. The probe query outlasts the
+/// configured 3200ms deadline but not the 5000ms fallback, so it fails only
+/// while the configured deadline is still in force.
 pub fn postgres_close_stale_handle_does_not_erase_live_pool_deadline_test() {
   use database_url <- with_url(database_url())
   let distinctive_deadline_ms = 3200

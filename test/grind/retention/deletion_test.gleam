@@ -528,19 +528,11 @@ fn await_admission_blocked_on_receipt_insert(
   }
 }
 
-/// The race `candidate_sql`'s `FOR KEY SHARE` (non-reschedule candidates)
-/// exists to close: a `submit_unique` admission deciding `KeepExisting`
-/// against an old, terminal candidate, forced to overlap with a concurrent
-/// `prune_finished` call racing the exact same row. The barrier above pins
-/// admission strictly after its own candidate lock is taken (with the fix)
-/// and before its own receipt commits, which is exactly the window
-/// `prune_finished` is called from — proving `FOR UPDATE SKIP LOCKED` skips
-/// this row (rather than deleting out from under a still-open admission)
-/// and the row and its receipt both survive together. The mutation
-/// (`FOR KEY SHARE` removed) reproduces the opposite: the row deleted while
-/// admission's own
-/// still-open transaction goes on to commit a receipt that names it,
-/// leaving `grind_unique_submissions` an orphaned row pointing at nothing.
+/// The race `candidate_sql`'s `FOR KEY SHARE` closes: `prune_finished` runs
+/// while a `submit_unique` that decided `KeepExisting` against the same old,
+/// finished job is still open. The barrier holds admission after it locked its
+/// candidate and before its receipt commits. The prune must skip that row, so
+/// the job and its receipt both survive.
 pub fn postgres_prune_finished_admission_race_keeps_candidate_and_receipt_test() {
   use database_url <- with_url(prune_url())
   use database <- with_database(database_url)
@@ -734,18 +726,11 @@ fn await_prune_blocked_on_snapshot_barrier(
   }
 }
 
-/// The race `grind_v12`'s `ON DELETE CASCADE` foreign keys close: under
-/// `READ COMMITTED`, every CTE of one `prune_finished`-shaped statement
-/// shares that one statement's own start-of-statement snapshot. A receipt
-/// committed by some other writer *after* that snapshot was taken, but
-/// *before* the scan actually reaches and locks the row it names, is
-/// invisible to that snapshot — an explicit, snapshot-scoped `DELETE ...
-/// WHERE job_id = d.id` against the receipt table (the shape this module
-/// used before this fix) could never see or delete it, leaving it an
-/// orphan once the job itself is deleted. `ON DELETE CASCADE` fires its own
-/// fresh query when the row is actually deleted, immune to the deleting
-/// statement's own snapshot, so it still finds and removes a receipt
-/// committed in exactly that window.
+/// The race the `ON DELETE CASCADE` foreign keys close. Every part of one
+/// `prune_finished`-shaped statement shares the snapshot taken when it
+/// started, so an explicit `DELETE` cannot see a receipt that commits after
+/// that and before the scan locks its job, and would leave it orphaned. The
+/// cascade looks again when the job is deleted, and removes it.
 pub fn postgres_prune_finished_cascade_survives_late_committed_receipt_test() {
   use database_url <- with_url(prune_url())
   use database <- with_database(database_url)

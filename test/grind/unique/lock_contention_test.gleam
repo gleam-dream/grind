@@ -115,22 +115,10 @@ pub fn postgres_submit_unique_contended_lock_wait_test() {
   count_jobs_in_queue(holder_connection, test_queue) |> should.equal(1)
 }
 
-/// DEFECT 1 (found while designing the deadline): the same contention as
-/// above, but with *default*
-/// `postgres.settings` on the submitter — no `unique_lock_wait` override.
-/// Before the fix, the default `unique_lock_wait_ms` (5000) was equal to
-/// pgo's own hardcoded pool checkout deadline (also ~5000 ms), so contention
-/// could surface as the checkout being force-closed
-/// (`NotCommitted(pog.QueryTimeout)`/`CommitUnknown`) instead of the
-/// clean, typed `AdmissionContended` a caller can actually branch on — a
-/// race, not deterministically wrong every time, which is exactly why it
-/// went unnoticed: `postgres_submit_unique_contended_lock_wait_test` above
-/// always overrode `unique_lock_wait` to 200 ms and never exercised the
-/// default at all. `postgres.validate` now rejects any `Settings` where
-/// `unique_lock_wait_ms` is within `unique_lock_wait_margin_ms` (1000 ms) of
-/// `statement_deadline_ms` (`UniqueLockWaitTooCloseToDeadline`), and the
-/// shipped defaults (`unique_lock_wait_ms` 2000, `statement_deadline_ms`
-/// 4000) clear that margin — so this is deterministic today, not a race.
+/// The same contention with default settings. `validate` keeps
+/// `unique_lock_wait_ms` at least `unique_lock_wait_margin_ms` below the
+/// statement deadline, so the wait ends in `AdmissionContended` before the
+/// checkout is force-closed.
 pub fn postgres_submit_unique_contended_lock_wait_default_settings_test() {
   use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
@@ -418,10 +406,7 @@ pub fn postgres_unique_lock_timeout_does_not_leak_to_later_statements_test() {
   show_lock_timeout() |> should.equal("0")
 }
 
-// -- Isolation-level pinning (R1) --------------------------------------------
-//
-// A genuine red run, before the isolation level was pinned, is the evidence
-// this test was checked against.
+// -- Isolation-level pinning -------------------------------------------------
 
 /// The admission transaction's correctness (a waiter's plain reads after the
 /// domain lock must see whatever committed while it waited) depends on

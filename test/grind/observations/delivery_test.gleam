@@ -148,23 +148,10 @@ pub fn postgres_acknowledged_observation_raising_handler_test() {
   |> should.equal(Ok(job.SucceededWith("raising-7")))
 }
 
-/// Isolation hole (coordinator review, round 1 follow-up): a handler that
-/// itself exits or is killed is not isolated by native `:telemetry` the way
-/// a raise is (see `sinal/forwarder`'s own module documentation) and can
-/// take the forwarder process down. Before the fix, the forwarder was a
-/// permanent sibling of the PostgreSQL pool under one `OneForOne` supervisor
-/// with the default restart intensity (2 restarts / 5 seconds); repeatedly
-/// killing the forwarder exhausted that shared supervisor's own restart
-/// budget, which then terminated *all* of its children, including the pool
-/// — acks and submits after that point failed with the pool gone. The fix
-/// (`grind/postgres.start`) nests the forwarder under its own supervisor,
-/// added to the root as a `Temporary` child: a `Temporary` child's
-/// termination is never restarted and never counts toward the parent
-/// supervisor's own restart intensity, so the forwarder subtree exhausting
-/// itself can never affect the pool. This test drives enough acknowledged
-/// events, each killing whichever forwarder incarnation handles it, to
-/// exceed the default restart intensity well within its period, then proves
-/// the pool still serves a fresh submit and ack afterward.
+/// A handler that exits, unlike one that raises, takes the forwarder process
+/// down with it. The forwarder has its own supervisor, a `Temporary` child of
+/// the root, so killing it more often than the restart limit allows must not
+/// stop the pool: a new job is still submitted and acknowledged afterwards.
 pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
@@ -232,16 +219,9 @@ pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
   drain_subject_count(observed, 0) |> should.equal(0)
 }
 
-/// Coordinator review, round 1 follow-up: proves the *early* receipt-match
-/// site — the `matching_acknowledgement` check at the very top of
-/// `acknowledge_transaction`, before any `UPDATE` is attempted — is also
-/// `Reconciled`, not just `reconcile_unknown_ack`'s post-lost-reply site
-/// already proven in round 1. Reached deterministically, with no forced
-/// concurrency needed: a second, purely sequential call to
-/// `acknowledge_claim` with the exact same `ClaimedJob`/`Execution` finds
-/// the first call's own receipt already durably recorded. Named mutation:
-/// hardcoding `via_receipt_match: False` at this site makes this test fail
-/// (the second event would report `Replied`, not `Reconciled`).
+/// Acknowledging the same claim twice in sequence finds the first receipt
+/// before any `UPDATE` runs, and that second observation is `Reconciled`, not
+/// `Replied`.
 pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
@@ -327,21 +307,10 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
 }
 
-/// Coordinator review, round 1 follow-up: proves the *other* untested
-/// receipt-match site — the re-check after a 0-row fenced `UPDATE` inside
-/// `acknowledge_transaction` — is `Reconciled`. Reuses
-/// `postgres_ack_duplicate_reports_ok_under_pinned_isolation_test`'s exact forced-overlap
-/// mechanism (a `BEFORE UPDATE` trigger parking the first acknowledgement
-/// behind a held advisory lock while a second, concurrent acknowledgement
-/// for the *same* claim genuinely waits on the row lock the first holds —
-/// confirmed via `pg_stat_activity` wait events, not inferred): A's
-/// `UPDATE` commits first (a fresh write, `Replied`); B's own `UPDATE` then
-/// affects zero rows against the now-committed row and re-checks the
-/// receipt, finding A's — this is the site under test, and only reachable
-/// this way, not sequentially. Named mutation: hardcoding
-/// `via_receipt_match: False` at this site makes this test fail (B's event
-/// would report `Replied`, not `Reconciled`, and/or a second `Replied`
-/// event would appear instead of one `Replied` and one `Reconciled`).
+/// Two acknowledgements of one claim overlap. A trigger parks the first behind
+/// an advisory lock while the second waits for its row lock, confirmed through
+/// `pg_stat_activity`. The first commits and is `Replied`. The second then
+/// updates no row, finds the first one's receipt and is `Reconciled`.
 pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
   use database_url <- with_url(repeatable_read_url())
   let suffix = unique_test_suffix()

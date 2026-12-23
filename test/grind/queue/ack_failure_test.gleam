@@ -113,20 +113,11 @@ fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
 }
 
-/// Same aborted-commit fault as `run_ack_commit_connection_loss_test` above,
-/// but against an AUTOMATIC consumer instead of a manually driven one: no
-/// caller is waiting on `process_one`'s reply to retry anything, so recovery
-/// here depends entirely on the coordinator's own handling of
-/// `QueueAckUnknown`. Before the fix, the coordinator dropped the claim on
-/// any `ProcessError` (including this one), so the job sat `Executing` until
-/// its lease eventually expired and a claim-time scan quarantined it to
-/// `Uncertain` — recoverable only by an operator's audited resolution, never
-/// on its own. With the fix, the coordinator keeps retrying the exact same
-/// `acknowledge_claim` on its renewal timer; once the trigger stops sleeping
-/// (the transaction that aborted never left a receipt behind, so the retry
-/// performs the acknowledgement fresh, exactly like the unique-admission
-/// aborted-commit test's plain retry converges), the job reaches `succeeded`
-/// on its own, without ever needing `resolve_uncertain`.
+/// The same aborted commit, with an automatic consumer: nobody waits on
+/// `process_one` to retry, so recovery depends on the coordinator. It must
+/// keep the claim and repeat the acknowledgement on its renewal timer. The
+/// aborted transaction left no receipt, so the retry writes the ending and the
+/// job reaches `succeeded` without `resolve_uncertain`.
 pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
   use database_url <- with_url(queue_database_url())
   let settings =

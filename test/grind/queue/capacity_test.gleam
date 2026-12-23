@@ -18,7 +18,7 @@ import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/support/job_state.{job_finished_at_ms, wait_for_job_state}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{CapacityWorkerStarted}
-import grind/support/queue_timing.{database_time_ms}
+import grind/support/queue_timing.{database_time_milliseconds}
 import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
@@ -274,7 +274,7 @@ pub fn postgres_automatic_consumer_drains_backlog_without_per_interval_ceiling_t
   let job_count = 50
   submit_backlog(database, definition, job_count)
   let connection = postgres.connection(database)
-  let assert Ok(t0) = database_time_ms(connection)
+  let t0 = database_time_milliseconds(connection)
   let poll_interval_ms = 1000
   let assert Ok(policy) =
     queue.default_policy()
@@ -445,7 +445,7 @@ pub fn postgres_automatic_consumer_waits_full_interval_when_idle_test() {
   // consumer rather than racing its very first poll.
   process.sleep(150)
 
-  let assert Ok(t_submit) = database_time_ms(connection)
+  let t_submit = database_time_milliseconds(connection)
   let assert Ok(handle) =
     postgres.submit(database, "consumer-idle-wait-auto", definition, 1)
 
@@ -465,23 +465,12 @@ pub fn postgres_automatic_consumer_waits_full_interval_when_idle_test() {
   should.be_true(elapsed < 2 * poll_interval_ms)
 }
 
-/// Regression coverage for the `FillSlots`-message refactor
-/// (`fill_automatic_slots`/`request_fill`): a
-/// claim that fails outright (not merely "found nothing") must still yield
-/// to the next `Poll` timer rather than being retried immediately from
-/// inside the same message handler — `start_attempt`'s `Error` branch always
-/// goes through `finish_without_claim`/`continue_if_idle`, never through
-/// `request_fill`, so a persistently broken storage cannot turn into a hot
-/// retry loop of claim attempts. One job is seeded so a candidate always
-/// exists to claim; every claim's own `UPDATE ... SET state = 'executing'`
-/// is broken by a `BEFORE UPDATE` trigger that unconditionally raises after
-/// bumping a plain sequence (`nextval`, not rolled back by the trigger's own
-/// forced abort, unlike an ordinary table write would be) — so the sequence
-/// counts exactly how many times a claim attempt actually reached that
-/// statement. Left running across `poll_count` intervals, the count must
-/// stay at `poll_count + 1` (the immediate startup poll, plus one more per
-/// `Poll` timer tick) — never noticeably higher, which is what a hot loop
-/// would produce.
+/// A claim that fails, unlike one that finds nothing, waits for the next
+/// `Poll` instead of being retried at once, so broken storage cannot cause a
+/// hot loop. A trigger makes every claim's `UPDATE` raise after advancing a
+/// sequence, which a rollback does not undo, so the sequence counts the
+/// attempts. After `poll_count` intervals it must be at most
+/// `poll_count + 1`: the poll at startup and one per timer tick.
 pub fn postgres_automatic_fill_does_not_hot_loop_on_claim_error_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)

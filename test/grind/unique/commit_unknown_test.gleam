@@ -182,16 +182,8 @@ pub fn postgres_submit_unique_aborted_commit_is_commit_unknown_test() {
   // terminate that backend — exactly the trap this early cleanup avoids.
   drop_trigger()
 
-  // The pool just had a connection deliberately terminated
-  // (`terminate_backend`, above): `pgo_connection`'s own supervised restart
-  // of that connection is a real, transient recovery window (not a
-  // steady-state failure), matching every other terminate-then-retry test
-  // in this file — `run_ack_commit_connection_loss_test`'s own
-  // `retry_transient_query` (see the "Attempts and acknowledgements" design
-  // section) is the pattern this test was previously
-  // missing, which is exactly why it flaked under load: a plain,
-  // unretried call here could observe `QueryTimeout`/`ConnectionUnavailable`
-  // during that same window instead of the deterministic recovered state.
+  // The pool is still replacing the connection terminated above, so a query
+  // can fail for a moment. Retry it until the pool has recovered.
   let assert Ok(submission.Inserted(handle)) =
     retry_transient_query(
       fn() {
@@ -273,54 +265,19 @@ pub fn postgres_submit_unique_committed_reply_lost_returns_inserted_test() {
   |> should.equal(True)
 }
 
-/// (d) Committed, reply lost, *and* Grind's own pool closed while the commit
-/// is still parked in `SyncRep`.
+/// (d) Committed, reply lost, and Grind's own pool closed while the commit is
+/// parked in `SyncRep`.
 ///
-/// **This was found to be a correctness bug in `run`
-/// (`src/grind/internal/unique_admission.gleam`), not a classification
-/// difference to document and move on from.** The admission transaction's
-/// own "commit" call correctly unblocks with `pog.TransactionQueryError`
-/// (checked out fine, then lost the connection — genuinely uncertain, might
-/// have committed), and `run` correctly routes it to
-/// `reconcile_from_receipt` to check. But that follow-up `find_receipt`
-/// query then *also* fails — the pool is now fully closed — and the
-/// unfixed code's `Error(error) -> Error(error)` branch returned that
-/// *lookup's own* connectivity failure, `NotCommitted(ConnectionUnavailable)`,
-/// as if it were the *admission's* outcome, silently discarding the
-/// `pending: PendingSubmission` that was already in hand. A caller told
-/// `NotCommitted` reasonably treats that as "did not happen, safe to
-/// retry independently" — but the zombie transaction can still commit
-/// later. **Fixed** by two changes: (R1) `reconcile_from_receipt` now maps
-/// a failed lookup to `Error(submission.CommitUnknown(pending))`, the same as
-/// finding no receipt yet — mirroring `reconcile_unknown_ack`'s `Ok(None) |
-/// Error(_) -> QueueAckUnknown` in `grind/postgres`, so a transient failure
-/// while *checking* is never confused with a definite answer; (R2) `run`
-/// now calls a new FFI wrapper, `transaction_or_checkout_failure`
-/// (`grind_postgres_ffi.erl`), that distinguishes a checkout failure
-/// (nothing was ever attempted — genuinely `NotCommitted`, no
-/// `PendingSubmission`, no receipt lookup even tried) from pog's own
-/// transaction outcome, so a checkout failure is no longer disguised as the
-/// same `TransactionQueryError` shape a genuinely uncertain mid-transaction
-/// loss produces — R1 alone would have made every checkout failure
-/// (including (a) above) report `CommitUnknown` too, imprecisely; R2
-/// restores (a)'s precise `NotCommitted`. The R1 mutation that reverts to
-/// the bug turns this test red.
+/// The receipt lookup that follows the lost reply fails too, because the pool
+/// is closed. That failure says nothing about the admission, so
+/// `submit_unique` must report `CommitUnknown(pending)`, never `NotCommitted`,
+/// which a caller would take as safe to submit again under another id. Only a
+/// failed checkout, before anything was sent, is `NotCommitted` (case a).
 ///
-/// With the fix: `submit_unique` reports `CommitUnknown(pending)`.
-/// `reconcile_unique(reopened, pending)` while the zombie is still parked is
-/// a pure receipt lookup with no lock of its own — the zombie's receipt
-/// insert is not yet visible to any other session, so it still reports
-/// `CommitUnknown` (not a persisted-conflict inference). A second,
-/// independent recovery path — a *plain* `submit_unique` retry of the same
-/// `SubmissionId`, attempted while the zombie is still parked — genuinely
-/// needs the domain lock the zombie's still-open transaction holds, and
-/// reports `AdmissionContended`; no second row either way. Only after the
-/// zombie backend is terminated and confirmed gone (`wait_for_backend_gone`
-/// — an independent observer connection is what later reads visibility
-/// here, not Grind's own closed-then-reopened socket) does
-/// `reconcile_unique(reopened, pending)` resolve from the now-visible
-/// receipt: `Inserted`, with the original job id, exactly one row — and the
-/// plain-retry path, tried again, converges on that same job id.
+/// While the backend is still parked, `reconcile_unique` sees no receipt and
+/// stays `CommitUnknown`, and a plain retry of the same `SubmissionId` waits
+/// for the domain lock and reports `AdmissionContended`. Once the backend is
+/// gone, both resolve to the original job id, and there is exactly one row.
 pub fn postgres_submit_unique_committed_reply_lost_store_unavailable_test() {
   use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
