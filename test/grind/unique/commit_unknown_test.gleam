@@ -405,7 +405,7 @@ pub fn postgres_submit_unique_committed_reply_lost_store_unavailable_test() {
 /// row's current state (`scheduled`, at its new `available_at`) looks
 /// exactly like an ordinary scheduled conflict either way — the receipt's
 /// own recorded *decision* column, not the row's current state, is what
-/// `find_receipt`/`outcome_of_receipt` decodes.
+/// `commit_of_receipt` decodes.
 pub fn postgres_submit_unique_reschedule_reply_lost_returns_rescheduled_test() {
   use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()

@@ -133,14 +133,10 @@ fn reconcile_unknown_ack(
       Some(#(forwarder, reference)),
     )
   {
-    Ok(Some(#(True, committed_state, failure_cause))) ->
-      Ok(AckCommit(
-        committed_state:,
-        failure_cause:,
-        available_at_unix_ms: None,
-        via_receipt_match: True,
-      ))
-    Ok(Some(#(False, _, _))) -> Error(postgres.QueueAckCommandConflict)
+    Ok(Some(commit)) -> Ok(commit)
+    // A receipt of another proposal is an answer, not an unknown outcome.
+    Error(postgres.QueueAckCommandConflict) ->
+      Error(postgres.QueueAckCommandConflict)
     Ok(None) | Error(_) ->
       Error(postgres.QueueAckUnknown(command_id, execution))
   }
@@ -178,14 +174,7 @@ pub fn acknowledge_transaction(
     )
   {
     Error(error) -> Error(error)
-    Ok(Some(#(True, committed_state, failure_cause))) ->
-      Ok(AckCommit(
-        committed_state:,
-        failure_cause:,
-        available_at_unix_ms: None,
-        via_receipt_match: True,
-      ))
-    Ok(Some(#(False, _, _))) -> Error(postgres.QueueAckCommandConflict)
+    Ok(Some(commit)) -> Ok(commit)
     Ok(None) -> {
       let Claim(id:, attempt_id:, epoch:, error_version:, ..) = claim
       let AckProposal(
@@ -382,15 +371,7 @@ pub fn acknowledge_transaction(
                   proposal,
                 )
               {
-                Ok(Some(#(True, committed_state, failure_cause))) ->
-                  Ok(AckCommit(
-                    committed_state:,
-                    failure_cause:,
-                    available_at_unix_ms: None,
-                    via_receipt_match: True,
-                  ))
-                Ok(Some(#(False, _, _))) ->
-                  Error(postgres.QueueAckCommandConflict)
+                Ok(Some(commit)) -> Ok(commit)
                 Ok(None) ->
                   current_ack_rejection(
                     connection,
@@ -616,11 +597,9 @@ fn sql_parameter(index: Int, cast: String) -> String {
   "$" <> int.to_string(index) <> "::" <> cast
 }
 
-/// Looks up the exact acknowledgement row for `command_id`, if one exists,
-/// and reports both whether it matches this exact proposal and the
-/// disposition it actually committed — so a caller that finds a match can
-/// build the `Reconciled` observation from a real receipt read rather than
-/// re-deriving it from this call's own (possibly stale) proposal.
+/// The commit that the receipt of `command_id` proves, read from the receipt
+/// rather than from this call's own proposal. `Ok(None)` means no receipt
+/// yet, and a receipt of another proposal is `QueueAckCommandConflict`.
 fn matching_acknowledgement(
   connection: pog.Connection,
   queue: String,
@@ -628,7 +607,7 @@ fn matching_acknowledgement(
   claim: Claim,
   command_id: String,
   proposal: AckProposal,
-) -> Result(Option(#(Bool, String, Option(String))), postgres.QueueRunError) {
+) -> Result(Option(AckCommit), postgres.QueueRunError) {
   matching_acknowledgement_observed(
     connection,
     queue,
@@ -648,7 +627,7 @@ fn matching_acknowledgement_observed(
   command_id: String,
   proposal: AckProposal,
   observer: Option(#(Forwarder, telemetry.QueueRef)),
-) -> Result(Option(#(Bool, String, Option(String))), postgres.QueueRunError) {
+) -> Result(Option(AckCommit), postgres.QueueRunError) {
   let Claim(id:, attempt_id:, epoch:, worker_id:, worker_version:, ..) = claim
   let AckProposal(
     proposed_state:,
@@ -707,7 +686,16 @@ fn matching_acknowledgement_observed(
     Ok(returned) ->
       case returned.rows {
         [] -> Ok(None)
-        [row] -> Ok(Some(row))
+        [#(True, committed_state, failure_cause)] ->
+          Ok(
+            Some(AckCommit(
+              committed_state:,
+              failure_cause:,
+              available_at_unix_ms: None,
+              via_receipt_match: True,
+            )),
+          )
+        [#(False, _, _)] -> Error(postgres.QueueAckCommandConflict)
         _ -> Error(postgres.QueueStorageInvariantViolated)
       }
   }
