@@ -2,6 +2,7 @@
 //// `testing.drain` runs a queue's due jobs on demand.
 
 import gleam/dynamic/decode
+import gleam/int
 import gleam/io
 import gleam/json
 import gleam/time/duration
@@ -37,13 +38,10 @@ fn attempt_reporter() -> worker.Worker(String, String, Nil) {
     input: text(),
     output: text(),
     handle: fn(context, _name) {
-      worker.Succeeded("attempt " <> int_to_string(worker.attempt(context)))
+      worker.Succeeded("attempt " <> int.to_string(worker.attempt(context)))
     },
   )
 }
-
-@external(erlang, "erlang", "integer_to_binary")
-fn int_to_string(value: Int) -> String
 
 /// No database: the input, output and error go through the worker's codecs,
 /// exactly as a stored job's would.
@@ -65,7 +63,6 @@ pub fn offline() -> Nil {
 /// With a database: a runtime without consumers claims nothing, so `drain`
 /// is the only thing that runs the queue.
 pub fn run(url: String) -> Nil {
-  offline()
   let greeter = greeter(support.unique("testing-drain"))
   use jobs <- support.with_grind(url, fn(config) {
     config |> grind.with_worker(greeter) |> grind.without_consumers

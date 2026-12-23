@@ -20,7 +20,7 @@ This document names the reference implementation Grind is compared against, what
 
 The scenario catalog, [scenarios.json](../oracle/scenarios.json), is a versioned file of common inputs, execution counts, timing parameters, expected observations, source references and classifications. Two adapters read it:
 
-- `test/grind/oracle/paired.gleam` drives Grind's public admission, queue, cancellation, outcome, uniqueness and pruning APIs.
+- `test/grind/oracle/paired.gleam` drives admission, queues, cancellation, outcomes, uniqueness and pruning through Grind's internal engine modules, not the public API.
 - `oracle/paired.exs` drives Oban Basic through insertion, draining, cancellation and a real Pruner tick.
 - `oracle/compare.exs` requires every executable scenario exactly once in each result stream, under the current catalog version and one shared run identity. Each result must equal its declared expectation, and equivalent cases must equal each other. Equal but wrong outputs fail, and results from separate runs cannot be paired.
 

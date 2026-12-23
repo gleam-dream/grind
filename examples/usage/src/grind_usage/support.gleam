@@ -25,19 +25,19 @@ fn system_time() -> Int
 
 /// A name that is unique across runs, so examples never meet each other's rows.
 pub fn unique(prefix: String) -> String {
-  prefix
-  <> "-"
-  <> int.to_string(system_time())
-  <> "-"
-  <> int.to_string(int.absolute_value(unique_integer()))
+  suffixed(prefix, "-")
 }
 
 /// A schema or table name: `unique` with underscores only.
 pub fn identifier(prefix: String) -> String {
+  suffixed(prefix, "_")
+}
+
+fn suffixed(prefix: String, separator: String) -> String {
   prefix
-  <> "_"
+  <> separator
   <> int.to_string(system_time())
-  <> "_"
+  <> separator
   <> int.to_string(int.absolute_value(unique_integer()))
 }
 
