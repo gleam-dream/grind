@@ -29,10 +29,10 @@ set -euo pipefail
 
 port=${GRIND_BENCH_PGPORT:-$((20000 + RANDOM % 20000))}
 root="$(mktemp -d "${TMPDIR:-/tmp}/grind-bench-postgres.XXXXXX")"
-cluster="$root/data"
-started=0
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 bench_root="$repo_root/bench"
+# shellcheck source=scripts/pg-cluster.sh
+source "$repo_root/scripts/pg-cluster.sh"
 results_dir="${GRIND_BENCH_RESULTS_DIR:-$repo_root/.ci-results/bench-smoke-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 mkdir -p "$(dirname "$results_dir")"
 mkdir "$results_dir"
@@ -41,54 +41,41 @@ cleanup() {
   local status=$?
   if [[ -f "$root/postgres.log" ]]; then cp "$root/postgres.log" "$results_dir/postgres.log" || status=1; fi
   if [[ "${BENCH_KEEP:-0}" == "1" ]]; then
-    echo "BENCH_KEEP=1: leaving cluster running at 127.0.0.1:$port (data dir: $cluster)"
-    echo "  stop it later with: pg_ctl -D '$cluster' -m immediate stop"
+    echo "BENCH_KEEP=1: leaving cluster running at 127.0.0.1:$port (data dir: $root/data)"
+    echo "  stop it later with: pg_ctl -D '$root/data' -m immediate stop"
     return "$status"
   fi
-  if [[ "$started" == 1 ]]; then
-    pg_ctl -D "$cluster" -m immediate stop >/dev/null || status=1
-  fi
+  stop_cluster || status=1
   rm -rf "$root"
   return "$status"
 }
 trap cleanup EXIT
 python3 -B -m unittest discover -s "$bench_root/test" -p 'test_*.py'
 
-if pg_isready -h 127.0.0.1 -p "$port" >/dev/null 2>&1; then
-  echo "port $port is already in use; refusing to use a non-disposable database" >&2
-  exit 1
-fi
-
-initdb -D "$cluster" --username=grind --auth-local=trust --auth-host=trust >/dev/null
-pg_ctl -D "$cluster" -o "-h 127.0.0.1 -p $port -k $root \
-  -c shared_preload_libraries=pg_stat_statements \
-  -c log_lock_waits=on \
-  -c deadlock_timeout=100 \
-  -c track_io_timing=on \
-  -c max_connections=600 \
-  -c synchronous_standby_names=grind_bench_never_standby \
-  -c synchronous_commit=local" \
-  -l "$root/postgres.log" start >/dev/null
-started=1
+start_cluster "$root" "$port" \
+  shared_preload_libraries=pg_stat_statements \
+  log_lock_waits=on \
+  deadlock_timeout=100 \
+  track_io_timing=on \
+  max_connections=600 \
+  synchronous_standby_names=grind_bench_never_standby \
+  synchronous_commit=local
 
 createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_a
 createuser -h 127.0.0.1 -p "$port" -U grind --superuser grind_ctl
 
-createdb -h 127.0.0.1 -p "$port" -U grind grind_bench
-createdb -h 127.0.0.1 -p "$port" -U grind grind_bench_test
-createdb -h 127.0.0.1 -p "$port" -U grind grind_bench_schema_drift
+create_databases grind_bench grind_bench_test grind_bench_schema_drift
 
 for db in grind_bench grind_bench_test grind_bench_schema_drift; do
-  psql -h 127.0.0.1 -p "$port" -U grind -d "$db" -v ON_ERROR_STOP=1 \
-    -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" >/dev/null
+  run_sql "$db" -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
 done
 
 printf 'Disposable PostgreSQL %s at 127.0.0.1:%s (bench databases, roles grind_a/grind_ctl)\n' "$(postgres --version | awk '{print $3}')" "$port"
 
-bench_database_url="postgres://grind_a@127.0.0.1:$port/grind_bench?sslmode=disable"
-bench_ctl_database_url="postgres://grind_ctl@127.0.0.1:$port/grind_bench?sslmode=disable"
-bench_test_database_url="postgres://grind@127.0.0.1:$port/grind_bench_test?sslmode=disable"
-bench_schema_drift_url="postgres://grind@127.0.0.1:$port/grind_bench_schema_drift?sslmode=disable"
+bench_database_url="$(database_url grind_bench grind_a)"
+bench_ctl_database_url="$(database_url grind_bench grind_ctl)"
+bench_test_database_url="$(database_url grind_bench_test)"
+bench_schema_drift_url="$(database_url grind_bench_schema_drift)"
 
 python3 "$repo_root/scripts/prepare-dependencies.py" --clean "$bench_root"
 
@@ -151,7 +138,7 @@ python3 "$repo_root/scripts/bench-provenance.py" "$results_dir/provenance.json" 
   GRIND_BENCH_CTL_DATABASE_URL="$bench_ctl_database_url" \
   GRIND_BENCH_RESULTS_DIR="$results_dir" \
   GRIND_BENCH_POSTGRES_LOG="$root/postgres.log" \
-  GRIND_BENCH_PG_DATA_DIR="$cluster" \
+  GRIND_BENCH_PG_DATA_DIR="$root/data" \
     gleam run -m grind_bench/load -- smoke 1000
 )
 
@@ -168,7 +155,7 @@ for scenario in "l2 1 250 0 500" "l3 50 1000" "l5 0 3000" "l5 1 3000" "l7 40 1 4
     GRIND_BENCH_CTL_DATABASE_URL="$bench_ctl_database_url" \
     GRIND_BENCH_RESULTS_DIR="$results_dir" \
     GRIND_BENCH_POSTGRES_LOG="$root/postgres.log" \
-    GRIND_BENCH_PG_DATA_DIR="$cluster" \
+    GRIND_BENCH_PG_DATA_DIR="$root/data" \
       gleam run -m grind_bench/load -- "${scenario_args[@]}"
   ) | tee "$activation_log"
   if [[ "$scenario" != l2* ]]; then

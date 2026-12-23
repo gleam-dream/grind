@@ -513,7 +513,7 @@ class Runner:
         subprocess.run(["pg_ctl", "-D", str(data), "-m", "immediate", "stop"], check=True, capture_output=True, timeout=15)
         self.record("postgres_stopped", data_directory=str(data))
         time.sleep(0.75)
-        subprocess.run(["pg_ctl", "-D", str(data), "-o", f"-h 127.0.0.1 -p {urlsplit(self.url).port} -k {data.parent}",
+        subprocess.run(["pg_ctl", "-D", str(data), "-o", f"-h 127.0.0.1 -p {urlsplit(self.url).port} -k ''",
                         "-l", str(data.parent / "postgres.log"), "start"], check=True, capture_output=True, timeout=15)
         self.record("postgres_restarted", outage_seconds=time.monotonic() - start)
 
