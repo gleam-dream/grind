@@ -25,6 +25,7 @@ import grind/support/retention_rows.{
 import grind/support/submissions.{
   int_string_worker, submit_keep_existing, unique_test_worker,
 }
+import grind/support/trigger.{install_trigger}
 import grind/telemetry
 import pog
 import sinal
@@ -472,37 +473,17 @@ fn install_admission_receipt_barrier(
   submission_id: String,
   lock_key: Int,
 ) -> fn() -> Nil {
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.submission_id = '"
+  install_trigger(
+    connection,
+    name,
+    when: "BEFORE INSERT",
+    on: "grind_unique_submissions",
+    run: "IF NEW.submission_id = '"
       <> submission_id
       <> "' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> name
-      <> " BEFORE INSERT ON grind_unique_submissions FOR EACH ROW EXECUTE FUNCTION "
-      <> name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS " <> name <> " ON grind_unique_submissions",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
+      <> "); END IF;",
+  )
 }
 
 /// Polls (bounded) until some other backend is genuinely blocked acquiring

@@ -15,10 +15,10 @@ import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/observers.{detach}
 import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{terminate_backend}
+import grind/support/trigger.{stall_commit}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
-import pog
 import sinal
 
 /// `CancelledBeforeRun` (a queued job cancelled before any attempt) and
@@ -173,33 +173,14 @@ pub fn postgres_cancellation_observation_absent_on_commit_unknown_test() {
   let job_id = job.id_value(handle)
 
   let trigger_name = "grind_test_cancellation_commit_unknown_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT (NEW.id = "
-      <> int.to_string(job_id)
-      <> ") THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
+  let drop_trigger =
+    stall_commit(
+      connection,
+      trigger_name,
+      after: "UPDATE",
+      on: "grind_jobs",
+      matching: "NEW.id = " <> int.to_string(job_id),
     )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER "
-      <> trigger_name
-      <> " AFTER UPDATE ON grind_jobs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  let drop_trigger = fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
   use <- exception.defer(drop_trigger)
 
   let signal = process.new_subject()

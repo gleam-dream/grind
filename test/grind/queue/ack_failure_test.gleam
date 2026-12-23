@@ -29,6 +29,7 @@ import grind/support/syncrep.{
   require_syncrep_cluster_configured, terminate_backend,
   wait_for_syncrep_trigger_backend,
 }
+import grind/support/trigger.{stall_commit}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -84,29 +85,13 @@ fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(stall_commit(
+    connection,
+    "grind_test_kill_ack_backend",
+    after: "INSERT",
+    on: "grind_job_acknowledgements",
+    matching: "NEW.job_id = " <> int.to_string(job_id),
+  ))
 
   process.send(release, ReleaseAttempt)
   let assert Ok(backend_pid) = wait_for_commit_trigger_backend(connection, 100)
@@ -191,29 +176,14 @@ pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend_auto() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
+  let drop_trigger =
+    stall_commit(
+      connection,
+      "grind_test_kill_ack_backend_auto",
+      after: "INSERT",
+      on: "grind_job_acknowledgements",
+      matching: "NEW.job_id = " <> int.to_string(job_id),
     )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend_auto AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend_auto()",
-    )
-    |> pog.execute(on: connection)
-  let drop_trigger = fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend_auto ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend_auto()")
-      |> pog.execute(on: connection)
-    Nil
-  }
   use <- exception.defer(drop_trigger)
 
   process.send(release, ReleaseAttempt)
@@ -328,29 +298,13 @@ pub fn postgres_automatic_ack_retry_bounded_eventually_uncertain_test() {
 
   let connection = postgres.connection(database)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_kill_ack_backend_bounded() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.job_id <> "
-      <> int.to_string(job_id)
-      <> " THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER grind_test_kill_ack_backend_bounded AFTER INSERT ON grind_job_acknowledgements DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION grind_test_kill_ack_backend_bounded()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_kill_ack_backend_bounded ON grind_job_acknowledgements",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_kill_ack_backend_bounded()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(stall_commit(
+    connection,
+    "grind_test_kill_ack_backend_bounded",
+    after: "INSERT",
+    on: "grind_job_acknowledgements",
+    matching: "NEW.job_id = " <> int.to_string(job_id),
+  ))
 
   process.send(release, ReleaseAttempt)
 

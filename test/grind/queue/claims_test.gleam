@@ -26,6 +26,7 @@ import grind/support/queue_signals.{
   ConcurrentClaimWorkerStarted, WorkerDeathStarted, WorkerInvoked,
 }
 import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import one_shot
@@ -116,27 +117,13 @@ pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
   submit_fill_yield_backlog(database, definition, job_count)
 
   let connection = postgres.connection(database)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_fill_yield_barrier() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.queue = 'fill-yield-shutdown' AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74911, 62); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER grind_test_fill_yield_barrier BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION grind_test_fill_yield_barrier()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_fill_yield_barrier ON grind_jobs",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_fill_yield_barrier()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_fill_yield_barrier",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.queue = 'fill-yield-shutdown' AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74911, 62); END IF;",
+  ))
 
   let #(lock_ready, lock_finished) =
     spawn_lock_holder(
@@ -327,27 +314,15 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
 
   let connection = postgres.connection(database_a)
   let job_id = job.id_value(handle)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_claim_overlap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_claim_overlap",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
-      <> " AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74126, 31); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER grind_test_claim_overlap BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION grind_test_claim_overlap()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS grind_test_claim_overlap ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_claim_overlap()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+      <> " AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock(74126, 31); END IF;",
+  ))
 
   let #(lock_ready, lock_finished) =
     spawn_lock_holder(

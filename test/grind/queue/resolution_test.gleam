@@ -17,6 +17,7 @@ import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{WorkerInvoked}
 import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import pog
 
@@ -227,35 +228,17 @@ pub fn postgres_resolution_concurrent_same_outcome_applied_once_test() {
 
   let lock_key = unique_test_lock_key(5)
   let trigger_name = "grind_test_resolution_overlap_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection_a,
+    trigger_name,
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
       <> " AND OLD.state = 'uncertain' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection_a)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> trigger_name
-      <> " BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection_a)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection_a)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection_a)
-    Nil
-  })
+      <> "); END IF;",
+  ))
 
   let acquire_query =
     pog.query(

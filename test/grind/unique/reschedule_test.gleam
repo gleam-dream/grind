@@ -23,6 +23,7 @@ import grind/support/lock_wait.{
 }
 import grind/support/queue_signals.{FirstAttemptStarted}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/unique_fixture.{
   unique_test_blocking_worker, unique_test_suffix,
 }
@@ -335,35 +336,17 @@ fn run_unique_reschedule_claim_race_test(
   let lock_key = unique_test_lock_key(salt)
   let trigger_name =
     "grind_test_reschedule_race_" <> run_id <> "_" <> int.to_string(salt)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = "
+  use <- exception.defer(install_trigger(
+    connection,
+    trigger_name,
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF NEW.id = "
       <> int.to_string(job_id)
       <> " AND NEW.state = 'executing' THEN PERFORM pg_advisory_xact_lock("
       <> int.to_string(lock_key)
-      <> "); END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER "
-      <> trigger_name
-      <> " BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query("DROP TRIGGER IF EXISTS " <> trigger_name <> " ON grind_jobs")
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+      <> "); END IF;",
+  ))
 
   let acquire_query =
     pog.query(

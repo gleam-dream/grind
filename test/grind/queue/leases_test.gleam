@@ -15,6 +15,7 @@ import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted}
 import grind/support/submissions.{int_string_worker}
+import grind/support/trigger.{install_trigger}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -214,27 +215,13 @@ pub fn postgres_renewal_storage_error_is_unknown_then_retried_test() {
   // leaving the connection and coordinator alive. This exercises the storage
   // error result path without conflating it with process death.
   let connection = postgres.connection(database)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION grind_test_reject_renewal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.state = 'executing' AND NEW.state = 'executing' AND NEW.lease_expires_at IS DISTINCT FROM OLD.lease_expires_at THEN RAISE EXCEPTION 'injected renewal query failure'; END IF; RETURN NEW; END $$",
-    )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE TRIGGER grind_test_reject_renewal BEFORE UPDATE ON grind_jobs FOR EACH ROW EXECUTE FUNCTION grind_test_reject_renewal()",
-    )
-    |> pog.execute(on: connection)
-  use <- exception.defer(fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS grind_test_reject_renewal ON grind_jobs",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS grind_test_reject_renewal()")
-      |> pog.execute(on: connection)
-    Nil
-  })
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_reject_renewal",
+    when: "BEFORE UPDATE",
+    on: "grind_jobs",
+    run: "IF OLD.state = 'executing' AND NEW.state = 'executing' AND NEW.lease_expires_at IS DISTINCT FROM OLD.lease_expires_at THEN RAISE EXCEPTION 'injected renewal query failure'; END IF;",
+  ))
   let assert Ok(#(failed, failure)) =
     diagnostics.await(
       renewals,

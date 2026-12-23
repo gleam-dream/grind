@@ -19,6 +19,7 @@ import grind/support/syncrep.{
   require_syncrep_cluster_configured, terminate_backend, wait_for_backend_gone,
   wait_for_syncrep_trigger_backend,
 }
+import grind/support/trigger.{stall_commit}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{
   future_available_at, job_available_at_ms, submit_reschedule,
@@ -137,37 +138,14 @@ pub fn postgres_submit_unique_aborted_commit_is_commit_unknown_test() {
   let submission_text = "unique-aborted-commit-" <> suffix
 
   let trigger_name = "grind_test_unique_aborted_commit_" <> suffix
-  let assert Ok(_) =
-    pog.query(
-      "CREATE FUNCTION "
-      <> trigger_name
-      <> "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT (NEW.submission_id = '"
-      <> submission_text
-      <> "') THEN RETURN NEW; END IF; PERFORM pg_sleep(30); RETURN NEW; END $$",
+  let drop_trigger =
+    stall_commit(
+      connection,
+      trigger_name,
+      after: "INSERT",
+      on: "grind_unique_submissions",
+      matching: "NEW.submission_id = '" <> submission_text <> "'",
     )
-    |> pog.execute(on: connection)
-  let assert Ok(_) =
-    pog.query(
-      "CREATE CONSTRAINT TRIGGER "
-      <> trigger_name
-      <> " AFTER INSERT ON grind_unique_submissions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "
-      <> trigger_name
-      <> "()",
-    )
-    |> pog.execute(on: connection)
-  let drop_trigger = fn() {
-    let _ =
-      pog.query(
-        "DROP TRIGGER IF EXISTS "
-        <> trigger_name
-        <> " ON grind_unique_submissions",
-      )
-      |> pog.execute(on: connection)
-    let _ =
-      pog.query("DROP FUNCTION IF EXISTS " <> trigger_name <> "()")
-      |> pog.execute(on: connection)
-    Nil
-  }
   use <- exception.defer(drop_trigger)
 
   let reply = process.new_subject()
