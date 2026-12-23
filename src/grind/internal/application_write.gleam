@@ -54,9 +54,10 @@ pub type Try(a) =
 /// answer. So the wait takes nothing from the function's time, which would
 /// postpone the row for nothing too.
 ///
-/// The server ends a take that needs longer than what is left for it. If only
-/// the caller gave up, the take could still commit, and the row waited for its
-/// next time without a word.
+/// The take has a transaction of its own, so one that is killed while it runs
+/// does not commit: the row would wait for its next time without a word. The
+/// server ends a take that needs longer than what is left for it, or it would go
+/// on and keep the row locked.
 ///
 /// Both run in a process that is killed when the caller ends or when the try is
 /// too late. The function can start linked processes, and a crash of one of them

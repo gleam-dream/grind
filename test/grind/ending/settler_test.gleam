@@ -839,15 +839,19 @@ pub fn a_statement_past_the_deadline_frees_the_job_test() {
     }
   }
 
-  let assert Ok(_) =
-    pog.query("SELECT 1 FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
-    |> pog.parameter(pog.int(id(claimed)))
-    |> pog.execute(on: postgres.connection(database))
-  Nil
+  is_free(database, id(claimed)) |> should.be_true
+}
+
+/// Whether no transaction holds the job's row, now.
+fn is_free(database: postgres.Database, job_id: Int) -> Bool {
+  pog.query("SELECT 1 FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
+  |> pog.parameter(pog.int(job_id))
+  |> pog.execute(on: postgres.connection(database))
+  |> result.is_ok
 }
 
 /// The server ends a take that is too slow. If only the caller gave up, the
-/// take could still commit, and the job waited a lease without a word.
+/// take would go on and keep the job's row locked for every node.
 pub fn a_take_past_the_deadline_takes_nothing_test() {
   use starved <- with_one_connection
   let remove =
@@ -864,8 +868,7 @@ pub fn a_take_past_the_deadline_takes_nothing_test() {
 
   let assert Error(_) = starved.next()
 
-  // Longer than the statement would still run by itself.
-  process.sleep(4000)
+  is_free(starved.reader, starved.job_id) |> should.be_true
   is_due_again(starved) |> should.be_true
 }
 
@@ -929,9 +932,9 @@ pub fn a_take_keeps_its_connection_for_the_try_test() {
 /// and no try counts.
 pub fn a_take_without_a_connection_changes_nothing_test() {
   use claimed <- with_one_connection
-  let held = hold(claimed.database, 2200)
+  let held = hold(claimed.database, 1900)
 
-  let assert Error(_) = claimed.next()
+  claimed.next() |> should.equal(Error(pog.ConnectionUnavailable))
 
   let assert Ok(Nil) = process.receive(held, within: 10_000)
   is_due_again(claimed) |> should.be_true
