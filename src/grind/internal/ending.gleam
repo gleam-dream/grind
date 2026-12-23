@@ -289,25 +289,24 @@ fn try_once(
   // `None` rolls back a try whose job is no longer the one it took.
   let failed = fn(error) { Some(StorageFailed(string.inspect(error))) }
   use open <- result.try(
-    application_write.open(transaction) |> result.map_error(failed),
+    application_write.open(
+      transaction,
+      postgres.statement_deadline_ms(database),
+    )
+    |> result.map_error(failed),
   )
   use #(encoded_input, stored) <- result.try(lock(transaction, taken))
   use Nil <- result.try(
-    application_write.call(
-      open,
-      postgres.installation(database),
-      postgres.statement_deadline_ms(database),
-      end(
-        _,
-        Facts(
-          job_id:,
-          encoded_input:,
-          attempt: taken.attempt.attempt,
-          answer: stored,
-          correlation: taken.correlation,
-        ),
+    application_write.call(open, postgres.installation(database), end(
+      _,
+      Facts(
+        job_id:,
+        encoded_input:,
+        attempt: taken.attempt.attempt,
+        answer: stored,
+        correlation: taken.correlation,
       ),
-    )
+    ))
     |> result.map_error(fn(error) { Some(call_failure(error)) }),
   )
   use finished <- result.try(
@@ -364,8 +363,10 @@ fn refused_at_commit(error: pog.QueryError) -> Bool {
 
 fn call_failure(error: application_write.CallError(Failure)) -> Failure {
   case error {
-    application_write.Returned(failure) -> failure
-    application_write.Aborted ->
+    application_write.Returned(FunctionFailed(_), timed_out: True)
+    | application_write.Aborted(timed_out: True) -> FunctionTimedOut
+    application_write.Returned(failure, ..) -> failure
+    application_write.Aborted(timed_out: False) ->
       FunctionFailed("a failed statement aborted the ending transaction")
     application_write.Ended -> TransactionEnded
     application_write.StorageFailed(reason) -> StorageFailed(reason)

@@ -174,26 +174,45 @@ fn sent(committing: process.Subject(Nil)) -> Bool {
   process.receive(committing, within: 0) == Ok(Nil)
 }
 
-/// A transaction pinned to `READ COMMITTED`, the only kind `call` runs a
-/// function in.
+/// A transaction pinned to `READ COMMITTED` and bounded on the server, the only
+/// kind `call` runs a function in.
 pub opaque type Open {
-  Open(transaction: pog.Connection)
+  Open(transaction: pog.Connection, id: String, deadline_ms: Int)
 }
 
 /// Pins the transaction to `READ COMMITTED`, which the function may rely on
 /// and `grind.submit_in` requires, even where a pooler dropped the startup
 /// parameter that pins the session. Must be the transaction's first call.
-pub fn open(transaction: pog.Connection) -> Result(Open, pog.QueryError) {
-  store.call_safely(transaction, sql.pin_read_committed)
-  |> result.replace(Open(transaction:))
+///
+/// It also lets the server end a statement that runs longer than the storage
+/// deadline. Killing the try ends only the client: the statement would go on
+/// and keep the job's row locked for every node. A stricter limit that the
+/// session already has stays.
+pub fn open(
+  transaction: pog.Connection,
+  deadline_ms: Int,
+) -> Result(Open, pog.QueryError) {
+  use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
+  pog.query(
+    "SELECT pg_current_xact_id()::text, set_config('statement_timeout', LEAST(COALESCE(NULLIF(extract(epoch FROM current_setting('statement_timeout')::interval) * 1000, 0), $1::int), $1::int)::int::text, true)",
+  )
+  |> pog.parameter(pog.int(deadline_ms))
+  |> pog.returning(decode.field(0, decode.string, decode.success))
+  |> store.execute_safely(on: transaction)
+  |> result.map(fn(returned) {
+    let assert [id] = returned.rows
+    Open(transaction:, id:, deadline_ms:)
+  })
 }
 
-/// Why the transaction of a `call` must roll back.
+/// Why the transaction of a `call` must roll back. `timed_out` says that the
+/// function used up the storage deadline and one of its statements failed, as
+/// one that the server ended for its length.
 pub type CallError(error) {
   /// The function returned this error.
-  Returned(error)
+  Returned(error, timed_out: Bool)
   /// One of its statements failed and it went on as if it had not.
-  Aborted
+  Aborted(timed_out: Bool)
   /// It ended the transaction, or replaced it with another.
   Ended
   /// A statement of Grind's around the function failed.
@@ -206,20 +225,26 @@ pub type CallError(error) {
 pub fn call(
   open: Open,
   installation: job.Installation,
-  deadline_ms: Int,
   function: fn(pog.Connection) -> Result(a, error),
 ) -> Result(a, CallError(error)) {
-  let Open(transaction:) = open
-  use id <- result.try(
-    transaction_id(transaction)
-    |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
-  )
+  let Open(transaction:, id:, deadline_ms:) = open
   use Nil <- result.try(
     enter_application(transaction)
     |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
   )
-  use value <- result.try(function(transaction) |> result.map_error(Returned))
-  use Nil <- result.try(still_open(transaction, id))
+  let started = monotonic_ms()
+  let returned = function(transaction)
+  let late = monotonic_ms() - started >= deadline_ms
+  use value <- result.try(
+    result.map_error(returned, fn(error) {
+      let timed_out = case still_open(transaction, id, late) {
+        Error(Aborted(timed_out:)) -> timed_out
+        _ -> False
+      }
+      Returned(error, timed_out:)
+    }),
+  )
+  use Nil <- result.try(still_open(transaction, id, late))
   resolution_transaction.enter(transaction, installation, deadline_ms)
   |> result.replace(value)
   |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) })
@@ -258,10 +283,12 @@ fn enter_application(
 fn still_open(
   transaction: pog.Connection,
   id: String,
+  late: Bool,
 ) -> Result(Nil, CallError(error)) {
   case transaction_id(transaction) {
     Ok(current) if current == id -> Ok(Nil)
-    Error(pog.PostgresqlError(code: "25P02", ..)) -> Error(Aborted)
+    Error(pog.PostgresqlError(code: "25P02", ..)) ->
+      Error(Aborted(timed_out: late))
     Ok(_) | Error(_) -> Error(Ended)
   }
 }

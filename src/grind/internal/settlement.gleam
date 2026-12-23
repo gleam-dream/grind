@@ -346,7 +346,7 @@ fn try_once(
   let committed =
     store.transaction_safely(session, fn(transaction) {
       use open <- result.try(
-        application_write.open(transaction)
+        application_write.open(transaction, deadline_ms)
         |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
       )
       use locked <- result.try(lock(transaction, job_id, attempt_id))
@@ -369,10 +369,7 @@ fn try_once(
           correlation: locked.correlation,
         )
       use decided <- result.try(
-        application_write.call(open, installation, deadline_ms, settle(
-          _,
-          request,
-        ))
+        application_write.call(open, installation, settle(_, request))
         |> result.map_error(abort),
       )
       let commit = case decided {
@@ -444,7 +441,9 @@ fn outcome(job_id: Int, tried: application_write.Tried(Attempted)) -> Outcome {
 /// a failed statement of the function aborted the transaction.
 fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
   case error {
-    application_write.Returned(failure) ->
+    application_write.Returned(declared.FunctionFailed(_), timed_out: True)
+    | application_write.Aborted(timed_out: True) -> Failed(FunctionTimedOut)
+    application_write.Returned(failure, ..) ->
       case failure {
         declared.FunctionFailed(reason) -> Failed(FunctionFailed(reason))
         declared.FunctionCrashed(reason) -> Failed(FunctionCrashed(reason))
@@ -452,7 +451,7 @@ fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
         declared.Refused(reason) -> Failed(Refused(reason))
         declared.RefusedForGood(reason) -> Declines(reason)
       }
-    application_write.Aborted ->
+    application_write.Aborted(timed_out: False) ->
       Failed(FunctionFailed(
         "a failed statement aborted the settlement transaction",
       ))

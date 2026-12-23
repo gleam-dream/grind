@@ -793,6 +793,92 @@ pub fn a_drain_ends_the_jobs_it_runs_test() {
   drain(told) |> should.equal(["set aside"])
 }
 
+// -- A statement that runs too long ------------------------------------------------------
+
+/// The server ends the function's statement at the storage deadline. Before, it
+/// went on after its try was killed and kept the job locked for every node. The
+/// failure is a timeout and not the function's refusal.
+pub fn a_statement_past_the_deadline_frees_the_job_test() {
+  use database <- with_short_deadline
+  use ends <- list.each([True, False])
+  let queue = unique("settler-statement")
+  let sleep = fn(transaction) {
+    pog.query("SELECT pg_sleep(8)")
+    |> pog.execute(on: transaction)
+    |> result.map_error(string.inspect)
+  }
+  let worker = case ends {
+    True ->
+      plain(queue)
+      |> worker.with_ending(fn(transaction, _) {
+        sleep(transaction) |> result.replace(Nil)
+      })
+    False ->
+      plain(queue)
+      |> worker.with_abandonment(worker.HoldUncertain)
+      |> worker.with_settlement(fn(transaction, _) {
+        sleep(transaction)
+        |> result.replace(worker.ConfirmFailure("never answered"))
+      })
+  }
+  let claimed = claim(database, worker, "discard")
+
+  case ends {
+    True -> {
+      finish(claimed) |> should.equal(Ok(True))
+      try_ending(claimed)
+      |> should.equal(ending.TryFailed(id(claimed), ending.FunctionTimedOut))
+    }
+    False -> {
+      abandon(claimed)
+      settle(claimed)
+      |> should.equal(settlement.TryFailed(
+        id(claimed),
+        settlement.FunctionTimedOut,
+      ))
+    }
+  }
+
+  let assert Ok(_) =
+    pog.query("SELECT 1 FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
+    |> pog.parameter(pog.int(id(claimed)))
+    |> pog.execute(on: postgres.connection(database))
+  Nil
+}
+
+/// A stricter limit of the host stays, and what it cuts is the function's own
+/// failure. A looser one is cut to the deadline.
+pub fn a_stricter_statement_timeout_stays_test() {
+  use database <- with_short_deadline
+  use #(host, inside) <- list.each([
+    #("0", "1500ms"),
+    #("1min", "1500ms"),
+    #("300ms", "300ms"),
+  ])
+  let seen = process.new_subject()
+  pog.transaction(postgres.connection(database), fn(transaction) {
+    let assert Ok(_) =
+      pog.query("SELECT set_config('statement_timeout', $1, true)")
+      |> pog.parameter(pog.text(host))
+      |> pog.execute(on: transaction)
+    let assert Ok(open) = application_write.open(transaction, 1500)
+    application_write.call(
+      open,
+      postgres.installation(database),
+      fn(transaction) {
+        let assert Ok(pog.Returned(rows: [value], ..)) =
+          pog.query("SELECT current_setting('statement_timeout')")
+          |> pog.returning(decode.field(0, decode.string, decode.success))
+          |> pog.execute(on: transaction)
+        process.send(seen, value)
+        Ok(Nil)
+      },
+    )
+  })
+  |> should.equal(Ok(Nil))
+  process.receive(seen, within: 0) |> should.equal(Ok(inside))
+}
+
 // -- Too few connections ---------------------------------------------------------------
 
 /// The take and the try share one connection, so nobody can hold the last one

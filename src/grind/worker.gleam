@@ -580,6 +580,9 @@ pub fn with_settlement(
 /// - The job's row is locked first and yours after it. A transaction that
 ///   locks your row and then this job's takes them in the opposite order and
 ///   can deadlock with it; PostgreSQL ends one of the two.
+/// - PostgreSQL ends a statement that runs longer than the storage deadline. A
+///   stricter `statement_timeout` of your session stays in force. Do not raise it
+///   inside `write`: the statement would keep the job locked after its try.
 /// - Return `Error(reason)` to refuse. Nothing commits, and Grind tries again
 ///   after one lease of the queue, doubling up to the larger of one hour and
 ///   one lease. A crash, a failed statement, a refusal at `COMMIT` and a
