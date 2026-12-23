@@ -14,26 +14,21 @@ import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 
 /// A handler that crashes abandons its attempt at once: under the default
 /// `HoldUncertain` the job is held `Uncertain` without waiting for its lease
 /// to expire, with a description of the crash, and a declared settlement
 /// sees the cause `HandlerCrashed`.
 pub fn postgres_handler_crash_holds_the_job_uncertain_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_handler_crash_test(database_url)
-  }
+  use database_url <- with_url(queue_database_url())
+  run_handler_crash_test(database_url)
 }
 
 fn run_handler_crash_test(database_url: String) -> Nil {
   let queue_name = "handler-crash-" <> int.to_string(unique_test_run_id())
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "handler-crash-input-v1",

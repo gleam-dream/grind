@@ -19,7 +19,8 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, repeatable_read_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, repeatable_read_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, DroppedSignal, OverflowGateEntered,
@@ -32,21 +33,12 @@ import grind/telemetry
 import pog
 import sinal
 
-pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_overflow_reports_dropped_test(database_url)
-  }
-}
-
 /// One real checkout diagnostic blocks the shared forwarder. The following
 /// empty candidate query, two admissions, and six events per completed job
 /// are rejected while its only slot is occupied: exactly fifteen drops.
 /// Handler execution and durable ACKs continue through the blocked subscriber.
-fn run_acknowledged_observation_overflow_reports_dropped_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_acknowledged_observation_overflow_reports_dropped_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_observation_capacity(1)
@@ -144,26 +136,13 @@ fn run_acknowledged_observation_overflow_reports_dropped_test(
   postgres.state(database, handle_b) |> should.equal(Ok(job.Succeeded))
 }
 
-pub fn postgres_acknowledged_observation_raising_handler_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_raising_handler_test(database_url)
-  }
-}
-
 /// A handler that raises never affects the job's own committed outcome:
 /// native `:telemetry` isolates the raise (detaching the faulty handler),
 /// and by the time any handler runs at all, `forwarder.emit`'s own hand-off
 /// to the forwarder has already returned, decoupled from the coordinator.
-fn run_acknowledged_observation_raising_handler_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_raising_handler_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-raising-input-v1",
@@ -202,13 +181,6 @@ fn run_acknowledged_observation_raising_handler_test(
   |> should.equal(Ok(job.SucceededWith("raising-7")))
 }
 
-pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_forwarder_crash_loop_test(database_url)
-  }
-}
-
 /// Isolation hole (coordinator review, round 1 follow-up): a handler that
 /// itself exits or is killed is not isolated by native `:telemetry` the way
 /// a raise is (see `sinal/forwarder`'s own module documentation) and can
@@ -226,12 +198,9 @@ pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
 /// events, each killing whichever forwarder incarnation handles it, to
 /// exceed the default restart intensity well within its period, then proves
 /// the pool still serves a fresh submit and ack afterward.
-fn run_forwarder_crash_loop_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_forwarder_crash_loop_does_not_stop_the_pool_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "forwarder-crash-input-v1",
@@ -308,16 +277,6 @@ fn run_forwarder_crash_loop_test(database_url: String) -> Nil {
   drain_subject_count(observed, 0) |> should.equal(0)
 }
 
-pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_sequential_duplicate_test(
-        database_url,
-      )
-  }
-}
-
 /// Coordinator review, round 1 follow-up: proves the *early* receipt-match
 /// site — the `matching_acknowledgement` check at the very top of
 /// `acknowledge_transaction`, before any `UPDATE` is attempted — is also
@@ -328,14 +287,9 @@ pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_
 /// the first call's own receipt already durably recorded. Named mutation:
 /// hardcoding `via_receipt_match: False` at this site makes this test fail
 /// (the second event would report `Replied`, not `Reconciled`).
-fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_reconciled_on_sequential_duplicate_ack_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-dup-sequential-input-v1",
@@ -434,20 +388,10 @@ fn run_acknowledged_observation_reconciled_sequential_duplicate_test(
   assert_next_observation_is_sentinel(signal, sentinel_job_id)
 }
 
-pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
-  case repeatable_read_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_concurrent_duplicate_test(
-        database_url,
-      )
-  }
-}
-
 /// Coordinator review, round 1 follow-up: proves the *other* untested
 /// receipt-match site — the re-check after a 0-row fenced `UPDATE` inside
 /// `acknowledge_transaction` — is `Reconciled`. Reuses
-/// `run_ack_duplicate_repeatable_read_test`'s exact forced-overlap
+/// `postgres_ack_duplicate_reports_ok_under_pinned_isolation_test`'s exact forced-overlap
 /// mechanism (a `BEFORE UPDATE` trigger parking the first acknowledgement
 /// behind a held advisory lock while a second, concurrent acknowledgement
 /// for the *same* claim genuinely waits on the row lock the first holds —
@@ -459,9 +403,8 @@ pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_
 /// `via_receipt_match: False` at this site makes this test fail (B's event
 /// would report `Replied`, not `Reconciled`, and/or a second `Replied`
 /// event would appear instead of one `Replied` and one `Reconciled`).
-fn run_acknowledged_observation_reconciled_concurrent_duplicate_test(
-  database_url: String,
-) -> Nil {
+pub fn postgres_acknowledged_observation_reconciled_on_concurrent_duplicate_ack_test() {
+  use database_url <- with_url(repeatable_read_url())
   let suffix = unique_test_suffix()
   use entries <- with_unique_databases(database_url, [
     "grind_ack_obs_rr_a_" <> suffix,

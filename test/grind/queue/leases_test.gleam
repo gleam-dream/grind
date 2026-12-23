@@ -13,7 +13,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted}
@@ -22,37 +22,7 @@ import grind/telemetry
 import pog
 
 pub fn postgres_queue_renews_running_attempt_before_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_lease_renewal_test(database_url)
-  }
-}
-
-/// A handler whose attempt lost its lease is stopped: nothing it does from
-/// then on can be acknowledged, and another attempt may already be running
-/// the same job.
-pub fn postgres_lost_lease_stops_the_handler_and_frees_its_slot_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_lease_renewal_loss_test(database_url)
-  }
-}
-
-pub fn postgres_renewal_storage_error_is_unknown_then_retried_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_renewal_storage_error_test(database_url)
-  }
-}
-
-pub fn postgres_closed_pool_renewal_recovers_without_rerun_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_closed_pool_renewal_test(database_url)
-  }
-}
-
-fn run_lease_renewal_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -126,7 +96,11 @@ fn run_lease_renewal_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_lease_renewal_loss_test(database_url: String) -> Nil {
+/// A handler whose attempt lost its lease is stopped: nothing it does from
+/// then on can be acknowledged, and another attempt may already be running
+/// the same job.
+pub fn postgres_lost_lease_stops_the_handler_and_frees_its_slot_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -220,7 +194,8 @@ fn run_lease_renewal_loss_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
 }
 
-fn run_renewal_storage_error_test(database_url: String) -> Nil {
+pub fn postgres_renewal_storage_error_is_unknown_then_retried_test() {
+  use database_url <- with_url(queue_database_url())
   let settings =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -335,7 +310,8 @@ fn run_renewal_storage_error_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_closed_pool_renewal_test(database_url: String) -> Nil {
+pub fn postgres_closed_pool_renewal_recovers_without_rerun_test() {
+  use database_url <- with_url(queue_database_url())
   let settings =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)

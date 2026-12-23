@@ -97,3 +97,11 @@ pub fn prune_owner_b_url() -> Result(String, Nil)
 
 @external(erlang, "grind_test_env", "postgres_log_path")
 pub fn postgres_log_path() -> Result(String, Nil)
+
+/// Runs a database test when its URL is configured, and skips it otherwise.
+pub fn with_url(url: Result(String, Nil), run: fn(String) -> Nil) -> Nil {
+  case url {
+    Error(Nil) -> Nil
+    Ok(url) -> run(url)
+  }
+}

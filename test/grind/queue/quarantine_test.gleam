@@ -15,7 +15,8 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{attempt_snapshot}
 import grind/support/queue_signals.{
   FirstAttemptStarted, TakeoverAttemptStarted, WorkerInvoked,
@@ -25,18 +26,8 @@ import grind/support/worker_failure.{AccountMissing}
 import pog
 
 pub fn postgres_expired_attempt_requires_audited_replay_and_stale_ack_is_fenced_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_takeover_fencing_test(database_url)
-  }
-}
-
-fn run_takeover_fencing_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("takeover-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -220,40 +211,9 @@ fn run_takeover_fencing_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("current-7")))
 }
 
-pub fn postgres_expired_attempt_requires_reconciliation_by_default_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_expired_attempt_quarantine_test(database_url)
-  }
-}
-
-pub fn postgres_expiry_quarantine_is_bounded_per_attempt_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_bounded_quarantine_test(database_url)
-  }
-}
-
 pub fn postgres_acknowledgement_rejects_exact_database_expiry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_exact_expiry_test(database_url)
-  }
-}
-
-pub fn postgres_ack_after_database_expiry_is_stale_without_receipt_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_ack_after_database_expiry_test(database_url)
-  }
-}
-
-fn run_exact_expiry_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "exact-expiry-input-v1",
@@ -319,12 +279,9 @@ fn run_exact_expiry_test(database_url: String) -> Nil {
 /// predicate the lease is already in the past, not tied to it. Exact
 /// equality at a single instant is what the predicate-only test above
 /// proves, against this same shared fragment.
-fn run_ack_after_database_expiry_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_ack_after_database_expiry_is_stale_without_receipt_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "ack-after-expiry-input-v1",
@@ -434,12 +391,9 @@ fn run_ack_after_database_expiry_test(database_url: String) -> Nil {
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
 }
 
-fn run_bounded_quarantine_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_expiry_quarantine_is_bounded_per_attempt_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("bounded-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -498,12 +452,9 @@ fn run_bounded_quarantine_test(database_url: String) -> Nil {
   )
 }
 
-fn run_expired_attempt_quarantine_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_expired_attempt_requires_reconciliation_by_default_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("quarantine-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =

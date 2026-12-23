@@ -12,7 +12,8 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{WorkerInvoked}
 import grind/support/worker_failure.{AccountMissing}
 import pog
@@ -24,39 +25,8 @@ import pog
 // uncertain attempt keeps.
 
 pub fn postgres_cancel_queued_job_before_execution_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_before_execution_test(database_url)
-  }
-}
-
-pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_running_ack_test(database_url)
-  }
-}
-
-pub fn postgres_cancelled_expired_attempt_is_quarantined_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancelled_expired_attempt_test(database_url)
-  }
-}
-
-pub fn postgres_cancel_running_uncertain_proposal_is_preserved_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_cancel_running_uncertain_test(database_url)
-  }
-}
-
-fn run_cancel_before_execution_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "cancel-before-run-input-v1",
@@ -114,12 +84,9 @@ fn run_cancel_before_execution_test(database_url: String) -> Nil {
   Nil
 }
 
-fn run_cancel_running_ack_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_cancel_running_worker_success_wins_on_ack_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "cancel-running-input-v1",
@@ -235,12 +202,9 @@ fn run_cancel_running_ack_test(database_url: String) -> Nil {
   )
 }
 
-fn run_cancel_running_uncertain_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_cancel_running_uncertain_proposal_is_preserved_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "cancel-uncertain-input-v1",
@@ -377,12 +341,9 @@ fn run_cancel_running_uncertain_test(database_url: String) -> Nil {
   worker_cancel_cause |> should.equal(None)
 }
 
-fn run_cancelled_expired_attempt_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_cancelled_expired_attempt_is_quarantined_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "cancel-expired-input-v1",

@@ -16,21 +16,16 @@ import grind/support/ack_queries.{count_acknowledgements_for_job}
 import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
 }
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{wait_for_succeeded}
 import grind/support/observers.{detach}
 import grind/telemetry
 import pog
 
 pub fn postgres_diagnostic_locked_renewal_recovers_after_row_unlock_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> locked_renewal(url)
-  }
-}
-
-fn locked_renewal(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_pool_size(10)
@@ -132,17 +127,8 @@ fn locked_renewal(url: String) -> Nil {
 }
 
 pub fn postgres_diagnostic_claim_failures_identify_storage_stage_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> claim_failures(url)
-  }
-}
-
-fn claim_failures(url: String) -> Nil {
-  let assert Ok(settings) = postgres.settings(url) |> postgres.validate
-  let assert Ok(database) = postgres.start(settings)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use url <- with_url(queue_database_url())
+  use database <- with_database(url)
   let connection = postgres.connection(database)
   let assert Ok(codec) =
     worker.codec(
@@ -290,13 +276,7 @@ fn claim_failures(url: String) -> Nil {
 }
 
 pub fn postgres_diagnostic_completion_budget_reports_once_before_quarantine_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> completion_budget(url)
-  }
-}
-
-fn completion_budget(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_unique_lock_wait(1)

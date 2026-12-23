@@ -13,7 +13,7 @@ import grind/internal/consumer
 import grind/internal/runtime
 import grind/job
 import grind/queue
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/telemetry
 import grind/worker
 import sinal
@@ -21,7 +21,7 @@ import sinal
 /// `stop` asks the replacement coordinator, which runs no jobs, so its clean
 /// answer is true only when the crash also ended the handler.
 pub fn facade_coordinator_crash_ends_a_handler_that_traps_exits_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, coordinator, handlers) =
     start_with_trapping_handler(
       url,
@@ -44,7 +44,7 @@ pub fn facade_coordinator_crash_ends_a_handler_that_traps_exits_test() {
 /// Lease recovery hands the job to a second attempt, which must not run
 /// beside the first.
 pub fn facade_replay_after_a_coordinator_crash_does_not_overlap_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, coordinator, handlers) =
     start_with_trapping_handler(
       url,
@@ -66,7 +66,7 @@ pub fn facade_replay_after_a_coordinator_crash_does_not_overlap_test() {
 
 /// The job is still reported as active work; only its handler ends.
 pub fn facade_expired_grace_ends_a_handler_that_traps_exits_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, _, handlers) =
     start_with_trapping_handler(
       url,
@@ -87,7 +87,7 @@ pub fn facade_expired_grace_ends_a_handler_that_traps_exits_test() {
 /// A handler that returns within the grace is not cut short: its result is
 /// acknowledged before `stop` returns.
 pub fn facade_grace_lets_a_handler_that_traps_exits_finish_test() {
-  use url <- with_database
+  use url <- with_url(queue_database_url())
   let #(jobs, _, handlers) =
     start_with_trapping_handler(
       url,
@@ -108,13 +108,6 @@ pub fn facade_grace_lets_a_handler_that_traps_exits_finish_test() {
 
   stopped |> should.equal(Ok(grind.StoppedCleanly))
   acknowledgement |> should.equal(Ok(job.Succeeded))
-}
-
-fn with_database(run: fn(String) -> Nil) -> Nil {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run(url)
-  }
 }
 
 /// Starts a runtime with one submitted job whose handler traps exits and

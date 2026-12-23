@@ -39,6 +39,8 @@ import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
+import grind/support/database.{with_database}
+import grind/support/env.{with_url}
 import pog
 
 @external(erlang, "grind_test_env", "fault_proxy_url")
@@ -231,49 +233,42 @@ fn retry_ack_until(
 /// multi-statement, multi-transaction `migrate` — byte-for-byte transparent
 /// relaying, not just "a socket accepted a connection".
 pub fn fault_proxy_pass_through_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> {
-      let #(proxy, url) = start_proxy_for(base_url)
-      use <- exception.defer(fn() { fault_proxy.stop(proxy) })
-      let assert Ok(validated) = postgres.settings(url) |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      let assert Ok(input_codec) =
-        worker.codec(
-          "fp-pass-through-input-v1",
-          worker.infallible(json.int),
-          decode.int,
-        )
-      let assert Ok(output_codec) =
-        worker.codec(
-          "fp-pass-through-output-v1",
-          worker.infallible(json.string),
-          decode.string,
-        )
-      let assert Ok(definition) =
-        worker.define(
-          "fault.proxy.pass.through",
-          "v1",
-          input_codec,
-          output_codec,
-          fn(value) { Ok("pass-through-" <> int.to_string(value)) },
-        )
-      let assert Ok(workers) = registry.new("fault-proxy-pass-through")
-      let assert Ok(workers) = registry.register(workers, definition)
-      let assert Ok(handle) =
-        postgres.submit(database, "fault-proxy-pass-through", definition, 5)
-      let assert Ok(consumer) = queue.start(database, workers, manual_policy())
-      use <- exception.defer(fn() {
-        let _ = queue.stop(consumer)
-        Nil
-      })
-      queue.process_one(consumer) |> should.equal(Ok(True))
-      postgres.outcome(database, handle)
-      |> should.equal(Ok(job.SucceededWith("pass-through-5")))
-    }
-  }
+  use base_url <- with_url(fault_proxy_url())
+  let #(proxy, url) = start_proxy_for(base_url)
+  use <- exception.defer(fn() { fault_proxy.stop(proxy) })
+  use database <- with_database(url)
+  let assert Ok(input_codec) =
+    worker.codec(
+      "fp-pass-through-input-v1",
+      worker.infallible(json.int),
+      decode.int,
+    )
+  let assert Ok(output_codec) =
+    worker.codec(
+      "fp-pass-through-output-v1",
+      worker.infallible(json.string),
+      decode.string,
+    )
+  let assert Ok(definition) =
+    worker.define(
+      "fault.proxy.pass.through",
+      "v1",
+      input_codec,
+      output_codec,
+      fn(value) { Ok("pass-through-" <> int.to_string(value)) },
+    )
+  let assert Ok(workers) = registry.new("fault-proxy-pass-through")
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(handle) =
+    postgres.submit(database, "fault-proxy-pass-through", definition, 5)
+  let assert Ok(consumer) = queue.start(database, workers, manual_policy())
+  use <- exception.defer(fn() {
+    let _ = queue.stop(consumer)
+    Nil
+  })
+  queue.process_one(consumer) |> should.equal(Ok(True))
+  postgres.outcome(database, handle)
+  |> should.equal(Ok(job.SucceededWith("pass-through-5")))
 }
 
 /// T1: `drop_reply` on a manual acknowledgement's own `COMMIT`. The request
@@ -281,13 +276,7 @@ pub fn fault_proxy_pass_through_test() {
 /// socket that is never closed. Prints how long `acknowledge` actually
 /// took to return, then reconciles the lost reply from the durable receipt.
 pub fn fault_proxy_t1_drop_reply_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_t1(base_url)
-  }
-}
-
-fn run_t1(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
   let assert Ok(validated) =
@@ -403,13 +392,7 @@ fn run_t1(base_url: String) -> Nil {
 /// confirms no receipt exists (nothing ever committed), then retries the
 /// identical acknowledgement once the lock is free.
 pub fn fault_proxy_t2_drop_request_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_t2(base_url)
-  }
-}
-
-fn run_t2(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
 
@@ -532,13 +515,7 @@ fn run_t2(base_url: String) -> Nil {
 /// T4: the coordinator's own lease-renewal `UPDATE`, `drop_reply`'d. Not
 /// wrapped in a transaction — a single autocommit statement through the pool.
 pub fn fault_proxy_t4_renewal_drop_reply_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_t4(base_url)
-  }
-}
-
-fn run_t4(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
   let assert Ok(validated) =
@@ -631,13 +608,7 @@ fn run_t4(base_url: String) -> Nil {
 /// holds through `BEGIN`, so any client-side bound armed at checkout time
 /// applies here exactly as it does to `COMMIT` in T1.
 pub fn fault_proxy_t5_begin_drop_reply_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_t5(base_url)
-  }
-}
-
-fn run_t5(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
   let assert Ok(validated) =
@@ -750,6 +721,10 @@ fn run_t5(base_url: String) -> Nil {
   |> should.equal(Ok(job.SucceededWith("t5-11")))
 }
 
+type T3Started {
+  T3Started(name: String, release: process.Subject(Nil))
+}
+
 /// T3: automatic consumer, `maximum_concurrency: 2`. A's own acknowledgement
 /// `COMMIT` is `drop_request`'d; B runs on a sibling attempt under the same
 /// coordinator. Each attempt owns its acknowledgement, so B must finish
@@ -757,17 +732,7 @@ fn run_t5(base_url: String) -> Nil {
 /// settle its retained proposal through the automatic retry without
 /// invoking either handler again.
 pub fn fault_proxy_t3_concurrent_divergence_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_t3(base_url)
-  }
-}
-
-type T3Started {
-  T3Started(name: String, release: process.Subject(Nil))
-}
-
-fn run_t3(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
 
@@ -950,13 +915,7 @@ fn run_t3(base_url: String) -> Nil {
 /// case some future call path ever bypasses Grind's own checkout and lets
 /// pog re-checkout with its own default ("DEFECT 2 probe").
 pub fn fault_proxy_defect2_queue_deadline_test() {
-  case fault_proxy_url() {
-    Error(Nil) -> Nil
-    Ok(base_url) -> run_defect2(base_url)
-  }
-}
-
-fn run_defect2(base_url: String) -> Nil {
+  use base_url <- with_url(fault_proxy_url())
   let assert Ok(validated) =
     postgres.settings(base_url)
     |> postgres.with_pool_size(1)

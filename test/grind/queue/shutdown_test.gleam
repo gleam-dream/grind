@@ -11,7 +11,8 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/concurrency.{type LeaseCommand, ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{monotonic_ms, queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{monotonic_ms, queue_database_url, with_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/queue_signals.{
   CapacityWorkerStarted, ConsumerOwnerFailed, ConsumerOwnerStarted,
@@ -22,62 +23,6 @@ import grind/support/queue_timing.{
 }
 import grind/support/worker_failure.{AccountMissing}
 import pog
-
-pub fn postgres_repeated_stop_after_coordinator_gone_reports_without_drain_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_stop_without_drain_test(database_url)
-  }
-}
-
-pub fn postgres_foreign_process_cannot_stop_consumer_owner_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_foreign_stop_test(database_url)
-  }
-}
-
-pub fn postgres_consumer_stop_timeout_is_reported_and_owner_survives_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_consumer_stop_timeout_test(database_url)
-  }
-}
-
-pub fn postgres_consumer_stop_drains_active_attempt_before_supervisor_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_consumer_stop_drain_test(database_url)
-  }
-}
-
-pub fn postgres_consumer_stop_reports_active_work_after_grace_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_consumer_forced_stop_test(database_url)
-  }
-}
-
-pub fn postgres_forced_stop_releases_worker_and_pool_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_forced_stop_pool_cleanup_test(database_url)
-  }
-}
-
-pub fn postgres_automatic_poll_pauses_and_renews_during_drain_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_automatic_drain_test(database_url)
-  }
-}
-
-pub fn postgres_stale_shutdown_grace_timer_does_not_end_a_later_drain_early_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_stale_shutdown_grace_timer_test(database_url)
-  }
-}
 
 type ShutdownAttemptStarted {
   ShutdownWorkerStarted(
@@ -97,12 +42,9 @@ fn suspend_process(pid: process.Pid) -> Bool
 @external(erlang, "erlang", "resume_process")
 fn resume_process(pid: process.Pid) -> Bool
 
-fn run_consumer_stop_timeout_test(database_url: String) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_consumer_stop_timeout_is_reported_and_owner_survives_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "stop-timeout-input-v1",
@@ -185,12 +127,9 @@ fn run_consumer_stop_timeout_test(database_url: String) -> Nil {
   Nil
 }
 
-fn run_consumer_stop_drain_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_consumer_stop_drains_active_attempt_before_supervisor_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("stop-drain-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -256,12 +195,9 @@ fn run_consumer_stop_drain_test(database_url: String) -> Nil {
   postgres.state(database, handle) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_consumer_forced_stop_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_consumer_stop_reports_active_work_after_grace_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "stop-forced-input-v1",
@@ -362,7 +298,8 @@ fn poll_leftover_grind_backends(
 /// Forced shutdown (grace 0) releases both the worker process and Grind's
 /// own connection pool. `grind/queue/recovery_test` proves what a fresh
 /// consumer then does with the orphaned attempt.
-fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
+pub fn postgres_forced_stop_releases_worker_and_pool_test() {
+  use database_url <- with_url(queue_database_url())
   let settings = postgres.settings(database_url)
   let assert Ok(validated) = postgres.validate(settings)
   let assert Ok(database) = postgres.start(validated)
@@ -457,7 +394,8 @@ fn run_forced_stop_pool_cleanup_test(database_url: String) -> Nil {
   leftover |> should.equal(0)
 }
 
-fn run_automatic_drain_test(database_url: String) -> Nil {
+pub fn postgres_automatic_poll_pauses_and_renews_during_drain_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -553,12 +491,9 @@ fn resume_suspended_test_process(pid: process.Pid) -> Nil {
   Nil
 }
 
-fn run_foreign_stop_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_foreign_process_cannot_stop_consumer_owner_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "foreign-stop-input-v1",
@@ -624,12 +559,9 @@ fn run_foreign_stop_test(database_url: String) -> Nil {
   Nil
 }
 
-fn run_stop_without_drain_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_repeated_stop_after_coordinator_gone_reports_without_drain_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "stop-without-drain-input-v1",
@@ -668,12 +600,9 @@ fn run_stop_without_drain_test(database_url: String) -> Nil {
   queue.stop(consumer) |> should.equal(Ok(queue.StoppedWithoutDrain))
 }
 
-fn run_stale_shutdown_grace_timer_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_stale_shutdown_grace_timer_does_not_end_a_later_drain_early_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "stale-grace-input-v1",

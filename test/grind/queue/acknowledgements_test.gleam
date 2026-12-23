@@ -18,7 +18,8 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, repeatable_read_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, repeatable_read_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{FirstAttemptStarted, WorkerInvoked}
 import grind/support/syncrep.{
@@ -29,13 +30,6 @@ import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import grind/support/worker_failure.{AccountMissing}
 import pog
 
-pub fn postgres_acknowledgement_persists_a_receipt_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_ack_receipt_test(database_url)
-  }
-}
-
 /// Same fault as above, but Grind's own pool is closed (not the PostgreSQL
 /// backend) while the ack's COMMIT is still parked in `SyncRep`, so the
 /// receipt lookup that would otherwise reconcile the lost reply cannot run
@@ -44,25 +38,13 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
 /// terminate the stuck backend once the store-unavailable assertion has been
 /// made, exactly as prescribed.
 pub fn postgres_ack_committed_reply_lost_with_store_unavailable_is_unknown_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_ack_committed_reply_lost_with_store_unavailable_test(
-        database_url,
-        False,
-      )
-  }
+  use database_url <- with_url(queue_database_url())
+  run_ack_committed_reply_lost_with_store_unavailable_test(database_url, False)
 }
 
 pub fn postgres_cancelled_uncertain_ack_reply_lost_retains_evidence_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_ack_committed_reply_lost_with_store_unavailable_test(
-        database_url,
-        True,
-      )
-  }
+  use database_url <- with_url(queue_database_url())
+  run_ack_committed_reply_lost_with_store_unavailable_test(database_url, True)
 }
 
 fn run_ack_committed_reply_lost_with_store_unavailable_test(
@@ -262,12 +244,9 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
   }
 }
 
-fn run_ack_receipt_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledgement_persists_a_receipt_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("ack-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -451,18 +430,8 @@ fn run_ack_receipt_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_processing_error_leaves_other_jobs_alone_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_processing_error_test(database_url)
-  }
-}
-
-fn run_processing_error_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("partial-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -550,13 +519,7 @@ fn run_processing_error_test(database_url: String) -> Nil {
 /// connection's own `default_transaction_isolation` to `read committed`, this
 /// test produced a genuine red.
 pub fn postgres_ack_duplicate_reports_ok_under_pinned_isolation_test() {
-  case repeatable_read_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_ack_duplicate_repeatable_read_test(database_url)
-  }
-}
-
-fn run_ack_duplicate_repeatable_read_test(database_url: String) -> Nil {
+  use database_url <- with_url(repeatable_read_url())
   let suffix = unique_test_suffix()
   use entries <- with_unique_databases(database_url, [
     "grind_ack_rr_a_" <> suffix,

@@ -17,8 +17,9 @@ import grind/support/ack_queries.{
 }
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observation_fixtures.{
   AcknowledgedSignal, assert_next_observation_is_sentinel,
@@ -55,24 +56,14 @@ pub fn postgres_settings_reject_non_positive_observation_capacity_test() {
   |> should.equal(Error(postgres.InvalidObservationCapacity))
 }
 
-pub fn postgres_acknowledged_observation_commit_ordering_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_acknowledged_commit_ordering_test(database_url)
-  }
-}
-
 /// Commit ordering: reading `postgres.state` *from inside* the attached
 /// handler (which runs in the forwarder process) already observes the
 /// committed state — proof the observation is emitted strictly after the
 /// commit, not before it. A handler that read `Executing` here would mean
 /// the emit ran ahead of (or racing) the transaction, not after it.
-fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_commit_ordering_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-ordering-input-v1",
@@ -138,14 +129,6 @@ fn run_acknowledged_commit_ordering_test(database_url: String) -> Nil {
   process.receive(signal, within: 0) |> should.equal(Error(Nil))
 }
 
-pub fn postgres_acknowledged_observation_isolation_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_isolation_test(database_url)
-  }
-}
-
 /// Isolation: job A's acknowledgement observation is gate-blocked in the
 /// forwarder process while job B is still executing under the same
 /// coordinator. B's lease keeps renewing and B completes normally while A's
@@ -154,7 +137,8 @@ pub fn postgres_acknowledged_observation_isolation_test() {
 /// `forwarder.emit` call with a direct `sinal.emit` call makes this test
 /// hang (the coordinator itself would run the blocked handler, starving B's
 /// renewal), which is exactly the regression this test exists to catch.
-fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
+pub fn postgres_acknowledged_observation_isolation_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -262,14 +246,6 @@ fn run_acknowledged_observation_isolation_test(database_url: String) -> Nil {
   process.send(gate, Nil)
 }
 
-pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_absent_on_commit_unknown_test(database_url)
-  }
-}
-
 /// Negative (abort/unknown, sentinel pattern): the ack's COMMIT is aborted by
 /// killing its backend mid-trigger (the same technique as
 /// `postgres_ack_commit_connection_loss_is_unknown_test`), so nothing is
@@ -281,14 +257,9 @@ pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
 /// commit. Named mutation: emitting on this `Error(QueueAckUnknown(..))`
 /// result (instead of only ever emitting from `resolve_ack_transaction_result`'s
 /// proven-commit branches) makes this test fail.
-fn run_acknowledged_observation_absent_on_commit_unknown_test(
-  database_url: String,
-) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-commit-unknown-input-v1",
@@ -388,14 +359,6 @@ fn run_acknowledged_observation_absent_on_commit_unknown_test(
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_absent_on_stale_ack_test(database_url)
-  }
-}
-
 /// Negative (rollback/stale, sentinel pattern): a forced lease expiry makes
 /// the fenced `UPDATE` inside `acknowledge_transaction` affect zero rows,
 /// which (finding no matching receipt either) is reported as
@@ -406,14 +369,9 @@ pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
 /// after `acknowledge_transaction` returns (instead of only after
 /// `resolve_ack_transaction_result` reports a proven commit) makes this
 /// test fail.
-fn run_acknowledged_observation_absent_on_stale_ack_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "observation-stale-ack-input-v1",
@@ -494,16 +452,6 @@ fn run_acknowledged_observation_absent_on_stale_ack_test(
   assert_next_observation_is_sentinel(signal, job.id_value(sentinel))
 }
 
-pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_acknowledged_observation_reconciled_after_lost_reply_test(
-        database_url,
-      )
-  }
-}
-
 /// Lost reply (SyncRep harness, same technique as
 /// `postgres_ack_committed_reply_lost_reconciles_from_receipt_test`): the
 /// ack genuinely commits, but this call's own connection is severed while
@@ -513,14 +461,9 @@ pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
 /// `confirmation` is `Reconciled`, never `Replied`. Named mutation:
 /// hard-coding `Replied` for every `AckCommit` (ignoring
 /// `via_receipt_match`) makes this test fail.
-fn run_acknowledged_observation_reconciled_after_lost_reply_test(
-  database_url: String,
-) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
   let assert Ok(input_codec) =

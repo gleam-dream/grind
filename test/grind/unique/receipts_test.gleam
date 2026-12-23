@@ -11,10 +11,11 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{force_job_state, force_job_timestamp}
 
 /// The same `SubmissionId` with the same request, retried
@@ -24,18 +25,10 @@ import grind/support/unique_rows.{force_job_state, force_job_timestamp}
 /// lookup would create, since the succeeded row is by then outside its own
 /// period).
 pub fn postgres_submit_unique_receipt_replay_is_idempotent_after_period_elapses_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_receipt_idempotent_replay_test(database_url)
-  }
-}
-
-fn run_receipt_idempotent_replay_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_receipt_idempotent",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.receipt-idempotent-" <> suffix)
   let test_queue = "receipt-idempotent-" <> suffix
   let assert Ok(registry_workers) = registry.new(test_queue)
@@ -91,18 +84,9 @@ fn run_receipt_idempotent_replay_test(database_url: String) -> Nil {
 
 /// The same `SubmissionId` with a different input conflicts.
 pub fn postgres_submit_unique_receipt_replay_with_different_input_conflicts_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_receipt_different_input_conflict_test(database_url)
-  }
-}
-
-fn run_receipt_different_input_conflict_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_receipt_conflict",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.receipt-conflict-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -144,19 +128,9 @@ fn run_receipt_different_input_conflict_test(database_url: String) -> Nil {
 /// `CommitUnknown`, which would tell request B's caller to keep retrying an
 /// admission that, correctly, already belongs to someone else forever.
 pub fn postgres_reconcile_unique_mismatched_pending_reports_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_reconcile_unique_mismatched_pending_test(database_url)
-  }
-}
-
-fn run_reconcile_unique_mismatched_pending_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_reconcile_mismatch_" <> suffix,
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.reconcile-mismatch-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -203,18 +177,10 @@ fn run_reconcile_unique_mismatched_pending_test(database_url: String) -> Nil {
 /// recorded in the receipt at decision time, not the row's current
 /// (possibly since-progressed) state.
 pub fn postgres_submit_unique_receipt_replay_returns_originally_observed_state_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_receipt_replay_observed_state_test(database_url)
-  }
-}
-
-fn run_receipt_replay_observed_state_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_receipt_observed_state",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.receipt-observed-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -270,19 +236,9 @@ fn run_receipt_replay_observed_state_test(database_url: String) -> Nil {
 /// changed conflicts, rather than returning a handle bound to a different
 /// codec than the one it was originally admitted under.
 pub fn postgres_submit_unique_receipt_replay_with_changed_output_codec_conflicts_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_receipt_output_codec_change_conflict_test(database_url)
-  }
-}
-
-fn run_receipt_output_codec_change_conflict_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_receipt_codec_change",
-  )
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "unique-receipt-codec-input-" <> suffix <> "-v1",

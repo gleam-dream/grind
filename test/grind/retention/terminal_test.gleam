@@ -16,7 +16,8 @@ import grind/support/concurrency.{
   type LongHandlerSignal, LongHandlerStarted, ReleaseAttempt,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
 }
@@ -81,18 +82,8 @@ pub fn terminal_states_sql_matches_every_job_state_test() {
 /// does not surface the raw code once it has already recognised the
 /// constraint name.
 pub fn postgres_finished_at_check_constraint_rejects_mismatch_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_finished_at_check_constraint_test(database_url)
-  }
-}
-
-fn run_finished_at_check_constraint_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
 
   // A non-terminal state (`queued`) with `finished_at` set.
@@ -132,7 +123,7 @@ fn finished_at_is_set(connection: pog.Connection, id: Int) -> Bool {
 /// signal) through a concurrent `postgres.cancel` while it is genuinely
 /// `executing`, then releases it and waits for the ack that follows —
 /// exactly the "cancel a running attempt" sequence
-/// `run_cancel_running_ack_test` uses, factored out so each of the three
+/// `postgres_cancel_running_worker_success_wins_on_ack_test` uses, factored out so each of the three
 /// cancel-overridable acknowledge branches can reuse it without repeating
 /// the same process-spawn/handshake boilerplate.
 fn drive_cancel_while_executing(
@@ -172,18 +163,8 @@ fn drive_cancel_while_executing(
 /// below lives on its own queue and is driven through exactly the one path
 /// under test, so no scenario's own claim can race another's.
 pub fn postgres_finished_at_written_at_every_terminal_path_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_finished_at_paths_test(database_url)
-  }
-}
-
-fn run_finished_at_paths_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let run_queue = "finished-at-run"
 

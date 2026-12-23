@@ -11,61 +11,17 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{RetryPolicyInvoked, WorkerInvoked}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
 }
 import pog
 
-pub fn postgres_queue_commits_typed_worker_success_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_postgres_queue_success_test(database_url)
-  }
-}
-
-pub fn postgres_queue_rejects_output_codec_drift_before_invocation_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_output_codec_mismatch_test(database_url)
-  }
-}
-
 pub fn postgres_queue_persists_typed_business_failure_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_business_failure_test(database_url)
-  }
-}
-
-pub fn postgres_worker_discard_has_distinct_committed_outcome_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_worker_discard_outcome_test(database_url)
-  }
-}
-
-pub fn postgres_worker_cancel_has_distinct_committed_outcome_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_worker_cancel_outcome_test(database_url)
-  }
-}
-
-pub fn postgres_worker_uncertainty_is_reconcilable_without_retry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_worker_uncertainty_test(database_url)
-  }
-}
-
-fn run_business_failure_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("lookup-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -107,12 +63,9 @@ fn run_business_failure_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.BusinessFailed))
 }
 
-fn run_worker_discard_outcome_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_worker_discard_has_distinct_committed_outcome_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("discard-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -166,12 +119,9 @@ fn run_worker_discard_outcome_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.DiscardedWithReason("not needed")))
 }
 
-fn run_worker_cancel_outcome_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_worker_cancel_has_distinct_committed_outcome_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "worker-cancel-input-v1",
@@ -230,12 +180,9 @@ fn run_worker_cancel_outcome_test(database_url: String) -> Nil {
   |> should.equal(Ok(job.CancelledWithReason("worker declined the job")))
 }
 
-fn run_worker_uncertainty_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_worker_uncertainty_is_reconcilable_without_retry_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("uncertain-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -362,12 +309,9 @@ fn run_worker_uncertainty_test(database_url: String) -> Nil {
   process.receive(effect_probe, within: 0) |> should.equal(Error(Nil))
 }
 
-fn run_output_codec_mismatch_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_queue_rejects_output_codec_drift_before_invocation_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("mismatch-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -410,12 +354,9 @@ fn run_output_codec_mismatch_test(database_url: String) -> Nil {
   |> should.equal(Error(Nil))
 }
 
-fn run_postgres_queue_success_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_queue_commits_typed_worker_success_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("queue-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =

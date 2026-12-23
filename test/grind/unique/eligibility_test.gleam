@@ -11,27 +11,19 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{force_job_state}
 
 /// `WithinQueue` admits the same key independently in two
 /// queues; `AcrossQueues` then conflicts with the earlier of the two rows
 /// (lowest id) regardless of which queue it lives in.
 pub fn postgres_submit_unique_respects_queue_scope_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_unique_queue_scope_test(database_url)
-  }
-}
-
-fn run_submit_unique_queue_scope_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_queue_scope",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.queue-scope-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -117,18 +109,10 @@ fn unique_state_eligibility_matrix() -> List(StateEligibility) {
 }
 
 pub fn postgres_submit_unique_state_eligibility_matrix_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_state_eligibility_matrix_test(database_url)
-  }
-}
-
-fn run_state_eligibility_matrix_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_states_pool",
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let assert Ok(input_codec) =
     worker.codec(
       "unique-states-input-" <> suffix <> "-v1",
@@ -218,18 +202,9 @@ fn run_state_eligibility_matrix_test(database_url: String) -> Nil {
 /// stops seeing it once the job has genuinely succeeded, while
 /// `IncompleteOrSucceeded` still matches the original succeeded row.
 pub fn postgres_submit_unique_state_live_transition_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_state_live_transition_test(database_url)
-  }
-}
-
-fn run_state_live_transition_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_live_transition",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.live-" <> suffix)
   let test_queue = "unique-live-" <> suffix
   let assert Ok(registry_workers) = registry.new(test_queue)

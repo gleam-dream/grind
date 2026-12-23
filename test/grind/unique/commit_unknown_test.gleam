@@ -7,7 +7,8 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{spawn_submit}
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/job_state.{retry_transient_query}
 import grind/support/submissions.{
@@ -18,7 +19,7 @@ import grind/support/syncrep.{
   require_syncrep_cluster_configured, terminate_backend, wait_for_backend_gone,
   wait_for_syncrep_trigger_backend,
 }
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{
   future_available_at, job_available_at_ms, submit_reschedule,
 }
@@ -50,13 +51,7 @@ import pog
 /// `PendingSubmission` to reconcile from) — then succeeds normally:
 /// `Inserted`, exactly one row.
 pub fn postgres_submit_unique_closed_pool_before_send_is_admission_failed_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_closed_before_send_test(database_url)
-  }
-}
-
-fn run_unique_closed_before_send_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
@@ -124,18 +119,10 @@ fn run_unique_closed_before_send_test(database_url: String) -> Nil {
 /// the same `SubmissionId`, which this test proves converges to `Inserted`,
 /// exactly one row.
 pub fn postgres_submit_unique_aborted_commit_is_commit_unknown_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_aborted_commit_test(database_url)
-  }
-}
-
-fn run_unique_aborted_commit_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_aborted_commit_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.aborted-commit-" <> suffix)
   let test_queue = "unique-aborted-commit-" <> suffix
   let assert Ok(period) =
@@ -254,19 +241,9 @@ fn run_unique_aborted_commit_test(database_url: String) -> Nil {
 /// the connection loss, not a `CommitUnknown` the caller must separately
 /// reconcile. `bind_handle` agrees on the same job id and input.
 pub fn postgres_submit_unique_committed_reply_lost_returns_inserted_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_committed_reply_lost_test(database_url)
-  }
-}
-
-fn run_unique_committed_reply_lost_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
 
@@ -367,16 +344,7 @@ fn run_unique_committed_reply_lost_test(database_url: String) -> Nil {
 /// receipt: `Inserted`, with the original job id, exactly one row — and the
 /// plain-retry path, tried again, converges on that same job id.
 pub fn postgres_submit_unique_committed_reply_lost_store_unavailable_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_unique_committed_reply_lost_store_unavailable_test(database_url)
-  }
-}
-
-fn run_unique_committed_reply_lost_store_unavailable_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
@@ -504,19 +472,9 @@ fn run_unique_committed_reply_lost_store_unavailable_test(
 /// own recorded *decision* column, not the row's current state, is what
 /// `find_receipt`/`outcome_of_receipt` decodes.
 pub fn postgres_submit_unique_reschedule_reply_lost_returns_rescheduled_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_reschedule_reply_lost_test(database_url)
-  }
-}
-
-fn run_unique_reschedule_reply_lost_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
 
