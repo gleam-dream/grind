@@ -31,6 +31,7 @@ import grind/internal/postgres
 import grind/internal/queue/settler
 import grind/internal/registry
 import grind/internal/settlement
+import grind/internal/store
 import grind/job as public_job
 import grind/support/diagnostics
 import grind/support/env.{queue_database_url}
@@ -905,15 +906,16 @@ fn is_due_again(starved: Starved) -> Bool {
   due
 }
 
-/// Queues for a connection now and keeps it for `ms`.
+/// Queues for a connection now and keeps it for `ms`, without a transaction,
+/// which the server would end when it is idle for too long.
 fn hold(database: postgres.Database, ms: Int) -> process.Subject(Nil) {
   let done = process.new_subject()
   process.spawn(fn() {
-    let _ =
-      pog.transaction(postgres.connection(database), fn(_) {
-        process.sleep(ms)
-        Ok(Nil)
-      })
+    let assert Ok(Nil) = {
+      use _ <- store.session_safely(postgres.connection(database), 10_000)
+      process.sleep(ms)
+      #(store.ReturnSession, Ok(Nil))
+    }
     process.send(done, Nil)
   })
   process.sleep(50)
