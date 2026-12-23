@@ -58,7 +58,7 @@ pub type ClaimedRow {
 /// A claimed row whose stored codec version differs from the registered one.
 /// Nothing is written for it until `park` runs.
 pub opaque type Mismatch {
-  Mismatch(claim: Claim, kind: String, expected: String, actual: String)
+  Mismatch(claim: Claim, kind: String, stored: String, registered: String)
 }
 
 /// Atomically claims one due row without running its handler in the caller.
@@ -525,8 +525,8 @@ fn acknowledge_once(
 ) -> Result(Bool, postgres.QueueRunError) {
   let Claim(output_version:, error_version:, ..) = claimed.claim
   case execution {
-    worker.ExecutedSuccess(actual_version, _) ->
-      case actual_version == output_version {
+    worker.ExecutedSuccess(registered_version, _) ->
+      case registered_version == output_version {
         True ->
           run_acknowledgement(
             database,
@@ -538,13 +538,13 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.OutputCodec,
-            output_version,
-            actual_version,
+            kind: worker.OutputCodec,
+            stored: output_version,
+            registered: registered_version,
           ))
       }
-    worker.ExecutedBusinessFailure(actual_version, _, _, _) ->
-      case actual_version == error_version {
+    worker.ExecutedBusinessFailure(registered_version, _, _, _) ->
+      case registered_version == error_version {
         True ->
           run_acknowledgement(
             database,
@@ -556,13 +556,13 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.ErrorCodec,
-            option_version(error_version),
-            option_version(actual_version),
+            kind: worker.ErrorCodec,
+            stored: option_version(error_version),
+            registered: option_version(registered_version),
           ))
       }
-    worker.ExecutedRetryable(actual_version, _, _, _) ->
-      case actual_version == error_version {
+    worker.ExecutedRetryable(registered_version, _, _, _) ->
+      case registered_version == error_version {
         True ->
           run_acknowledgement(
             database,
@@ -574,9 +574,9 @@ fn acknowledge_once(
           )
         False ->
           Error(postgres.QueueAckProposalCodecMismatch(
-            worker.ErrorCodec,
-            option_version(error_version),
-            option_version(actual_version),
+            kind: worker.ErrorCodec,
+            stored: option_version(error_version),
+            registered: option_version(registered_version),
           ))
       }
     worker.ExecutedInvalidInput(_) | worker.ExecutedUnencodable(_, _) ->
@@ -798,8 +798,8 @@ fn claimed_job(
           registered_error,
         )
       {
-        Some(#(kind, expected, actual)) ->
-          Mismatched(Mismatch(claim:, kind:, expected:, actual:))
+        Some(#(kind, stored, registered)) ->
+          Mismatched(Mismatch(claim:, kind:, stored:, registered:))
         None -> {
           let max_payload_bytes = postgres.max_payload_bytes(database)
           Runnable(ClaimedJob(
@@ -837,9 +837,9 @@ pub fn park(
 
 /// Why a mismatched row could not run.
 fn mismatch_error(mismatch: Mismatch) -> postgres.QueueRunError {
-  let Mismatch(kind:, expected:, actual:, ..) = mismatch
+  let Mismatch(kind:, stored:, registered:, ..) = mismatch
   case codec_kind_of_stored(kind) {
-    Ok(kind) -> postgres.QueueCodecMismatch(kind:, expected:, actual:)
+    Ok(kind) -> postgres.QueueCodecMismatch(kind:, stored:, registered:)
     Error(Nil) -> postgres.QueueStorageInvariantViolated
   }
 }
@@ -947,9 +947,9 @@ fn mark_contract_mismatches(
         "stored "
         <> mismatch.kind
         <> " codec version "
-        <> mismatch.expected
+        <> mismatch.stored
         <> " does not match registered version "
-        <> mismatch.actual
+        <> mismatch.registered
       }),
     ))
     |> pog.parameter(pog.text(queue))
@@ -970,7 +970,7 @@ fn mark_contract_mismatches(
     }
     Ok(returned) -> {
       list.each(mismatches, fn(mismatch) {
-        let Mismatch(claim:, kind:, expected:, actual:) = mismatch
+        let Mismatch(claim:, kind:, stored:, registered:) = mismatch
         case
           list.contains(returned.rows, claim.id),
           codec_kind_of_stored(kind)
@@ -987,8 +987,8 @@ fn mark_contract_mismatches(
               claim.epoch,
               claim.current_attempt,
               kind,
-              expected,
-              actual,
+              stored,
+              registered,
             )
           _, _ -> Nil
         }
@@ -1013,8 +1013,8 @@ fn emit_contract_mismatch(
   epoch: Int,
   attempt: Int,
   kind: worker.CodecKind,
-  expected_version: String,
-  actual_version: String,
+  stored_version: String,
+  registered_version: String,
 ) -> Nil {
   let _ =
     forwarder.emit(
@@ -1031,8 +1031,8 @@ fn emit_contract_mismatch(
         ),
         attempt: telemetry.AttemptRef(attempt_id:, epoch:, attempt:),
         kind: convert.codec_kind(kind),
-        expected_version:,
-        actual_version:,
+        stored_version:,
+        registered_version:,
       ),
     )
   Nil
@@ -1047,7 +1047,7 @@ fn emit_parking_failed(
   mismatch: Mismatch,
   failure: telemetry.FailureKind,
 ) -> Nil {
-  let Mismatch(claim:, kind:, expected:, actual:) = mismatch
+  let Mismatch(claim:, kind:, stored:, registered:) = mismatch
   case codec_kind_of_stored(kind) {
     Error(Nil) -> Nil
     Ok(kind) -> {
@@ -1073,8 +1073,8 @@ fn emit_parking_failed(
               consumer: diagnostics.consumer_ref(attempt_owner),
             ),
             kind: convert.codec_kind(kind),
-            expected_version: expected,
-            actual_version: actual,
+            stored_version: stored,
+            registered_version: registered,
             failure:,
           ),
         )

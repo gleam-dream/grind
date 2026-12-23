@@ -417,8 +417,8 @@ pub fn parking_failed_native_contract_test() {
     native_map(
       list.append(context_entries(), [
         #("kind", dynamic.string("output")),
-        #("expected_version", dynamic.string("output-v2")),
-        #("actual_version", dynamic.string("output-v1")),
+        #("stored_version", dynamic.string("output-v2")),
+        #("registered_version", dynamic.string("output-v1")),
         #("failure", dynamic.string("rejected")),
       ]),
     )

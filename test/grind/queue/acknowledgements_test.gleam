@@ -285,9 +285,9 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
   )
   |> should.equal(
     Error(postgres.QueueAckProposalCodecMismatch(
-      worker.OutputCodec,
-      "ack-output-v1",
-      "ack-output-v2",
+      kind: worker.OutputCodec,
+      stored: "ack-output-v1",
+      registered: "ack-output-v2",
     )),
   )
   let #(claimed_id, attempt_id, epoch) = attempt.claim_identity(claimed)
@@ -494,8 +494,8 @@ pub fn postgres_processing_error_leaves_other_jobs_alone_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "partial-output-v2",
-        actual: "partial-output-v1",
+        stored: "partial-output-v2",
+        registered: "partial-output-v1",
       )),
     ),
   )

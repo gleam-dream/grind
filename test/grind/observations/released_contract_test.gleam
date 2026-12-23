@@ -196,8 +196,8 @@ pub fn postgres_contract_mismatch_observation_emission_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "contract-mismatch-output-v2",
-        actual: "contract-mismatch-output-v1",
+        stored: "contract-mismatch-output-v2",
+        registered: "contract-mismatch-output-v1",
       )),
     ),
   )
@@ -213,8 +213,8 @@ pub fn postgres_contract_mismatch_observation_emission_test() {
   metadata.ref.worker_id |> should.equal("contract.mismatch.emission")
   metadata.attempt.attempt |> should.equal(1)
   metadata.kind |> should.equal(public_job.OutputCodec)
-  metadata.expected_version |> should.equal("contract-mismatch-output-v2")
-  metadata.actual_version |> should.equal("contract-mismatch-output-v1")
+  metadata.stored_version |> should.equal("contract-mismatch-output-v2")
+  metadata.registered_version |> should.equal("contract-mismatch-output-v1")
 }
 
 /// An ordinary claim whose stored codec versions match the registered worker
@@ -278,8 +278,8 @@ pub fn postgres_contract_mismatch_observation_absent_on_matching_codec_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "contract-mismatch-absent-output-v2",
-        actual: "contract-mismatch-absent-output-v1",
+        stored: "contract-mismatch-absent-output-v2",
+        registered: "contract-mismatch-absent-output-v1",
       )),
     ),
   )

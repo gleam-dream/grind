@@ -182,8 +182,8 @@ pub fn postgres_mismatch_with_lapsed_lease_is_parked_test() {
     Error(
       queue.QueueProcessFailed(postgres.QueueCodecMismatch(
         kind: worker.OutputCodec,
-        expected: "lapsed-output-v2",
-        actual: "lapsed-output-v1",
+        stored: "lapsed-output-v2",
+        registered: "lapsed-output-v1",
       )),
     ),
   )
@@ -287,10 +287,13 @@ fn reported_parking_failure() -> decode.Decoder(
 ) {
   use job_id <- decode.field(atom.create("job_id"), decode.int)
   use kind <- decode.field(atom.create("kind"), decode.string)
-  use expected <- decode.field(atom.create("expected_version"), decode.string)
-  use actual <- decode.field(atom.create("actual_version"), decode.string)
+  use stored <- decode.field(atom.create("stored_version"), decode.string)
+  use registered <- decode.field(
+    atom.create("registered_version"),
+    decode.string,
+  )
   use failure <- decode.field(atom.create("failure"), decode.string)
-  decode.success(#(job_id, kind, expected, actual, failure))
+  decode.success(#(job_id, kind, stored, registered, failure))
 }
 
 @external(erlang, "grind_diagnostic_wire_probe", "attach")

@@ -5,6 +5,20 @@
 ### Breaking
 
 - A handler that traps exits is now killed, without a message, once its queue's shutdown grace expires or its queue's process crashes. It used to receive the shutdown signal as a message and keep running, so lease recovery could start a second attempt beside it. Cleanup that must happen has to finish within the grace or live in another process. Handlers that do not trap exits end as before.
+- Read errors and events name codec and worker versions by what they are. `registered` is what your worker declares, `stored` is what the job holds. Do not search and replace `expected` and `actual`: `grind.ReadError` and the event used them for opposite sides. The text of `grind.describe_read_error` is unchanged. `grind.QueueMismatch` keeps its fields.
+
+  | In                                                                   | Before             | Now                  |
+  | -------------------------------------------------------------------- | ------------------ | -------------------- |
+  | `grind.CodecMismatch`                                                | `expected`         | `registered`         |
+  | `grind.CodecMismatch`                                                | `actual`           | `stored`             |
+  | `grind.WorkerMismatch`                                               | `expected_id`      | `registered_id`      |
+  | `grind.WorkerMismatch`                                               | `expected_version` | `registered_version` |
+  | `grind.WorkerMismatch`                                               | `actual_id`        | `stored_id`          |
+  | `grind.WorkerMismatch`                                               | `actual_version`   | `stored_version`     |
+  | `telemetry.ContractMismatchMetadata` and the native event's metadata | `expected_version` | `stored_version`     |
+  | `telemetry.ContractMismatchMetadata` and the native event's metadata | `actual_version`   | `registered_version` |
+
+  The compiler finds every Gleam use of an old label. A pattern without labels, such as `CodecMismatch(kind, a, b)`, still means the same, because the order is unchanged. Nothing finds a log query, dashboard or Erlang handler that reads the metadata of `[grind, job, contract_mismatch_recorded]` by key: change those by hand.
 
 ### Added
 

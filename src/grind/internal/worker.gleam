@@ -596,7 +596,8 @@ pub fn decode_codec(
 ) -> Result(value, StoredCodecError) {
   let Codec(version:, decoder:, ..) = codec
   case version == stored_version {
-    False -> Error(CodecVersionMismatch(expected: version, got: stored_version))
+    False ->
+      Error(CodecVersionMismatch(registered: version, stored: stored_version))
     True -> json.parse(encoded, decoder) |> result.map_error(InvalidStoredJson)
   }
 }
@@ -617,7 +618,7 @@ pub fn codec_version(codec: Codec(value)) -> String {
 }
 
 pub type StoredCodecError {
-  CodecVersionMismatch(expected: String, got: String)
+  CodecVersionMismatch(registered: String, stored: String)
   InvalidStoredJson(json.DecodeError)
 }
 

@@ -256,15 +256,16 @@ pub type ReleasedMetadata {
 /// `queued` — contrast `released` above) because the registered worker's
 /// codec contract no longer matches what was persisted when the job was
 /// admitted (a deploy changed a codec version without a matching
-/// worker/version bump). `expected_version` is what was stored;
-/// `actual_version` is what the currently registered worker declares.
+/// worker/version bump). `stored_version` is what the job holds;
+/// `registered_version` is what the registered worker declares. `grind.ReadError`
+/// uses the same two words.
 pub type ContractMismatchMetadata {
   ContractMismatchMetadata(
     ref: JobRef,
     attempt: AttemptRef,
     kind: job.CodecKind,
-    expected_version: String,
-    actual_version: String,
+    stored_version: String,
+    registered_version: String,
   )
 }
 
@@ -620,20 +621,20 @@ fn contract_mismatch_metadata_fields() -> fields.Fields(
   use ref <- fields.include(job_ref_fields(), get: fn(m) { m.ref })
   use attempt <- fields.include(attempt_ref_fields(), get: fn(m) { m.attempt })
   use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use expected_version <- fields.include(
-    fields.string("expected_version"),
-    get: fn(m) { m.expected_version },
+  use stored_version <- fields.include(
+    fields.string("stored_version"),
+    get: fn(m) { m.stored_version },
   )
-  use actual_version <- fields.include(
-    fields.string("actual_version"),
-    get: fn(m) { m.actual_version },
+  use registered_version <- fields.include(
+    fields.string("registered_version"),
+    get: fn(m) { m.registered_version },
   )
   fields.success(ContractMismatchMetadata(
     ref:,
     attempt:,
     kind:,
-    expected_version:,
-    actual_version:,
+    stored_version:,
+    registered_version:,
   ))
 }
 
@@ -1003,14 +1004,14 @@ pub type ClaimFailedMetadata {
 /// ran. Unless the write committed and only its reply was lost, the job stays
 /// executing until its lease expires, and is then recovered as an abandoned
 /// attempt: held uncertain, or replayed if its worker allows that.
-/// `expected_version` is what was stored; `actual_version` is what the
+/// `stored_version` is what the job holds; `registered_version` is what the
 /// registered worker declares.
 pub type ParkingFailedMetadata {
   ParkingFailedMetadata(
     context: AttemptContext,
     kind: job.CodecKind,
-    expected_version: String,
-    actual_version: String,
+    stored_version: String,
+    registered_version: String,
     failure: FailureKind,
   )
 }
@@ -1462,20 +1463,20 @@ fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
     m.context
   })
   use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use expected_version <- fields.include(
-    fields.string("expected_version"),
-    get: fn(m) { m.expected_version },
+  use stored_version <- fields.include(
+    fields.string("stored_version"),
+    get: fn(m) { m.stored_version },
   )
-  use actual_version <- fields.include(
-    fields.string("actual_version"),
-    get: fn(m) { m.actual_version },
+  use registered_version <- fields.include(
+    fields.string("registered_version"),
+    get: fn(m) { m.registered_version },
   )
   use failure <- fields.include(failure_field(), get: fn(m) { m.failure })
   fields.success(ParkingFailedMetadata(
     context:,
     kind:,
-    expected_version:,
-    actual_version:,
+    stored_version:,
+    registered_version:,
     failure:,
   ))
 }
