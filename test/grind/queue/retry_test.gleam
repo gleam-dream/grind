@@ -16,6 +16,7 @@ import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, with_url}
 import grind/support/queue_signals.{RetryPolicyInvoked}
 import grind/support/queue_timing.{database_time_milliseconds}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{
   AccountMissing, decode_lookup_failure, encode_lookup_failure,
 }
@@ -25,26 +26,10 @@ import pog
 pub fn postgres_default_retry_backoff_is_persisted_at_database_time_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "default-retry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "default-retry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "worker.default.retry",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(_) { Error(AccountMissing(71)) },
-    )
+  let definition =
+    int_string_worker("worker.default.retry", fn(_) {
+      Error(AccountMissing(71))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "default-retry", definition, 1)
   let assert Ok(workers) = registry.new("default-retry")

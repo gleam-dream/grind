@@ -22,6 +22,7 @@ import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, repeatable_read_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{FirstAttemptStarted, WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{
   install_syncrep_reply_trigger, require_syncrep_cluster_configured,
   terminate_backend, wait_for_backend_gone, wait_for_syncrep_trigger_backend,
@@ -527,26 +528,10 @@ pub fn postgres_ack_duplicate_reports_ok_under_pinned_isolation_test() {
   ])
   let assert [#(database_a, connection_a), #(database_b, _)] = entries
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "ack-rr-input-" <> suffix <> "-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ack-rr-output-" <> suffix <> "-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "ack.rr-" <> suffix,
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("ack.rr-" <> suffix, fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("ack-rr-" <> suffix)
   let assert Ok(workers) = registry.register(workers, definition)
   let test_queue = "ack-rr-" <> suffix

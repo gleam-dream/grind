@@ -1,14 +1,11 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{LongHandlerStarted, ReleaseAttempt}
@@ -16,6 +13,7 @@ import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{terminate_backend}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/worker_failure.{AccountMissing}
@@ -31,34 +29,16 @@ import sinal
 pub fn postgres_cancellation_observation_before_run_and_requested_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok(int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("cancellation.emission", fn(value) {
+      let release = process.new_subject()
+      process.send(started, LongHandlerStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok(int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("cancellation-emission")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(queued_handle) =
@@ -127,26 +107,10 @@ pub fn postgres_cancellation_observation_before_run_and_requested_test() {
 pub fn postgres_cancellation_observation_absent_on_already_cancelled_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.absent",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("cancellation.absent", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "cancellation-absent", definition, 1)
   let assert Ok(other_handle) =
@@ -197,26 +161,10 @@ pub fn postgres_cancellation_observation_absent_on_commit_unknown_test() {
   use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cancellation-commit-unknown-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cancellation-commit-unknown-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "cancellation.commit.unknown",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("cancellation.commit.unknown", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "cancellation-commit-unknown", definition, 1)
   let assert Ok(sentinel_handle) =

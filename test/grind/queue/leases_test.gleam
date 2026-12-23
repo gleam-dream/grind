@@ -1,8 +1,6 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None, Some}
 import gleam/result
 import gleeunit/should
@@ -10,13 +8,13 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/diagnostics
 import grind/support/env.{queue_database_url, with_url}
 import grind/support/lease_queries.{await_later_lease_expiry, lease_expiration}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -31,17 +29,9 @@ pub fn postgres_queue_renews_running_attempt_before_ack_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("renewal-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "renewal-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define("lease.renewal", "v1", input_codec, output_codec, fn(value) {
+  let slow_worker =
+    int_string_worker("lease.renewal", fn(value) {
       let release = process.new_subject()
       process.send(started, FirstAttemptStarted(release))
       case process.receive(release, within: 10_000) {
@@ -109,34 +99,16 @@ pub fn postgres_lost_lease_stops_the_handler_and_frees_its_slot_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "renewal-loss-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "renewal-loss-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define(
-      "lease.renewal.loss",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("lost-lease-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let slow_worker =
+    int_string_worker("lease.renewal.loss", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("lost-lease-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("lease-renewal-loss")
   let assert Ok(workers) = registry.register(workers, slow_worker)
   let assert Ok(handle) =
@@ -204,34 +176,16 @@ pub fn postgres_renewal_storage_error_is_unknown_then_retried_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "renewal-storage-error-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "renewal-storage-error-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define(
-      "lease.renewal.storage-error",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("reconnected-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let slow_worker =
+    int_string_worker("lease.renewal.storage-error", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("reconnected-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("renewal-storage-error")
   let assert Ok(workers) = registry.register(workers, slow_worker)
   let assert Ok(handle) =
@@ -320,34 +274,16 @@ pub fn postgres_closed_pool_renewal_recovers_without_rerun_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "closed-pool-renewal-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "closed-pool-renewal-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define(
-      "lease.closed-pool.renewal",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("recovered-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let slow_worker =
+    int_string_worker("lease.closed-pool.renewal", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("recovered-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("closed-pool-renewal")
   let assert Ok(workers) = registry.register(workers, slow_worker)
   let assert Ok(handle) =

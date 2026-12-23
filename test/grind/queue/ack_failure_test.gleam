@@ -23,6 +23,7 @@ import grind/support/job_state.{
 }
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{FirstAttemptStarted, WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{
   backend_pid_is_alive, install_syncrep_reply_trigger,
   require_syncrep_cluster_configured, terminate_backend,
@@ -151,34 +152,16 @@ pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-ack-commit-loss-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-ack-commit-loss-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "auto.ack.commit.loss",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("auto-terminated-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("auto.ack.commit.loss", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("auto-terminated-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("auto-ack-commit-loss")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -314,34 +297,16 @@ pub fn postgres_automatic_ack_retry_bounded_eventually_uncertain_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-ack-bounded-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-ack-bounded-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "auto.ack.bounded",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("bounded-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("auto.ack.bounded", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("bounded-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("auto-ack-bounded")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -466,22 +431,10 @@ pub fn postgres_ack_committed_reply_lost_reconciles_from_receipt_test() {
   use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "ack-reply-lost-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "ack-reply-lost-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("ack.reply.lost", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("ack.reply.lost", fn(value) {
       let release = process.new_subject()
       process.send(started, FirstAttemptStarted(release))
       process.send(invoked, WorkerInvoked)
@@ -544,26 +497,10 @@ pub fn postgres_ack_committed_reply_lost_reconciles_from_receipt_test() {
 pub fn postgres_reconcile_acknowledgement_wrong_job_command_id_is_receipt_job_mismatch_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "receipt-job-mismatch-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "receipt-job-mismatch-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "receipt.job.mismatch",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("receipt.job.mismatch", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("receipt-job-mismatch")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =

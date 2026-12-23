@@ -19,6 +19,7 @@ import grind/support/job_state.{job_finished_at_ms, wait_for_job_state}
 import grind/support/observers.{detach}
 import grind/support/queue_signals.{CapacityWorkerStarted}
 import grind/support/queue_timing.{database_time_ms}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 import pog
@@ -27,17 +28,9 @@ import sinal
 pub fn postgres_consumer_enforces_configured_capacity_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("capacity-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "capacity-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("capacity.echo", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("capacity.echo", fn(value) {
       let release = process.new_subject()
       process.send(started, CapacityWorkerStarted(value, release))
       case process.receive(release, within: 10_000) {
@@ -124,21 +117,9 @@ pub fn postgres_consumer_enforces_configured_capacity_test() {
 pub fn postgres_automatic_consumer_fills_only_available_slots_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-capacity-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-capacity-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("auto.capacity", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("auto.capacity", fn(value) {
       let release = process.new_subject()
       process.send(started, CapacityWorkerStarted(value, release))
       case process.receive(release, within: 10_000) {
@@ -202,34 +183,16 @@ pub fn postgres_automatic_consumer_fills_only_available_slots_test() {
 pub fn postgres_automatic_consumer_polls_while_capacity_free_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "auto-free-capacity-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "auto-free-capacity-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "auto.free-capacity",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, CapacityWorkerStarted(value, release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("free-capacity-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("auto.free-capacity", fn(value) {
+      let release = process.new_subject()
+      process.send(started, CapacityWorkerStarted(value, release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("free-capacity-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("consumer-free-capacity-auto")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(first_handle) =
@@ -626,21 +589,9 @@ pub fn postgres_automatic_consumer_claims_free_slots_in_one_statement_test() {
     "consumer-capacity-batch-" <> int.to_string(unique_test_run_id())
   let slots = 8
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "batch-capacity-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "batch-capacity-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define("batch.capacity", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("batch.capacity", fn(value) {
       let release = process.new_subject()
       process.send(started, CapacityWorkerStarted(value, release))
       case process.receive(release, within: 10_000) {

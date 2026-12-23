@@ -22,7 +22,9 @@ import grind/support/retention_rows.{
   job_row_exists, seed_acknowledgement_receipt, seed_nonterminal_job,
   seed_resolution_receipt, seed_terminal_job, seed_unique_submission_receipt,
 }
-import grind/support/submissions.{submit_keep_existing, unique_test_worker}
+import grind/support/submissions.{
+  int_string_worker, submit_keep_existing, unique_test_worker,
+}
 import grind/telemetry
 import pog
 import sinal
@@ -308,22 +310,10 @@ fn run_prune_finished_test(database_url: String, owner_b_url: String) -> Nil {
 
   // -- After a job is pruned: everything about it reports "not found",
   // -- never a different, misleading error -----------------------------------
-  let assert Ok(gone_worker) =
-    worker.codec("prune-gone-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(gone_output) =
-    worker.codec(
-      "prune-gone-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(gone_worker_def) =
-    worker.define(
-      "prune.gone-worker",
-      "v1",
-      gone_worker,
-      gone_output,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let gone_worker_def =
+    int_string_worker("prune.gone-worker", fn(value) {
+      Ok(int.to_string(value))
+    })
   let gone_handle =
     job.new_handle(
       old_succeeded,

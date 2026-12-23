@@ -22,6 +22,7 @@ import grind/support/queue_signals.{
   FirstAttemptStarted, TakeoverAttemptStarted, WorkerInvoked,
 }
 import grind/support/queue_timing.{settle_attempt}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import pog
 
@@ -214,26 +215,10 @@ pub fn postgres_expired_attempt_requires_audited_replay_and_stale_ack_is_fenced_
 pub fn postgres_acknowledgement_rejects_exact_database_expiry_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "exact-expiry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "exact-expiry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker) =
-    worker.define(
-      "exact-expiry.echo",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker =
+    int_string_worker("exact-expiry.echo", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) = postgres.submit(database, "exact-expiry", worker, 5)
   let #(id, _, _, _, _, _) = job.storage_fields(handle)
   let connection = postgres.connection(database)
@@ -394,18 +379,8 @@ pub fn postgres_ack_after_database_expiry_is_stale_without_receipt_test() {
 pub fn postgres_expiry_quarantine_is_bounded_per_attempt_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("bounded-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "bounded-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker) =
-    worker.define("bounded.echo", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let worker =
+    int_string_worker("bounded.echo", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(workers) = registry.new("bounded-quarantine")
   let assert Ok(workers) = registry.register(workers, worker)
   let assert Ok(first) =
@@ -455,17 +430,9 @@ pub fn postgres_expiry_quarantine_is_bounded_per_attempt_test() {
 pub fn postgres_expired_attempt_requires_reconciliation_by_default_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("quarantine-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "quarantine-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let probe = process.new_subject()
-  let assert Ok(worker) =
-    worker.define("quarantine.echo", "v1", input_codec, output_codec, fn(value) {
+  let worker =
+    int_string_worker("quarantine.echo", fn(value) {
       process.send(probe, WorkerInvoked)
       Ok(int.to_string(value))
     })

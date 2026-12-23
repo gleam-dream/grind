@@ -1,14 +1,11 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/consumer.{manual_policy}
@@ -16,6 +13,7 @@ import grind/support/database.{with_database}
 import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/job_state.{retry_transient_query}
 import grind/support/observers.{detach}
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{terminate_backend}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/telemetry
@@ -29,26 +27,10 @@ import sinal
 pub fn postgres_resolved_observation_replied_and_reconciled_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "resolved-emission-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolved-emission-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "resolved.emission",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("resolved.emission", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "resolved-emission", definition, 12)
   let connection = postgres.connection(database)
@@ -117,22 +99,8 @@ pub fn postgres_resolved_observation_replied_and_reconciled_test() {
 pub fn postgres_resolved_observation_absent_on_reconciliation_not_required_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "resolved-absent-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolved-absent-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("resolved.absent", "v1", input_codec, output_codec, fn(value) {
-      Ok(int.to_string(value))
-    })
+  let definition =
+    int_string_worker("resolved.absent", fn(value) { Ok(int.to_string(value)) })
   let assert Ok(queued_handle) =
     postgres.submit(database, "resolved-absent", definition, 4)
   let assert Ok(uncertain_handle) =
@@ -203,26 +171,10 @@ pub fn postgres_resolved_observation_absent_on_commit_unknown_test() {
   use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "resolved-commit-unknown-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolved-commit-unknown-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "resolved.commit.unknown-" <> suffix,
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("resolved.commit.unknown-" <> suffix, fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(
       database,

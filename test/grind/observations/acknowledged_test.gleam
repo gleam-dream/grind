@@ -1,8 +1,6 @@
 import exception
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None}
 import gleeunit/should
 import grind/internal/attempt/acknowledgement
@@ -10,7 +8,6 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/job as public_job
 import grind/support/ack_queries.{
   stored_attempt_identity, wait_for_commit_trigger_backend,
@@ -29,6 +26,7 @@ import grind/support/observers.{detach}
 import grind/support/queue_signals.{
   CapacityWorkerStarted, FirstAttemptStarted, WorkerInvoked,
 }
+import grind/support/submissions.{int_string_worker}
 import grind/support/syncrep.{
   install_syncrep_reply_trigger, require_syncrep_cluster_configured,
   terminate_backend, wait_for_syncrep_trigger_backend,
@@ -64,26 +62,10 @@ pub fn postgres_settings_reject_non_positive_observation_capacity_test() {
 pub fn postgres_acknowledged_observation_commit_ordering_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-ordering-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-ordering-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.ordering",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("ordering-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.ordering", fn(value) {
+      Ok("ordering-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("observation-ordering")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -147,34 +129,16 @@ pub fn postgres_acknowledged_observation_isolation_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-isolation-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-isolation-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.isolation",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, CapacityWorkerStarted(value, release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("isolated-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.isolation", fn(value) {
+      let release = process.new_subject()
+      process.send(started, CapacityWorkerStarted(value, release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("isolated-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-isolation")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle_a) =
@@ -260,36 +224,18 @@ pub fn postgres_acknowledged_observation_isolation_test() {
 pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-commit-unknown-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-commit-unknown-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.commit.unknown",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("commit-unknown-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.commit.unknown", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("commit-unknown-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-commit-unknown")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =
@@ -372,36 +318,18 @@ pub fn postgres_acknowledged_observation_absent_on_commit_unknown_test() {
 pub fn postgres_acknowledged_observation_absent_on_stale_ack_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-stale-ack-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-stale-ack-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(slow_worker) =
-    worker.define(
-      "telemetry.stale.ack",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("stale-ack-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let slow_worker =
+    int_string_worker("telemetry.stale.ack", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("stale-ack-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-stale-ack")
   let assert Ok(workers) = registry.register(workers, slow_worker)
   let #(workers, sentinel_worker) =
@@ -466,36 +394,18 @@ pub fn postgres_acknowledged_observation_reconciled_after_lost_reply_test() {
   use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-reply-lost-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-reply-lost-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
   let invoked = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.reply.lost",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, FirstAttemptStarted(release))
-        process.send(invoked, WorkerInvoked)
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Ok("reply-lost-" <> int.to_string(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.reply.lost", fn(value) {
+      let release = process.new_subject()
+      process.send(started, FirstAttemptStarted(release))
+      process.send(invoked, WorkerInvoked)
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Ok("reply-lost-" <> int.to_string(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-reply-lost")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =

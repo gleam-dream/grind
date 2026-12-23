@@ -2,13 +2,11 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleeunit/should
 import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/internal/worker
 import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
   spawn_submit, unique_test_lock_key,
@@ -18,23 +16,16 @@ import grind/support/database.{with_database}
 import grind/support/env.{database_url, queue_database_url, with_url}
 import grind/support/lock_wait.{await_lock_wait_counts}
 import grind/support/queue_signals.{WorkerInvoked}
+import grind/support/submissions.{int_string_worker}
 import grind/support/unique_fixture.{unique_test_suffix, with_unique_databases}
 import pog
 
 pub fn postgres_uncertain_replay_requires_audited_resolution_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec("resolve-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolve-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let invocations = process.new_subject()
-  let assert Ok(worker) =
-    worker.define("resolve.echo", "v1", input_codec, output_codec, fn(value) {
+  let worker =
+    int_string_worker("resolve.echo", fn(value) {
       process.send(invocations, WorkerInvoked)
       Ok("resolved-" <> int.to_string(value))
     })
@@ -148,26 +139,10 @@ pub fn postgres_uncertain_replay_requires_audited_resolution_test() {
 pub fn postgres_resolution_command_binds_typed_payload_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "resolution-payload-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolution-payload-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker) =
-    worker.define(
-      "resolution.payload",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker =
+    int_string_worker("resolution.payload", fn(value) {
+      Ok(int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "resolution-payload", worker, 2)
   let #(id, _, _, _, _, _) = job.storage_fields(handle)
@@ -235,26 +210,10 @@ pub fn postgres_resolution_concurrent_same_outcome_applied_once_test() {
   ])
   let assert [#(database_a, connection_a), #(database_b, _)] = entries
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "resolution-concurrent-input-" <> suffix <> "-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "resolution-concurrent-output-" <> suffix <> "-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "resolution.concurrent-" <> suffix,
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("resolution.concurrent-" <> suffix, fn(value) {
+      Ok(int.to_string(value))
+    })
   let test_queue = "resolution-concurrent-" <> suffix
   let assert Ok(handle) = postgres.submit(database_a, test_queue, definition, 3)
   let #(job_id, _, _, _, _, _) = job.storage_fields(handle)

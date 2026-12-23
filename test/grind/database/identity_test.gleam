@@ -2,14 +2,12 @@ import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/store
-import grind/internal/worker
 import grind/support/env.{
   database_url, owner_a_url, postgres_log_path, queue_database_url,
   unique_test_run_id, with_url,
@@ -17,7 +15,7 @@ import grind/support/env.{
 import grind/support/schema_roles.{
   create_isolated_schema_role, drop_isolated_schema_role, role_scoped_url,
 }
-import grind/support/submissions.{unique_test_worker}
+import grind/support/submissions.{int_string_worker, unique_test_worker}
 import pog
 import simplifile
 
@@ -107,26 +105,10 @@ pub fn postgres_handle_from_another_installation_is_rejected_test() {
   postgres.installation(database_a)
   |> should.not_equal(postgres.installation(database_b))
 
-  let assert Ok(input_codec) =
-    worker.codec(
-      "cross-installation-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "cross-installation-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(worker_def) =
-    worker.define(
-      "cross-installation.worker",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok(int.to_string(value)) },
-    )
+  let worker_def =
+    int_string_worker("cross-installation.worker", fn(value) {
+      Ok(int.to_string(value))
+    })
 
   // Both schemas mint a job with the identical numeric id (each has its own
   // independent `grind_jobs_id_seq`, both freshly migrated, so both mint id

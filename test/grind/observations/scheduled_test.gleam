@@ -20,6 +20,7 @@ import grind/support/observation_fixtures.{
 }
 import grind/support/observers.{detach}
 import grind/support/queue_timing.{database_time_milliseconds}
+import grind/support/submissions.{int_string_worker}
 import grind/support/worker_failure.{AccountMissing}
 import grind/telemetry
 
@@ -29,26 +30,10 @@ import grind/telemetry
 pub fn postgres_acknowledged_observation_available_at_for_committed_retry_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-available-at-retry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-available-at-retry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.available-at.retry",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Error(AccountMissing(value)) },
-    )
+  let definition =
+    int_string_worker("telemetry.available-at.retry", fn(value) {
+      Error(AccountMissing(value))
+    })
   let assert Ok(workers) = registry.new("observation-available-at-retry")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -146,34 +131,16 @@ pub fn postgres_acknowledged_observation_available_at_for_committed_snooze_test(
 pub fn postgres_acknowledged_observation_available_at_none_when_cancel_overrides_retry_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "observation-available-at-cancel-retry-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "observation-available-at-cancel-retry-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
   let started = process.new_subject()
-  let assert Ok(definition) =
-    worker.define(
-      "telemetry.available-at.cancel-retry",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) {
-        let release = process.new_subject()
-        process.send(started, LongHandlerStarted(release))
-        case process.receive(release, within: 10_000) {
-          Ok(ReleaseAttempt) -> Error(AccountMissing(value))
-          Error(Nil) -> Error(AccountMissing(value))
-        }
-      },
-    )
+  let definition =
+    int_string_worker("telemetry.available-at.cancel-retry", fn(value) {
+      let release = process.new_subject()
+      process.send(started, LongHandlerStarted(release))
+      case process.receive(release, within: 10_000) {
+        Ok(ReleaseAttempt) -> Error(AccountMissing(value))
+        Error(Nil) -> Error(AccountMissing(value))
+      }
+    })
   let assert Ok(workers) = registry.new("observation-available-at-cancel-retry")
   let assert Ok(workers) = registry.register(workers, definition)
   let #(workers, sentinel_worker) =

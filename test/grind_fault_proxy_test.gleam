@@ -41,6 +41,7 @@ import grind/internal/registry
 import grind/internal/worker
 import grind/support/database.{with_database}
 import grind/support/env.{with_url}
+import grind/support/submissions.{int_string_worker}
 import pog
 
 @external(erlang, "grind_test_env", "fault_proxy_url")
@@ -237,26 +238,10 @@ pub fn fault_proxy_pass_through_test() {
   let #(proxy, url) = start_proxy_for(base_url)
   use <- exception.defer(fn() { fault_proxy.stop(proxy) })
   use database <- with_database(url)
-  let assert Ok(input_codec) =
-    worker.codec(
-      "fp-pass-through-input-v1",
-      worker.infallible(json.int),
-      decode.int,
-    )
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-pass-through-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "fault.proxy.pass.through",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("pass-through-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("fault.proxy.pass.through", fn(value) {
+      Ok("pass-through-" <> int.to_string(value))
+    })
   let assert Ok(workers) = registry.new("fault-proxy-pass-through")
   let assert Ok(workers) = registry.register(workers, definition)
   let assert Ok(handle) =
@@ -287,16 +272,8 @@ pub fn fault_proxy_t1_drop_reply_test() {
   use <- exception.defer(fn() { postgres.close(database) })
   let deadline_ms = postgres.statement_deadline_ms(database)
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("fp-t1-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-t1-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("fault.proxy.t1", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("fault.proxy.t1", fn(value) {
       Ok("t1-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("fault-proxy-t1")
@@ -412,16 +389,8 @@ pub fn fault_proxy_t2_drop_request_test() {
   use <- exception.defer(fn() { postgres.close(database) })
   let deadline_ms = postgres.statement_deadline_ms(database)
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("fp-t2-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-t2-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("fault.proxy.t2", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("fault.proxy.t2", fn(value) {
       Ok("t2-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("fault-proxy-t2")
@@ -526,16 +495,8 @@ pub fn fault_proxy_t4_renewal_drop_reply_test() {
   use <- exception.defer(fn() { postgres.close(database) })
   let deadline_ms = postgres.statement_deadline_ms(database)
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("fp-t4-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-t4-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("fault.proxy.t4", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("fault.proxy.t4", fn(value) {
       Ok("t4-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("fault-proxy-t4")
@@ -619,16 +580,8 @@ pub fn fault_proxy_t5_begin_drop_reply_test() {
   use <- exception.defer(fn() { postgres.close(database) })
   let deadline_ms = postgres.statement_deadline_ms(database)
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("fp-t5-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-t5-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define("fault.proxy.t5", "v1", input_codec, output_codec, fn(value) {
+  let definition =
+    int_string_worker("fault.proxy.t5", fn(value) {
       Ok("t5-" <> int.to_string(value))
     })
   let assert Ok(workers) = registry.new("fault-proxy-t5")
@@ -923,22 +876,10 @@ pub fn fault_proxy_defect2_queue_deadline_test() {
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(input_codec) =
-    worker.codec("fp-defect2-input-v1", worker.infallible(json.int), decode.int)
-  let assert Ok(output_codec) =
-    worker.codec(
-      "fp-defect2-output-v1",
-      worker.infallible(json.string),
-      decode.string,
-    )
-  let assert Ok(definition) =
-    worker.define(
-      "fault.proxy.defect2",
-      "v1",
-      input_codec,
-      output_codec,
-      fn(value) { Ok("defect2-" <> int.to_string(value)) },
-    )
+  let definition =
+    int_string_worker("fault.proxy.defect2", fn(value) {
+      Ok("defect2-" <> int.to_string(value))
+    })
   let assert Ok(handle) =
     postgres.submit(database, "fault-proxy-defect2", definition, 1)
 
