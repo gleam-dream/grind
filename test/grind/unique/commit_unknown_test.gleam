@@ -1,10 +1,12 @@
 import exception
 import gleam/erlang/process
+import gleam/option.{None}
 import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
+import grind/internal/unique_admission
 import grind/support/ack_queries.{wait_for_commit_trigger_backend}
 import grind/support/concurrency.{spawn_submit}
 import grind/support/database.{with_database}
@@ -19,7 +21,7 @@ import grind/support/syncrep.{
   require_syncrep_cluster_configured, terminate_backend, wait_for_backend_gone,
   wait_for_syncrep_trigger_backend,
 }
-import grind/support/trigger.{stall_commit}
+import grind/support/trigger.{install_trigger, stall_commit}
 import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{
   future_available_at, job_available_at_ms, submit_reschedule,
@@ -473,4 +475,86 @@ pub fn postgres_submit_unique_reschedule_reply_lost_returns_rescheduled_test() {
   job_available_at_ms(connection, job_id)
   |> should.equal(job.available_at_unix_milliseconds(new_target))
   count_jobs_in_queue(connection, test_queue) |> should.equal(1)
+}
+
+/// A lost reply leads to a receipt lookup. A receipt that holds another
+/// request answers it: the id conflicts, and the outcome is not unknown.
+pub fn a_lost_reply_with_another_requests_receipt_is_a_conflict_test() {
+  use database_url <- with_url(database_url())
+  use database <- with_database(database_url)
+  let spec = plain_spec("unique-lost-conflict-" <> unique_test_suffix(), 1)
+
+  lose_reply(database, taken: spec, submit: fn() {
+    postgres.admit(database, spec)
+  })
+  |> should.equal(Error(submission.SubmissionConflict))
+}
+
+/// As above, and a batch names the job whose id is taken.
+pub fn a_lost_batch_reply_with_another_requests_receipt_names_the_job_test() {
+  use database_url <- with_url(database_url())
+  use database <- with_database(database_url)
+  let suffix = unique_test_suffix()
+  let first = plain_spec("unique-lost-batch-first-" <> suffix, 1)
+  let second = plain_spec("unique-lost-batch-second-" <> suffix, 2)
+
+  lose_reply(database, taken: second, submit: fn() {
+    postgres.admit_many(database, [first, second])
+  })
+  |> should.equal(
+    Error(submission.BatchRefused(1, submission.SubmissionConflict)),
+  )
+}
+
+fn plain_spec(
+  id: String,
+  input: Int,
+) -> unique_admission.Spec(Int, String, Nil) {
+  let assert Ok(submission_id) = submission.submission_id(id)
+  unique_admission.Spec(
+    queue: "unique-lost-conflict",
+    submission_id:,
+    worker: unique_test_worker("unique.lost.conflict"),
+    input:,
+    availability: submission.Immediately,
+    policy: None,
+    correlation: None,
+  )
+}
+
+/// Runs `submit` with another request's fingerprint stored in the receipt
+/// of `taken`, and cuts the connection after the commit, before its reply.
+fn lose_reply(
+  database: postgres.Database,
+  taken taken: unique_admission.Spec(Int, String, Nil),
+  submit submit: fn() -> Result(a, submission.SubmitError(Int, String, Nil)),
+) -> Result(a, submission.SubmitError(Int, String, Nil)) {
+  let connection = postgres.connection(database)
+  require_syncrep_cluster_configured(connection)
+  let this_receipt =
+    "NEW.submission_id = '"
+    <> submission.submission_id_value(taken.submission_id)
+    <> "'"
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_another_request",
+    when: "BEFORE INSERT",
+    on: "grind_unique_submissions",
+    run: "IF "
+      <> this_receipt
+      <> " THEN NEW.request_sha256 := sha256('another'::bytea); END IF;",
+  ))
+  use <- exception.defer(install_syncrep_reply_trigger(
+    connection,
+    "grind_test_lost_conflict",
+    "grind_unique_submissions",
+    this_receipt,
+  ))
+
+  let reply = process.new_subject()
+  spawn_submit(reply, submit)
+  let assert Ok(backend_pid) = wait_for_syncrep_trigger_backend(connection, 300)
+  terminate_backend(connection, backend_pid) |> should.equal(True)
+  let assert Ok(answer) = process.receive(reply, within: 10_000)
+  answer
 }
