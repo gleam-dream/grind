@@ -12,7 +12,7 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{wait_for_succeeded}
 import grind/support/lease_queries.{lease_expiration}
 import grind/support/observers.{detach}
@@ -20,13 +20,7 @@ import grind/telemetry
 import pog
 
 pub fn postgres_first_ack_rollback_retries_proposal_without_rerun_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> first_ack_rollback(url)
-  }
-}
-
-fn first_ack_rollback(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_unique_lock_wait(1)
@@ -139,13 +133,7 @@ type Started {
 }
 
 pub fn postgres_slow_acks_do_not_starve_healthy_sibling_renewal_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> slow_acks(url)
-  }
-}
-
-fn slow_acks(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_pool_size(10)
@@ -241,13 +229,7 @@ fn slow_acks(url: String) -> Nil {
 }
 
 pub fn postgres_saturated_main_pool_cannot_starve_renewal_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> saturated_pool(url)
-  }
-}
-
-fn saturated_pool(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let assert Ok(settings) =
     postgres.settings(url)
     |> postgres.with_pool_size(1)

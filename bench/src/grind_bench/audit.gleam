@@ -116,10 +116,6 @@ pub type AuditError {
   UnexpectedQueryShape(context: String)
 }
 
-fn qualify(schema: String, table: String) -> String {
-  "\"" <> schema <> "\".\"" <> table <> "\""
-}
-
 fn rows_query(
   sql: String,
   ledger: pog.Connection,
@@ -162,7 +158,7 @@ pub fn check_no_missing_jobs(
   let sql =
     "SELECT bs.bench_index FROM bench_submissions bs "
     <> "LEFT JOIN "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j ON j.id = bs.job_id WHERE j.id IS NULL ORDER BY bs.bench_index"
   use rows <- result.map(rows_query(sql, ledger))
   case rows {
@@ -180,7 +176,7 @@ pub fn check_no_extra_jobs(
 ) -> Result(Result(Nil, Violation), AuditError) {
   let sql =
     "SELECT j.id FROM "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j LEFT JOIN bench_submissions bs ON bs.job_id = j.id WHERE bs.job_id IS NULL ORDER BY j.id"
   use rows <- result.map(rows_query(sql, ledger))
   case rows {
@@ -216,7 +212,7 @@ pub fn check_all_succeeded_with_expected_output(
 ) -> Result(Result(Nil, Violation), AuditError) {
   let sql =
     "SELECT bs.bench_index FROM bench_submissions bs JOIN "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j ON j.id = bs.job_id WHERE NOT ("
     // Three boolean (never-NULL) conjuncts, deliberately -- `j.output IS
     // NOT NULL` short-circuits PostgreSQL's own three-valued `AND` to a
@@ -240,7 +236,7 @@ pub fn check_effect_counts(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(Result(Nil, Violation), AuditError) {
-  let resolutions = qualify(grind_schema, "grind_job_resolutions")
+  let resolutions = harness_db.qualify(grind_schema, "grind_job_resolutions")
   let sql =
     "SELECT bs.job_id, count(be.id) AS effect_count, "
     <> "coalesce((SELECT count(*) FROM "
@@ -268,7 +264,7 @@ pub fn check_no_uncertain(
 ) -> Result(Result(Nil, Violation), AuditError) {
   let sql =
     "SELECT count(*) FROM "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j JOIN bench_submissions bs ON bs.job_id = j.id WHERE j.state = 'uncertain'"
   use count <- result.map(count_query(sql, ledger))
   case count {
@@ -285,7 +281,7 @@ pub fn check_no_executing_after_drain(
 ) -> Result(Result(Nil, Violation), AuditError) {
   let sql =
     "SELECT count(*) FROM "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j JOIN bench_submissions bs ON bs.job_id = j.id WHERE j.state = 'executing'"
   use count <- result.map(count_query(sql, ledger))
   case count {
@@ -300,8 +296,8 @@ pub fn check_terminal_jobs_have_ack(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(Result(Nil, Violation), AuditError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   let sql =
     "SELECT bs.job_id FROM bench_submissions bs "
     <> "JOIN "
@@ -329,8 +325,8 @@ pub fn check_acks_have_terminal_job(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(Result(Nil, Violation), AuditError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   let sql =
     "SELECT DISTINCT a.job_id FROM "
     <> acks
@@ -355,7 +351,7 @@ pub fn check_at_most_one_terminal_ack(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(Result(Nil, Violation), AuditError) {
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   let sql =
     "SELECT a.job_id FROM "
     <> acks
@@ -376,8 +372,8 @@ pub fn check_ack_state_matches_job(
   ledger: pog.Connection,
   grind_schema: String,
 ) -> Result(Result(Nil, Violation), AuditError) {
-  let jobs = qualify(grind_schema, "grind_jobs")
-  let acks = qualify(grind_schema, "grind_job_acknowledgements")
+  let jobs = harness_db.qualify(grind_schema, "grind_jobs")
+  let acks = harness_db.qualify(grind_schema, "grind_job_acknowledgements")
   let sql =
     "SELECT DISTINCT j.id FROM "
     <> jobs
@@ -585,9 +581,9 @@ pub fn fault_completions(
     <> "COALESCE(j.output = to_jsonb(bs.bench_index), FALSE) AS output_matches, "
     <> "COALESCE(bool_and(a.committed_state = j.state AND a.attempt_id = j.attempt_id AND a.attempt_epoch = j.attempt_epoch AND a.queue = j.queue AND a.worker_id = j.worker_id AND a.worker_version = j.worker_version), FALSE) AS receipt_matches "
     <> "FROM bench_submissions bs LEFT JOIN "
-    <> qualify(grind_schema, "grind_jobs")
+    <> harness_db.qualify(grind_schema, "grind_jobs")
     <> " j ON j.id=bs.job_id LEFT JOIN "
-    <> qualify(grind_schema, "grind_job_acknowledgements")
+    <> harness_db.qualify(grind_schema, "grind_job_acknowledgements")
     <> " a ON a.job_id=bs.job_id GROUP BY bs.bench_index, bs.job_id, j.id) "
     <> "SELECT bench_index, job_id, state, fault_target, receipt_count, "
     <> "((state='succeeded' AND output_matches AND receipt_count=1 AND receipt_matches) OR (fault_target AND state='uncertain' AND receipt_count=0)) AS valid FROM classified ORDER BY bench_index"

@@ -18,7 +18,7 @@ import grind/internal/unique
 import grind/internal/worker
 import grind/support/concurrency.{spawn_submit}
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{schema_upgrade_fresh_url, schema_upgrade_url}
+import grind/support/env.{schema_upgrade_fresh_url, schema_upgrade_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/migration_fixtures.{
   apply_sql_statements, grind_catalog_digest, latest_migration,
@@ -587,7 +587,7 @@ fn job_id_for_queue(
 /// Two independent submissions are seeded against the frozen v11 fixture:
 ///
 /// (a) Genuinely committed, reply lost — the same deferred-constraint
-/// `synchronous_commit` trigger `run_unique_committed_reply_lost_store_unavailable_test`
+/// `synchronous_commit` trigger `postgres_submit_unique_committed_reply_lost_store_unavailable_test`
 /// uses, not the TCP fault proxy: **empirically, the TCP
 /// proxy's `OnCommit`/`DropReply` does not produce this half for
 /// `submit_unique`.** Traced with `pg_stat_activity` while debugging this
@@ -630,13 +630,7 @@ fn job_id_for_queue(
 /// committed, so there is nothing to find on either schema, never a false
 /// positive.
 pub fn postgres_migrate_upgrade_reconcile_unique_lost_reply_test() {
-  case upgrade_lost_reply_url() {
-    Error(Nil) -> Nil
-    Ok(direct_url) -> run_upgrade_reconcile_unique_lost_reply_test(direct_url)
-  }
-}
-
-fn run_upgrade_reconcile_unique_lost_reply_test(direct_url: String) -> Nil {
+  use direct_url <- with_url(upgrade_lost_reply_url())
   let assert Ok(direct_validated) =
     postgres.settings(direct_url) |> postgres.validate
   let assert Ok(direct_database) = postgres.start(direct_validated)

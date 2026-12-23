@@ -15,17 +15,11 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import pog
 
 pub fn postgres_v14_marks_jobs_held_uncertain_by_lease_expiry_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_backfill(url)
-  }
-}
-
-fn run_backfill(url: String) -> Nil {
+  use url <- with_url(queue_database_url())
   let schema = "settlement_v14_" <> int.to_string(unique_test_run_id())
   let assert Ok(validated) =
     postgres.settings(url) |> postgres.with_schema(schema) |> postgres.validate

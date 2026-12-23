@@ -6,7 +6,7 @@ import exception
 import gleam/string
 import gleeunit/should
 import grind/internal/postgres
-import grind/support/env.{database_url}
+import grind/support/env.{database_url, with_url}
 
 const password = "grind-secret-password"
 
@@ -28,13 +28,7 @@ pub fn validated_settings_do_not_print_the_password_test() {
 /// Trust authentication ignores the password, so the disposable test cluster
 /// accepts a URL that carries one.
 pub fn postgres_database_does_not_print_the_password_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_database_test(database_url)
-  }
-}
-
-fn run_database_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let with_password =
     string.replace(database_url, "://grind@", "://grind:" <> password <> "@")
   string.contains(with_password, password) |> should.be_true

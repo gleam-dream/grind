@@ -4,7 +4,8 @@ import gleeunit/should
 import grind/internal/postgres
 import grind/internal/pruner
 import grind/internal/worker
-import grind/support/env.{monotonic_ms, prune_url}
+import grind/support/database.{with_database}
+import grind/support/env.{monotonic_ms, prune_url, with_url}
 import grind/support/observers.{detach}
 import grind/support/retention_rows.{job_row_exists, seed_terminal_job}
 import grind/telemetry
@@ -73,18 +74,8 @@ fn await_job_pruned(
 }
 
 pub fn postgres_supervised_pruner_ticks_and_prunes_test() {
-  case prune_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_supervised_pruner_test(database_url)
-  }
-}
-
-fn run_supervised_pruner_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(prune_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
 
   let old_id =
@@ -185,18 +176,8 @@ fn await_new_pruner_pid(
 /// `[grind, prune, completed]` events in a bounded window after a real,
 /// killed-and-restarted incarnation: exactly one.
 pub fn postgres_supervised_pruner_restart_ticks_exactly_once_test() {
-  case prune_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_supervised_pruner_restart_test(database_url)
-  }
-}
-
-fn run_supervised_pruner_restart_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(prune_url())
+  use database <- with_database(database_url)
 
   let signal = process.new_subject()
   let attachment =

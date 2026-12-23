@@ -4,9 +4,10 @@ import gleam/json
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/submissions.{submit_keep_existing}
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{
   type RawInput, RawInput, encode_raw_input, raw_input_decoder,
 }
@@ -75,19 +76,9 @@ fn selected_input_worker(
 }
 
 pub fn postgres_submit_unique_selected_key_scoping_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_unique_selected_key_scoping_test(database_url)
-  }
-}
-
-fn run_submit_unique_selected_key_scoping_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_selected_pool",
-  )
+  use database <- with_database(database_url)
   let worker_def = selected_input_worker("unique.selected-" <> suffix)
   let assert Ok(account_codec) =
     worker.codec(
@@ -198,21 +189,9 @@ fn run_submit_unique_selected_key_scoping_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_unique_selected_key_equality_not_containment_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_unique_selected_key_containment_test(database_url)
-  }
-}
-
-fn run_submit_unique_selected_key_containment_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_selected_containment_pool",
-  )
+  use database <- with_database(database_url)
   let worker_def =
     selected_input_worker("unique.selected-containment-" <> suffix)
   let assert Ok(account_codec) =

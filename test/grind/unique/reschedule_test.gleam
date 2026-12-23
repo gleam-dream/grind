@@ -15,7 +15,8 @@ import grind/support/concurrency.{
   spawn_submit, unique_test_lock_key,
 }
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/job_queries.{count_jobs_in_queue}
 import grind/support/lock_wait.{
   await_claim_waiting_on_advisory, await_lock_wait_counts,
@@ -23,7 +24,7 @@ import grind/support/lock_wait.{
 import grind/support/queue_signals.{FirstAttemptStarted}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
 import grind/support/unique_fixture.{
-  unique_test_blocking_worker, unique_test_suffix, with_unique_database,
+  unique_test_blocking_worker, unique_test_suffix,
 }
 import grind/support/unique_rows.{
   force_available_at_due, force_job_state, future_available_at,
@@ -47,18 +48,10 @@ import pog
 /// still reads the originally submitted input); the receipt records both the
 /// previous and the new `available_at`.
 pub fn postgres_submit_unique_reschedule_moves_available_at_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_reschedule_basic_test(database_url)
-  }
-}
-
-fn run_unique_reschedule_basic_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_reschedule_basic_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "unique.reschedule-basic-" <> suffix
   let worker_def = unique_test_worker(worker_id)
   let test_queue = "unique-reschedule-basic-" <> suffix
@@ -128,18 +121,10 @@ fn run_unique_reschedule_basic_test(database_url: String) -> Nil {
 /// "replacing fields based on job state" is inspired-by-upstream here,
 /// limited to `available_at` on `scheduled` rows specifically.
 pub fn postgres_submit_unique_reschedule_leaves_non_scheduled_states_unchanged_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_reschedule_non_scheduled_test(database_url)
-  }
-}
-
-fn run_unique_reschedule_non_scheduled_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_reschedule_states_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_def = unique_test_worker("unique.reschedule-states-" <> suffix)
   let test_queue = "unique-reschedule-states-" <> suffix
   let period = unique.while_retained()
@@ -195,18 +180,10 @@ fn run_unique_reschedule_non_scheduled_test(database_url: String) -> Nil {
 /// genuinely claimable by a real manually-driven consumer on its very next
 /// `process_one` call.
 pub fn postgres_submit_unique_reschedule_to_due_time_makes_row_claimable_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_unique_reschedule_claimable_test(database_url)
-  }
-}
-
-fn run_unique_reschedule_claimable_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_reschedule_claimable_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "unique.reschedule-claimable-" <> suffix
   let worker_def = unique_test_worker(worker_id)
   let test_queue = "unique-reschedule-claimable-" <> suffix
@@ -303,23 +280,13 @@ fn run_unique_reschedule_claimable_test(database_url: String) -> Nil {
 /// the handler), so waiting for it before checking the reschedule's result
 /// is a real synchronization point, not a sleep.
 pub fn postgres_submit_unique_reschedule_race_incomplete_returns_existing_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_unique_reschedule_claim_race_test(database_url, unique.Incomplete, 6)
-  }
+  use database_url <- with_url(database_url())
+  run_unique_reschedule_claim_race_test(database_url, unique.Incomplete, 6)
 }
 
 pub fn postgres_submit_unique_reschedule_race_scheduled_only_returns_inserted_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_unique_reschedule_claim_race_test(
-        database_url,
-        unique.ScheduledOnly,
-        7,
-      )
-  }
+  use database_url <- with_url(database_url())
+  run_unique_reschedule_claim_race_test(database_url, unique.ScheduledOnly, 7)
 }
 
 fn run_unique_reschedule_claim_race_test(
@@ -329,10 +296,8 @@ fn run_unique_reschedule_claim_race_test(
 ) -> Nil {
   let run_id = unique_test_suffix()
   let suffix = run_id <> "-" <> int.to_string(salt)
-  use database, connection <- with_unique_database(
-    database_url,
-    "grind_unique_reschedule_race_" <> suffix,
-  )
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
   let worker_id = "unique.reschedule-race-" <> suffix
   let handler_started = process.new_subject()
   let worker_def = unique_test_blocking_worker(worker_id, handler_started)

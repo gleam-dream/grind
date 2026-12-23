@@ -15,8 +15,9 @@ import grind/support/ack_queries.{
 }
 import grind/support/concurrency.{ReleaseAttempt}
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{
   retry_transient_query, wait_for_job_state_tolerating_errors,
 }
@@ -32,18 +33,12 @@ import grind/telemetry
 import pog
 
 pub fn postgres_ack_commit_connection_loss_is_unknown_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_ack_commit_connection_loss_test(database_url)
-  }
+  use database_url <- with_url(queue_database_url())
+  run_ack_commit_connection_loss_test(database_url)
 }
 
 fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "ack-commit-loss-input-v1",
@@ -147,16 +142,7 @@ fn run_ack_commit_connection_loss_test(database_url: String) -> Nil {
 /// aborted-commit test's plain retry converges), the job reaches `succeeded`
 /// on its own, without ever needing `resolve_uncertain`.
 pub fn postgres_automatic_ack_commit_connection_loss_recovers_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_ack_commit_connection_loss_recovers_test(database_url)
-  }
-}
-
-fn run_automatic_ack_commit_connection_loss_recovers_test(
-  database_url: String,
-) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let settings =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -319,13 +305,7 @@ fn run_automatic_ack_commit_connection_loss_recovers_test(
 /// unbounded, this loop would exhaust its cap with the job still
 /// `executing`.
 pub fn postgres_automatic_ack_retry_bounded_eventually_uncertain_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_automatic_ack_retry_bounded_test(database_url)
-  }
-}
-
-fn run_automatic_ack_retry_bounded_test(database_url: String) -> Nil {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -482,19 +462,8 @@ fn kill_ack_backends_until_uncertain(
 /// closed connection during COMMIT, exactly like the existing aborted-commit
 /// test, but this time a receipt genuinely exists to reconcile from.
 pub fn postgres_ack_committed_reply_lost_reconciles_from_receipt_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_ack_committed_reply_lost_reconciles_test(database_url)
-  }
-}
-
-fn run_ack_committed_reply_lost_reconciles_test(database_url: String) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   require_syncrep_cluster_configured(connection)
   let assert Ok(input_codec) =
@@ -567,25 +536,14 @@ fn run_ack_committed_reply_lost_reconciles_test(database_url: String) -> Nil {
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
 }
 
-pub fn postgres_reconcile_acknowledgement_wrong_job_command_id_is_receipt_job_mismatch_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_reconcile_acknowledgement_wrong_job_test(database_url)
-  }
-}
-
 /// A receipt read back under another job's own command ID is a genuine
 /// caller mistake (the command ID was copied from the wrong handle), not a
 /// missing job or a missing receipt: `ReceiptJobMismatch` names it
 /// precisely instead of collapsing it into `JobNotFound` or
 /// `QueueRouteMismatch`.
-fn run_reconcile_acknowledgement_wrong_job_test(database_url: String) -> Nil {
-  let settings = postgres.settings(database_url)
-  let assert Ok(validated) = postgres.validate(settings)
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_reconcile_acknowledgement_wrong_job_command_id_is_receipt_job_mismatch_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "receipt-job-mismatch-input-v1",

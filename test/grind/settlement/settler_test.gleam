@@ -15,62 +15,56 @@ import grind/internal/consumer as queue
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/worker
 import pog
 
 pub fn postgres_job_abandoned_while_no_node_ran_is_settled_at_start_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let assert Ok(validated) = postgres.settings(url) |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      let name = "settler-start-" <> int.to_string(unique_test_run_id())
-      let table = "public.\"notices_" <> name <> "\""
+  use url <- with_url(queue_database_url())
+  use database <- with_database(url)
+  let name = "settler-start-" <> int.to_string(unique_test_run_id())
+  let table = "public.\"notices_" <> name <> "\""
+  let assert Ok(_) =
+    pog.query("CREATE TABLE " <> table <> " (job_id bigint NOT NULL)")
+    |> pog.execute(on: postgres.connection(database))
+  let codec = worker.codec(worker.infallible(json.string), decode.string)
+  let agent =
+    worker.new("settler.agent", input: codec, output: codec, perform: Ok)
+    |> worker.with_queue(name)
+    |> worker.with_error_codec(codec)
+    |> worker.with_abandonment(worker.ReplayAfterLeaseExpiry(1))
+    |> worker.with_settlement(fn(transaction, abandoned) {
       let assert Ok(_) =
-        pog.query("CREATE TABLE " <> table <> " (job_id bigint NOT NULL)")
-        |> pog.execute(on: postgres.connection(database))
-      let codec = worker.codec(worker.infallible(json.string), decode.string)
-      let agent =
-        worker.new("settler.agent", input: codec, output: codec, perform: Ok)
-        |> worker.with_queue(name)
-        |> worker.with_error_codec(codec)
-        |> worker.with_abandonment(worker.ReplayAfterLeaseExpiry(1))
-        |> worker.with_settlement(fn(transaction, abandoned) {
-          let assert Ok(_) =
-            pog.query("INSERT INTO " <> table <> " (job_id) VALUES ($1)")
-            |> pog.parameter(pog.int(abandonment.job_id(abandoned)))
-            |> pog.execute(on: transaction)
-          Ok(worker.ConfirmFailure("the run stopped mid-way"))
-        })
-      let assert Ok(workers) = registry.new(name)
-      let assert Ok(workers) = registry.register(workers, agent)
-      let assert Ok(handle) = postgres.submit(database, name, agent, "inbox")
-      // The node that claimed it died, and its replay died too; no node
-      // ran while both leases expired.
-      expire_claim(database, name, workers)
-      let assert Ok(_) = postgres.quarantine_expired(database, limit: 10_000)
-      postgres.state(database, handle) |> should.equal(Ok(job.Queued))
-      expire_claim(database, name, workers)
+        pog.query("INSERT INTO " <> table <> " (job_id) VALUES ($1)")
+        |> pog.parameter(pog.int(abandonment.job_id(abandoned)))
+        |> pog.execute(on: transaction)
+      Ok(worker.ConfirmFailure("the run stopped mid-way"))
+    })
+  let assert Ok(workers) = registry.new(name)
+  let assert Ok(workers) = registry.register(workers, agent)
+  let assert Ok(handle) = postgres.submit(database, name, agent, "inbox")
+  // The node that claimed it died, and its replay died too; no node
+  // ran while both leases expired.
+  expire_claim(database, name, workers)
+  let assert Ok(_) = postgres.quarantine_expired(database, limit: 10_000)
+  postgres.state(database, handle) |> should.equal(Ok(job.Queued))
+  expire_claim(database, name, workers)
 
-      let assert Ok(policy) =
-        queue.default_policy()
-        |> queue.with_poll_interval(20)
-        |> queue.validate_policy
-      let assert Ok(consumer) = queue.start(database, workers, policy)
-      use <- exception.defer(fn() { queue.stop(consumer) })
+  let assert Ok(policy) =
+    queue.default_policy()
+    |> queue.with_poll_interval(20)
+    |> queue.validate_policy
+  let assert Ok(consumer) = queue.start(database, workers, policy)
+  use <- exception.defer(fn() { queue.stop(consumer) })
 
-      await_state(database, handle, job.BusinessFailed, 150)
-      |> should.equal(Ok(job.BusinessFailed))
-      let assert Ok(returned) =
-        pog.query("SELECT count(*)::bigint FROM " <> table)
-        |> pog.returning(decode.field(0, decode.int, decode.success))
-        |> pog.execute(on: postgres.connection(database))
-      returned.rows |> should.equal([1])
-    }
-  }
+  await_state(database, handle, job.BusinessFailed, 150)
+  |> should.equal(Ok(job.BusinessFailed))
+  let assert Ok(returned) =
+    pog.query("SELECT count(*)::bigint FROM " <> table)
+    |> pog.returning(decode.field(0, decode.int, decode.success))
+    |> pog.execute(on: postgres.connection(database))
+  returned.rows |> should.equal([1])
 }
 
 fn expire_claim(

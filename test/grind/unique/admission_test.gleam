@@ -7,9 +7,10 @@ import grind/internal/postgres
 import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
-import grind/support/env.{database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{database_url, with_url}
 import grind/support/submissions.{submit_keep_existing, unique_test_worker}
-import grind/support/unique_fixture.{unique_test_suffix, with_unique_database}
+import grind/support/unique_fixture.{unique_test_suffix}
 import grind/support/unique_rows.{RawInput, encode_raw_input, raw_input_decoder}
 
 pub fn unique_period_validation_test() {
@@ -62,14 +63,7 @@ pub fn postgres_unique_lock_wait_must_be_positive_test() {
 }
 
 pub fn postgres_submit_unique_rejects_before_touching_storage_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_submit_unique_pre_storage_rejection_test(database_url)
-  }
-}
-
-fn run_submit_unique_pre_storage_rejection_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
@@ -102,18 +96,9 @@ fn run_submit_unique_pre_storage_rejection_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_unique_admits_and_detects_existing_conflict_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_unique_existing_conflict_test(database_url)
-  }
-}
-
-fn run_submit_unique_existing_conflict_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_pool",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.existing-" <> suffix)
   let assert Ok(period) =
     unique.within_milliseconds(3_600_000, unique.FromInsertion)
@@ -170,18 +155,9 @@ fn run_submit_unique_existing_conflict_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_unique_json_equality_matches_postgres_jsonb_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_unique_json_equality_test(database_url)
-  }
-}
-
-fn run_submit_unique_json_equality_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_json_pool",
-  )
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "unique-json-input-" <> suffix <> "-v1",
@@ -268,18 +244,9 @@ fn run_submit_unique_json_equality_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_unique_scopes_key_to_worker_identity_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_unique_worker_identity_test(database_url)
-  }
-}
-
-fn run_submit_unique_worker_identity_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_worker_pool",
-  )
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "unique-identity-input-" <> suffix <> "-v1",
@@ -369,18 +336,9 @@ fn run_submit_unique_worker_identity_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_submit_unique_ignores_plain_submitted_rows_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_submit_unique_plain_submit_test(database_url)
-  }
-}
-
-fn run_submit_unique_plain_submit_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let suffix = unique_test_suffix()
-  use database, _connection <- with_unique_database(
-    database_url,
-    "grind_unique_plain_pool",
-  )
+  use database <- with_database(database_url)
   let worker_def = unique_test_worker("unique.plain-" <> suffix)
   let test_queue = "plain-" <> suffix
   let assert Ok(_plain_handle) =

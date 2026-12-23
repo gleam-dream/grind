@@ -16,7 +16,7 @@ import grind
 import grind/admin
 import grind/facade/support.{pool_config, string_codec, unique}
 import grind/job
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/testing
 import grind/worker
 
@@ -58,10 +58,8 @@ fn capturing_worker(
 const call_budget_bytes = 16_384
 
 pub fn postgres_public_calls_copy_no_worker_into_the_caller_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run(url)
-  }
+  use url <- with_url(queue_database_url())
+  run(url)
 }
 
 fn run(url: String) -> Nil {

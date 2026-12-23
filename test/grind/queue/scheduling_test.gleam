@@ -10,45 +10,15 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/worker
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/job_state.{wait_for_job_state}
 import grind/support/queue_signals.{LaterWorkerInvoked, WorkerInvoked}
 import pog
 
-pub fn postgres_automatic_queue_skips_incompatible_job_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_automatic_queue_fairness_test(database_url)
-  }
-}
-
-pub fn postgres_manual_polling_runs_one_job_per_call_in_order_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_manual_polling_test(database_url)
-  }
-}
-
 pub fn postgres_scheduled_jobs_observe_database_due_time_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_scheduled_due_time_test(database_url)
-  }
-}
-
-pub fn postgres_automatic_consumer_wakes_for_database_deadline_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_automatic_wakeup_test(database_url)
-  }
-}
-
-fn run_scheduled_due_time_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("scheduled-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -118,7 +88,8 @@ fn run_scheduled_due_time_test(database_url: String) -> Nil {
 /// its own later `clock_timestamp()` call, so the observation is pinned to
 /// when the claim SQL actually admitted the row, not to whatever moment the
 /// handler happens to be scheduled afterward.
-fn run_automatic_wakeup_test(database_url: String) -> Nil {
+pub fn postgres_automatic_consumer_wakes_for_database_deadline_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_unique_lock_wait(1)
@@ -207,12 +178,9 @@ fn run_automatic_wakeup_test(database_url: String) -> Nil {
   |> should.equal(True)
 }
 
-fn run_manual_polling_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_manual_polling_runs_one_job_per_call_in_order_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("batch-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -244,12 +212,9 @@ fn run_manual_polling_test(database_url: String) -> Nil {
   postgres.state(database, third) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_automatic_queue_fairness_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_queue_skips_incompatible_job_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("fairness-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =

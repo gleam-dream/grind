@@ -13,109 +13,97 @@ import grind
 import grind/admin
 import grind/facade/support
 import grind/job
-import grind/support/env
+import grind/support/env.{with_url}
 import grind/worker
 import pog
 
 pub fn facade_success_after_cancellation_keeps_its_output_test() -> Nil {
-  case env.queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let running = process.new_subject()
-      let succeeding =
-        worker.new(
-          support.unique("cancel.success"),
-          input: support.int_codec(),
-          output: support.int_codec(),
-          perform: fn(n) {
-            wait_for_release(running)
-            Ok(n * 10)
-          },
-        )
-        |> worker.with_queue(support.unique("cancel-success"))
-      use jobs <- support.with_runtime(url, grind.with_worker(_, succeeding))
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(succeeding, 4))
-      cancel_while_running(jobs, handle, running)
+  use url <- with_url(env.queue_database_url())
+  let running = process.new_subject()
+  let succeeding =
+    worker.new(
+      support.unique("cancel.success"),
+      input: support.int_codec(),
+      output: support.int_codec(),
+      perform: fn(n) {
+        wait_for_release(running)
+        Ok(n * 10)
+      },
+    )
+    |> worker.with_queue(support.unique("cancel-success"))
+  use jobs <- support.with_runtime(url, grind.with_worker(_, succeeding))
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job.new(succeeding, 4))
+  cancel_while_running(jobs, handle, running)
 
-      grind.await(jobs, handle, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Succeeded(40)))
-      grind.outcome(jobs, handle) |> should.equal(Ok(grind.Succeeded(40)))
-      grind.cancel(jobs, handle)
-      |> should.equal(Ok(grind.AlreadyFinished(job.Succeeded)))
-      only_attempt(jobs, succeeding.queue, job.Succeeded)
-    }
-  }
+  grind.await(jobs, handle, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Succeeded(40)))
+  grind.outcome(jobs, handle) |> should.equal(Ok(grind.Succeeded(40)))
+  grind.cancel(jobs, handle)
+  |> should.equal(Ok(grind.AlreadyFinished(job.Succeeded)))
+  only_attempt(jobs, succeeding.queue, job.Succeeded)
 }
 
 pub fn facade_refused_output_after_cancellation_is_runtime_failed_test() -> Nil {
-  case env.queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let running = process.new_subject()
-      let refusing =
-        worker.new(
-          support.unique("cancel.refused"),
-          input: support.int_codec(),
-          output: worker.codec(fn(_) { Error("output refused") }, decode.int),
-          perform: fn(n) {
-            wait_for_release(running)
-            Ok(n)
-          },
-        )
-        |> worker.with_queue(support.unique("cancel-refused"))
-      use jobs <- support.with_runtime(url, grind.with_worker(_, refusing))
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(refusing, 5))
-      cancel_while_running(jobs, handle, running)
+  use url <- with_url(env.queue_database_url())
+  let running = process.new_subject()
+  let refusing =
+    worker.new(
+      support.unique("cancel.refused"),
+      input: support.int_codec(),
+      output: worker.codec(fn(_) { Error("output refused") }, decode.int),
+      perform: fn(n) {
+        wait_for_release(running)
+        Ok(n)
+      },
+    )
+    |> worker.with_queue(support.unique("cancel-refused"))
+  use jobs <- support.with_runtime(url, grind.with_worker(_, refusing))
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job.new(refusing, 5))
+  cancel_while_running(jobs, handle, running)
 
-      let refused =
-        grind.Failed(
-          grind.RuntimeFailure,
-          None,
-          "output codec rejected the handler's output: output refused",
-        )
-      grind.await(jobs, handle, within: duration.seconds(10))
-      |> should.equal(Ok(refused))
-      grind.outcome(jobs, handle) |> should.equal(Ok(refused))
-      grind.cancel(jobs, handle)
-      |> should.equal(Ok(grind.AlreadyFinished(job.RuntimeFailed)))
-      only_attempt(jobs, refusing.queue, job.RuntimeFailed)
-    }
-  }
+  let refused =
+    grind.Failed(
+      grind.RuntimeFailure,
+      None,
+      "output codec rejected the handler's output: output refused",
+    )
+  grind.await(jobs, handle, within: duration.seconds(10))
+  |> should.equal(Ok(refused))
+  grind.outcome(jobs, handle) |> should.equal(Ok(refused))
+  grind.cancel(jobs, handle)
+  |> should.equal(Ok(grind.AlreadyFinished(job.RuntimeFailed)))
+  only_attempt(jobs, refusing.queue, job.RuntimeFailed)
 }
 
 pub fn facade_retryable_failure_after_cancellation_ends_cancelled_test() -> Nil {
-  case env.queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let running = process.new_subject()
-      let failing =
-        worker.new(
-          support.unique("cancel.retryable"),
-          input: support.int_codec(),
-          output: support.int_codec(),
-          perform: fn(n) {
-            wait_for_release(running)
-            Error(n)
-          },
-        )
-        |> worker.with_queue(support.unique("cancel-retryable"))
-        |> worker.with_max_attempts(5)
-      use jobs <- support.with_runtime(url, grind.with_worker(_, failing))
-      let assert Ok(grind.Inserted(handle)) =
-        grind.submit(jobs, job.new(failing, 6))
-      cancel_while_running(jobs, handle, running)
+  use url <- with_url(env.queue_database_url())
+  let running = process.new_subject()
+  let failing =
+    worker.new(
+      support.unique("cancel.retryable"),
+      input: support.int_codec(),
+      output: support.int_codec(),
+      perform: fn(n) {
+        wait_for_release(running)
+        Error(n)
+      },
+    )
+    |> worker.with_queue(support.unique("cancel-retryable"))
+    |> worker.with_max_attempts(5)
+  use jobs <- support.with_runtime(url, grind.with_worker(_, failing))
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job.new(failing, 6))
+  cancel_while_running(jobs, handle, running)
 
-      grind.await(jobs, handle, within: duration.seconds(10))
-      |> should.equal(Ok(grind.Cancelled("cancelled by caller")))
-      grind.outcome(jobs, handle)
-      |> should.equal(Ok(grind.Cancelled("cancelled by caller")))
-      grind.cancel(jobs, handle) |> should.equal(Ok(grind.AlreadyCancelled))
-      // The failure did not schedule a retry: the one attempt is the last.
-      only_attempt(jobs, failing.queue, job.Cancelled)
-    }
-  }
+  grind.await(jobs, handle, within: duration.seconds(10))
+  |> should.equal(Ok(grind.Cancelled("cancelled by caller")))
+  grind.outcome(jobs, handle)
+  |> should.equal(Ok(grind.Cancelled("cancelled by caller")))
+  grind.cancel(jobs, handle) |> should.equal(Ok(grind.AlreadyCancelled))
+  // The failure did not schedule a retry: the one attempt is the last.
+  only_attempt(jobs, failing.queue, job.Cancelled)
 }
 
 /// Tells the test the handler is running, then waits for it to be released.

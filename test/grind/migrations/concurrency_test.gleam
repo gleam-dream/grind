@@ -13,6 +13,7 @@ import grind/support/concurrency.{
 }
 import grind/support/env.{
   database_url, monotonic_ms, schema_concurrent_url, unique_test_run_id,
+  with_url,
 }
 import grind/support/migration_fixtures.{
   latest_migration, schema_marker_max_version,
@@ -26,13 +27,7 @@ import pog
 /// observer holds the same advisory lock key `migrate` itself uses, so both
 /// callers are provably still queued behind it when this test releases it.
 pub fn postgres_migrate_concurrent_migrators_both_apply_once_test() {
-  case schema_concurrent_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_concurrent_migrators_test(database_url)
-  }
-}
-
-fn run_concurrent_migrators_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_concurrent_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -108,13 +103,7 @@ fn run_concurrent_migrators_test(database_url: String) -> Nil {
 /// every single run — not merely "usually", the way the original
 /// best-effort race could only ever claim.
 pub fn postgres_migrate_concurrent_first_time_schema_creation_both_succeed_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_concurrent_schema_creation_test(database_url)
-  }
-}
-
-fn run_concurrent_schema_creation_test(base_url: String) -> Nil {
+  use base_url <- with_url(database_url())
   let schema = "grind_concurrent_schema_" <> int.to_string(unique_test_run_id())
   let assert Ok(validated_a) =
     postgres.settings(base_url)
@@ -249,13 +238,7 @@ fn synthetic_v15_slow_migration() -> migrations.Migration {
 }
 
 pub fn postgres_migration_deadline_long_step_succeeds_test() {
-  case migration_deadline_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_migration_deadline_long_step_test(database_url)
-  }
-}
-
-fn run_migration_deadline_long_step_test(database_url: String) -> Nil {
+  use database_url <- with_url(migration_deadline_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_migration_deadline(9000)
@@ -303,13 +286,6 @@ fn migration_lock_timeout_probe_column_exists(
   exists
 }
 
-pub fn postgres_migration_step_lock_timeout_returns_lock_unavailable_test() {
-  case migration_lock_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_migration_step_lock_timeout_test(database_url)
-  }
-}
-
 /// A migration step's own DDL/DML now runs under a constant, transaction-
 /// local `lock_timeout` (2000ms, set right after the advisory lock):
 /// PostgreSQL's own `55P03 lock_not_available` becomes the typed, retry-safe
@@ -330,7 +306,8 @@ pub fn postgres_migration_step_lock_timeout_returns_lock_unavailable_test() {
 /// `main_database`'s 3500ms `migration_deadline_ms` force-closes the
 /// connection, reporting `MigrationCommitUnknown(13)` instead — confirmed
 /// empirically.
-fn run_migration_step_lock_timeout_test(database_url: String) -> Nil {
+pub fn postgres_migration_step_lock_timeout_returns_lock_unavailable_test() {
+  use database_url <- with_url(migration_lock_url())
   let assert Ok(main_validated) =
     postgres.settings(database_url)
     |> postgres.with_migration_deadline(3500)

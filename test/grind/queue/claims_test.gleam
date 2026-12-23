@@ -16,8 +16,9 @@ import grind/support/concurrency.{
   ClaimGateAcquired, ClaimGateReleased, ReleaseAttempt, spawn_lock_holder,
 }
 import grind/support/consumer.{manual_policy}
+import grind/support/database.{with_database}
 import grind/support/diagnostics
-import grind/support/env.{queue_database_url}
+import grind/support/env.{queue_database_url, with_url}
 import grind/support/lease_queries.{attempt_count_for}
 import grind/support/lock_wait.{await_claim_waiting_on_advisory}
 import grind/support/observers.{detach}
@@ -29,47 +30,14 @@ import grind/telemetry
 import one_shot
 import pog
 
-pub fn postgres_known_worker_start_failure_releases_unstarted_claim_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_worker_start_failure_test(database_url)
-  }
-}
-
-pub fn postgres_temporary_worker_death_quarantines_without_replay_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_temporary_worker_death_test(database_url)
-  }
-}
-
-pub fn postgres_independent_consumers_compete_for_one_live_claim_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_independent_consumer_claim_test(database_url)
-  }
-}
-
 pub fn postgres_overlapping_claim_transactions_respect_skip_locked_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_overlapping_claim_test(database_url)
-  }
+  use database_url <- with_url(queue_database_url())
+  run_overlapping_claim_test(database_url)
 }
 
 pub fn postgres_dead_idle_worker_is_released_before_activation_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_dead_idle_worker_test(database_url)
-  }
-}
-
-fn run_dead_idle_worker_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec("dead-idle-input-v1", worker.infallible(json.int), decode.int)
   let assert Ok(output_codec) =
@@ -114,14 +82,6 @@ fn run_dead_idle_worker_test(database_url: String) -> Nil {
   process.receive(invoked, within: 1000) |> should.equal(Ok(WorkerInvoked))
 }
 
-pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_automatic_fill_yields_to_shutdown_between_claims_test(database_url)
-  }
-}
-
 /// A `BeginShutdown` sent while one automatic claim statement is in flight
 /// is handled before this coordinator starts another claim statement, even
 /// though a backlog (`job_count`, above `maximum_concurrency`) is still
@@ -134,14 +94,9 @@ pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
 /// blocked claim. Releasing the lock lets that statement finish: the rows it
 /// claimed, one per free slot, run to completion, and the slots they free
 /// are not refilled because the shutdown was handled first.
-fn run_automatic_fill_yields_to_shutdown_between_claims_test(
-  database_url: String,
-) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_automatic_fill_yields_to_shutdown_between_claims_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "fill-yield-shutdown-input-v1",
@@ -270,7 +225,8 @@ fn count_non_queued_in_queue(
   })
 }
 
-fn run_independent_consumer_claim_test(database_url: String) -> Nil {
+pub fn postgres_independent_consumers_compete_for_one_live_claim_test() {
+  use database_url <- with_url(queue_database_url())
   let assert Ok(settings_a) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(settings_b) =
@@ -468,12 +424,9 @@ fn run_overlapping_claim_test(database_url: String) -> Nil {
   postgres.state(database_a, handle) |> should.equal(Ok(job.Succeeded))
 }
 
-fn run_temporary_worker_death_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_temporary_worker_death_quarantines_without_replay_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "worker-death-input-v1",
@@ -558,12 +511,9 @@ fn run_temporary_worker_death_test(database_url: String) -> Nil {
   process.receive(invoked, within: 0) |> should.equal(Error(Nil))
 }
 
-fn run_worker_start_failure_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+pub fn postgres_known_worker_start_failure_releases_unstarted_claim_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let assert Ok(input_codec) =
     worker.codec(
       "start-failure-input-v1",

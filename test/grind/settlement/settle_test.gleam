@@ -18,7 +18,8 @@ import grind/internal/postgres
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/worker as definition
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/support/syncrep
 import grind/testing
 import grind/worker
@@ -27,7 +28,8 @@ import pog
 const lease_ms = 30_000
 
 pub fn postgres_declared_failure_commits_with_the_application_writes_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-fail")
   let notices = notices_table(database, name)
   let seen = process.new_subject()
@@ -63,7 +65,8 @@ pub fn postgres_declared_failure_commits_with_the_application_writes_test() {
 }
 
 pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-decline")
   let notices = notices_table(database, name)
   let agent =
@@ -102,7 +105,8 @@ pub fn postgres_retried_try_sees_its_count_and_can_decline_test() {
 /// same job writes again and confirms, and only its writes commit, with the
 /// decision.
 pub fn postgres_retried_try_commits_its_writes_once_with_the_decision_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-retry")
   let notices = notices_table(database, name)
   let agent =
@@ -138,7 +142,8 @@ pub fn postgres_retried_try_commits_its_writes_once_with_the_decision_test() {
 }
 
 pub fn postgres_crashing_function_is_a_failed_try_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-crash")
   let agent =
     agent_worker(name, fn(_transaction, _abandoned) { panic as "boom" })
@@ -152,7 +157,8 @@ pub fn postgres_crashing_function_is_a_failed_try_test() {
 }
 
 pub fn postgres_function_that_ends_its_transaction_is_a_failed_try_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-commit")
   let agent =
     agent_worker(name, fn(transaction, _abandoned) {
@@ -170,7 +176,8 @@ pub fn postgres_function_that_ends_its_transaction_is_a_failed_try_test() {
 }
 
 pub fn postgres_refused_decision_is_a_failed_try_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-refused")
   // The output codec rejects the confirmed value, so the resolution
   // protocol refuses it before any write.
@@ -206,7 +213,8 @@ pub fn postgres_refused_decision_is_a_failed_try_test() {
 }
 
 pub fn postgres_failure_without_an_error_codec_is_unrecorded_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-no-codec")
   let agent =
     worker.new(
@@ -231,7 +239,8 @@ pub fn postgres_failure_without_an_error_codec_is_unrecorded_test() {
 }
 
 pub fn postgres_replay_under_pending_cancellation_is_declined_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-cancelled")
   let notices = notices_table(database, name)
   let agent =
@@ -263,7 +272,8 @@ pub fn postgres_replay_under_pending_cancellation_is_declined_test() {
 }
 
 pub fn postgres_function_sees_why_the_attempt_was_abandoned_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-cause")
   let causes = process.new_subject()
   let agent =
@@ -305,7 +315,8 @@ pub fn postgres_function_sees_why_the_attempt_was_abandoned_test() {
 }
 
 pub fn postgres_replayed_job_abandoned_again_is_settled_again_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-again")
   let seen = process.new_subject()
   let agent =
@@ -336,7 +347,8 @@ pub fn postgres_replayed_job_abandoned_again_is_settled_again_test() {
 }
 
 pub fn postgres_concurrent_settlers_commit_one_decision_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-concurrent")
   let notices = notices_table(database, name)
   let entered = process.new_subject()
@@ -389,7 +401,8 @@ pub fn testing_abandoned_builds_what_a_settlement_receives_test() {
 }
 
 pub fn postgres_late_acknowledgement_cannot_contradict_the_settlement_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-late-ack")
   let agent =
     agent_worker(name, fn(_transaction, _abandoned) {
@@ -414,7 +427,8 @@ pub fn postgres_late_acknowledgement_cannot_contradict_the_settlement_test() {
 }
 
 pub fn postgres_operator_resolution_first_leaves_nothing_due_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-operator")
   let calls = process.new_subject()
   let agent =
@@ -443,7 +457,8 @@ pub fn postgres_operator_resolution_first_leaves_nothing_due_test() {
 }
 
 pub fn postgres_worker_without_settlement_is_never_taken_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-none")
   let plain =
     worker.new(
@@ -464,106 +479,94 @@ pub fn postgres_worker_without_settlement_is_never_taken_test() {
 }
 
 pub fn postgres_function_writes_under_the_application_search_path_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      // A pool shared with the application: Grind's statements run under
-      // its own schema, the application's under the session's search_path.
-      let schema = "settle_shared_" <> int.to_string(unique_test_run_id())
-      let assert Ok(config) =
-        pog.url_config(process.new_name("grind_settlement_shared"), url)
-      let assert Ok(validated) =
-        postgres.settings_from_config(config)
-        |> postgres.with_schema(schema)
-        |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      let name = queue_name("settle-shared")
-      let table = "notices_" <> string.replace(name, "-", "_")
-      let assert Ok(_) =
-        pog.query(
-          "CREATE TABLE public." <> table <> " (job_id bigint NOT NULL)",
-        )
-        |> pog.execute(on: postgres.connection(database))
-      let agent =
-        agent_worker(name, fn(transaction, abandoned) {
-          // Unqualified: resolves through the application's search_path.
-          case
-            pog.query("INSERT INTO " <> table <> " (job_id) VALUES ($1)")
-            |> pog.parameter(pog.int(abandonment.job_id(abandoned)))
-            |> pog.execute(on: transaction)
-          {
-            Ok(_) -> Ok(worker.ConfirmFailure("settled"))
-            Error(error) -> Error(string.inspect(error))
-          }
-        })
-      let assert Ok(handle) =
-        postgres.submit(database, name, agent, "read inbox")
-      let _ =
-        abandon_in(database, "\"" <> schema <> "\".grind_jobs", name, agent)
+  use url <- with_url(queue_database_url())
+  // A pool shared with the application: Grind's statements run under
+  // its own schema, the application's under the session's search_path.
+  let schema = "settle_shared_" <> int.to_string(unique_test_run_id())
+  let assert Ok(config) =
+    pog.url_config(process.new_name("grind_settlement_shared"), url)
+  let assert Ok(validated) =
+    postgres.settings_from_config(config)
+    |> postgres.with_schema(schema)
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let name = queue_name("settle-shared")
+  let table = "notices_" <> string.replace(name, "-", "_")
+  let assert Ok(_) =
+    pog.query("CREATE TABLE public." <> table <> " (job_id bigint NOT NULL)")
+    |> pog.execute(on: postgres.connection(database))
+  let agent =
+    agent_worker(name, fn(transaction, abandoned) {
+      // Unqualified: resolves through the application's search_path.
+      case
+        pog.query("INSERT INTO " <> table <> " (job_id) VALUES ($1)")
+        |> pog.parameter(pog.int(abandonment.job_id(abandoned)))
+        |> pog.execute(on: transaction)
+      {
+        Ok(_) -> Ok(worker.ConfirmFailure("settled"))
+        Error(error) -> Error(string.inspect(error))
+      }
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let _ = abandon_in(database, "\"" <> schema <> "\".grind_jobs", name, agent)
 
-      let assert Ok(settlement.Settled(job_id, job.BusinessFailed)) =
-        settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  let assert Ok(settlement.Settled(job_id, job.BusinessFailed)) =
+    settlement.settle_next(database, registry_of(name, agent), lease_ms)
 
-      job_id |> should.equal(job.id_value(handle))
-      count_notices(database, "public." <> table, job_id) |> should.equal(1)
-    }
-  }
+  job_id |> should.equal(job.id_value(handle))
+  count_notices(database, "public." <> table, job_id) |> should.equal(1)
 }
 
 pub fn postgres_hanging_function_is_ended_at_the_deadline_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let assert Ok(validated) =
-        postgres.settings(url)
-        |> postgres.with_statement_deadline(1500)
-        |> postgres.with_unique_lock_wait(100)
-        |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      let name = queue_name("settle-hang")
-      let agent =
-        agent_worker(name, fn(_transaction, _abandoned) {
-          process.sleep(60_000)
-          Ok(worker.ConfirmFailure("never"))
-        })
-      let assert Ok(handle) =
-        postgres.submit(database, name, agent, "read inbox")
-      let _ = abandon(database, name, agent)
+  use url <- with_url(queue_database_url())
+  let assert Ok(validated) =
+    postgres.settings(url)
+    |> postgres.with_statement_deadline(1500)
+    |> postgres.with_unique_lock_wait(100)
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let name = queue_name("settle-hang")
+  let agent =
+    agent_worker(name, fn(_transaction, _abandoned) {
+      process.sleep(60_000)
+      Ok(worker.ConfirmFailure("never"))
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let _ = abandon(database, name, agent)
 
-      let assert Ok(settlement.TryFailed(_, settlement.FunctionTimedOut)) =
-        settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  let assert Ok(settlement.TryFailed(_, settlement.FunctionTimedOut)) =
+    settlement.settle_next(database, registry_of(name, agent), lease_ms)
 
-      postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
-      // The killed try holds no lock on the job's row.
-      let assert Ok(_) =
-        pog.transaction(postgres.connection(database), fn(transaction) {
-          pog.query("SELECT id FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
-          |> pog.parameter(pog.int(job.id_value(handle)))
-          |> pog.execute(on: transaction)
-        })
-      // The settler outlived the try.
-      let assert Ok(_) =
-        postgres.resolve_uncertain(
-          database,
-          handle,
-          postgres.ResolutionRequest(
-            "after-hang-" <> name,
-            "operator",
-            "checked by hand",
-            postgres.ConfirmSuccess("done"),
-          ),
-        )
-      Nil
-    }
-  }
+  postgres.state(database, handle) |> should.equal(Ok(job.Uncertain))
+  // The killed try holds no lock on the job's row.
+  let assert Ok(_) =
+    pog.transaction(postgres.connection(database), fn(transaction) {
+      pog.query("SELECT id FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
+      |> pog.parameter(pog.int(job.id_value(handle)))
+      |> pog.execute(on: transaction)
+    })
+  // The settler outlived the try.
+  let assert Ok(_) =
+    postgres.resolve_uncertain(
+      database,
+      handle,
+      postgres.ResolutionRequest(
+        "after-hang-" <> name,
+        "operator",
+        "checked by hand",
+        postgres.ConfirmSuccess("done"),
+      ),
+    )
+  Nil
 }
 
 pub fn postgres_settler_start_marks_jobs_left_unmarked_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-recognise")
   let agent =
     agent_worker(name, fn(_transaction, _abandoned) {
@@ -599,52 +602,47 @@ pub fn postgres_settler_start_marks_jobs_left_unmarked_test() {
 }
 
 pub fn postgres_commit_cut_at_the_deadline_is_unknown_test() {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let assert Ok(validated) =
-        postgres.settings(url)
-        |> postgres.with_statement_deadline(1500)
-        |> postgres.with_unique_lock_wait(100)
-        |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      let name = queue_name("settle-commit-cut")
-      let agent =
-        agent_worker(name, fn(transaction, _abandoned) {
-          // This transaction's COMMIT waits for a standby that never
-          // exists, so its reply never arrives before the deadline.
-          let assert Ok(_) =
-            pog.query("SET LOCAL synchronous_commit = on")
-            |> pog.execute(on: transaction)
-          Ok(worker.ConfirmFailure("settled"))
-        })
-      let assert Ok(handle) =
-        postgres.submit(database, name, agent, "read inbox")
-      let _ = abandon(database, name, agent)
+  use url <- with_url(queue_database_url())
+  let assert Ok(validated) =
+    postgres.settings(url)
+    |> postgres.with_statement_deadline(1500)
+    |> postgres.with_unique_lock_wait(100)
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let assert Ok(Nil) = postgres.migrate(database)
+  let name = queue_name("settle-commit-cut")
+  let agent =
+    agent_worker(name, fn(transaction, _abandoned) {
+      // This transaction's COMMIT waits for a standby that never
+      // exists, so its reply never arrives before the deadline.
+      let assert Ok(_) =
+        pog.query("SET LOCAL synchronous_commit = on")
+        |> pog.execute(on: transaction)
+      Ok(worker.ConfirmFailure("settled"))
+    })
+  let assert Ok(handle) = postgres.submit(database, name, agent, "read inbox")
+  let _ = abandon(database, name, agent)
 
-      let assert Ok(settlement.CommitUnknown(job_id)) =
-        settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  let assert Ok(settlement.CommitUnknown(job_id)) =
+    settlement.settle_next(database, registry_of(name, agent), lease_ms)
 
-      job_id |> should.equal(job.id_value(handle))
-      let connection = postgres.connection(database)
-      let assert Ok(parked) =
-        syncrep.wait_for_syncrep_trigger_backend(connection, 200)
-      let _ = syncrep.terminate_backend(connection, parked)
-      let assert Ok(Nil) =
-        syncrep.wait_for_backend_gone(connection, parked, 500)
-      // The commit was written locally before it waited: the decision
-      // stands, and the next take finds nothing due.
-      postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
-      settlement.settle_next(database, registry_of(name, agent), lease_ms)
-      |> should.equal(Ok(settlement.NothingDue))
-    }
-  }
+  job_id |> should.equal(job.id_value(handle))
+  let connection = postgres.connection(database)
+  let assert Ok(parked) =
+    syncrep.wait_for_syncrep_trigger_backend(connection, 200)
+  let _ = syncrep.terminate_backend(connection, parked)
+  let assert Ok(Nil) = syncrep.wait_for_backend_gone(connection, parked, 500)
+  // The commit was written locally before it waited: the decision
+  // stands, and the next take finds nothing due.
+  postgres.state(database, handle) |> should.equal(Ok(job.BusinessFailed))
+  settlement.settle_next(database, registry_of(name, agent), lease_ms)
+  |> should.equal(Ok(settlement.NothingDue))
 }
 
 pub fn postgres_function_that_swallows_a_failed_statement_failed_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-aborted")
   let agent =
     agent_worker(name, fn(transaction, _abandoned) {
@@ -663,7 +661,8 @@ pub fn postgres_function_that_swallows_a_failed_statement_failed_test() {
 }
 
 pub fn postgres_a_job_taken_in_this_round_is_not_taken_again_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-once")
   let agent =
     agent_worker(name, fn(_transaction, _abandoned) { Error("not yet") })
@@ -684,7 +683,8 @@ pub fn postgres_a_job_taken_in_this_round_is_not_taken_again_test() {
 }
 
 pub fn postgres_settled_try_leaves_no_message_behind_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("settle-mailbox")
   let agent =
     agent_worker(name, fn(_transaction, _abandoned) {
@@ -705,19 +705,6 @@ pub fn postgres_settled_try_leaves_no_message_behind_test() {
 fn message_queue_len() -> Int
 
 // -- Support -----------------------------------------------------------------
-
-fn with_database(run: fn(postgres.Database) -> Nil) -> Nil {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let assert Ok(validated) = postgres.settings(url) |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      run(database)
-    }
-  }
-}
 
 fn queue_name(prefix: String) -> String {
   prefix <> "-" <> int.to_string(unique_test_run_id())

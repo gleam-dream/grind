@@ -6,17 +6,11 @@ import gleeunit/should
 import grind/internal/job
 import grind/internal/postgres
 import grind/internal/worker
-import grind/support/env.{database_url}
+import grind/support/env.{database_url, with_url}
 import pog
 
 pub fn postgres_admission_round_trips_typed_arguments_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_postgres_admission_test(database_url)
-  }
-}
-
-fn run_postgres_admission_test(database_url: String) -> Nil {
+  use database_url <- with_url(database_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)

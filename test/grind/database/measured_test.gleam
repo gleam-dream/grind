@@ -5,7 +5,7 @@ import gleam/otp/static_supervisor
 import gleeunit/should
 import grind/internal/pool
 import grind/internal/store
-import grind/support/env.{database_url}
+import grind/support/env.{database_url, with_url}
 import pog
 
 type Counter
@@ -175,31 +175,27 @@ pub fn postgres_measured_checkout_counts_stale_candidates_without_retrying_work_
 }
 
 fn with_pool(deadline_ms: Int, run: fn(pog.Connection) -> Nil) -> Nil {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let name = process.new_name("grind_measured_checkout_probe")
-      let assert Ok(config) = pog.url_config(name, url)
-      // Let the test's explicit release settle contention. This does not
-      // change Grind's deadline or pgo's checkout implementation.
-      let config =
-        pog.Config(
-          ..config,
-          pool_size: 1,
-          idle_interval: 60_000,
-          queue_target: 10_000,
-          queue_interval: 10_000,
-        )
-      let root =
-        static_supervisor.new(static_supervisor.OneForOne)
-        |> static_supervisor.add(pool.supervised(config, deadline_ms))
-      let assert Ok(started) =
-        pool.start_unlinked(fn() { static_supervisor.start(root) })
-      use <- exception.defer(fn() { pool.abort_start(started.pid) })
-      let connection = pog.named_connection(name)
-      store.execute_safely(pog.query("SELECT 1"), on: connection)
-      |> should.be_ok()
-      run(connection)
-    }
-  }
+  use url <- with_url(database_url())
+  let name = process.new_name("grind_measured_checkout_probe")
+  let assert Ok(config) = pog.url_config(name, url)
+  // Let the test's explicit release settle contention. This does not
+  // change Grind's deadline or pgo's checkout implementation.
+  let config =
+    pog.Config(
+      ..config,
+      pool_size: 1,
+      idle_interval: 60_000,
+      queue_target: 10_000,
+      queue_interval: 10_000,
+    )
+  let root =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(pool.supervised(config, deadline_ms))
+  let assert Ok(started) =
+    pool.start_unlinked(fn() { static_supervisor.start(root) })
+  use <- exception.defer(fn() { pool.abort_start(started.pid) })
+  let connection = pog.named_connection(name)
+  store.execute_safely(pog.query("SELECT 1"), on: connection)
+  |> should.be_ok()
+  run(connection)
 }

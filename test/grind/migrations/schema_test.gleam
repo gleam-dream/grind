@@ -5,6 +5,7 @@ import gleam/string
 import gleeunit/should
 import grind/internal/migrations
 import grind/internal/postgres
+import grind/support/database.{with_database}
 import grind/support/env.{
   migration_collision_resolutions_url, migration_collision_submissions_url,
   schema_atomic_url, schema_bad_url, schema_fresh_url, schema_future_foreign_url,
@@ -12,7 +13,7 @@ import grind/support/env.{
   schema_missing_attempt_sequence_url, schema_missing_fk_url,
   schema_missing_jobs_url, schema_missing_migrations_url,
   schema_missing_resolutions_url, schema_missing_unique_submissions_url,
-  schema_mixed_case_url, schema_partial_url, schema_shape_url,
+  schema_mixed_case_url, schema_partial_url, schema_shape_url, with_url,
 }
 import grind/support/migration_fixtures.{
   apply_sql_statements, latest_migration, read_sql_statements_from_file,
@@ -20,21 +21,8 @@ import grind/support/migration_fixtures.{
 }
 import pog
 
-pub fn postgres_migration_rejects_incompatible_existing_schema_test() {
-  case schema_bad_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_incompatible_schema_test(database_url)
-  }
-}
-
 pub fn postgres_migration_installs_schema_v10_test() {
-  case schema_fresh_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_schema_v10_install_test(database_url)
-  }
-}
-
-fn run_schema_v10_install_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_fresh_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -145,13 +133,7 @@ fn run_schema_v10_install_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_migration_rejects_legacy_and_future_markers_test() {
-  case schema_markers_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_schema_marker_rejection_test(database_url)
-  }
-}
-
-fn run_schema_marker_rejection_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_markers_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -314,11 +296,7 @@ fn run_missing_schema_artifact_test(
   artifact: String,
   is_sequence: Bool,
 ) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let drop_statement = case is_sequence {
     True -> "DROP SEQUENCE " <> artifact
@@ -352,18 +330,8 @@ fn run_missing_schema_artifact_test(
 /// backstop were still
 /// in place.
 pub fn postgres_migration_missing_foreign_key_shape_detected_test() {
-  case schema_missing_fk_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_missing_foreign_key_test(database_url)
-  }
-}
-
-fn run_missing_foreign_key_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(schema_missing_fk_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let assert Ok(_) =
     pog.query(
@@ -384,10 +352,8 @@ fn run_missing_foreign_key_test(database_url: String) -> Nil {
 }
 
 pub fn postgres_migration_fresh_install_is_atomic_test() {
-  case schema_atomic_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_schema_atomic_install_test(database_url)
-  }
+  use database_url <- with_url(schema_atomic_url())
+  run_schema_atomic_install_test(database_url)
 }
 
 fn run_schema_atomic_install_test(database_url: String) -> Nil {
@@ -438,19 +404,8 @@ fn run_schema_atomic_install_test(database_url: String) -> Nil {
 /// `UnsupportedSchemaVersion(16)` regardless — the version check never
 /// reaches a shape check at all once `max > latest`.
 pub fn postgres_migration_future_version_precedes_shape_check_test() {
-  case schema_future_foreign_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) ->
-      run_future_version_with_foreign_objects_test(database_url)
-  }
-}
-
-fn run_future_version_with_foreign_objects_test(database_url: String) -> Nil {
-  let assert Ok(validated) =
-    postgres.settings(database_url) |> postgres.validate
-  let assert Ok(database) = postgres.start(validated)
-  use <- exception.defer(fn() { postgres.close(database) })
-  let assert Ok(Nil) = postgres.migrate(database)
+  use database_url <- with_url(schema_future_foreign_url())
+  use database <- with_database(database_url)
   let connection = postgres.connection(database)
   let assert Ok(_) =
     pog.query("DROP TABLE grind_unique_submissions")
@@ -471,13 +426,7 @@ fn run_future_version_with_foreign_objects_test(database_url: String) -> Nil {
 /// parameter `postgres.validate` sets from `postgres.with_schema`: the
 /// second `migrate` call must be a clean `Ok(Nil)` no-op.
 pub fn postgres_migration_quotes_mixed_case_schema_name_test() {
-  case schema_mixed_case_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_mixed_case_schema_test(database_url)
-  }
-}
-
-fn run_mixed_case_schema_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_mixed_case_url())
   let assert Ok(validated) =
     postgres.settings(database_url)
     |> postgres.with_schema("MixedCase")
@@ -604,13 +553,7 @@ fn drop_synthetic_v16_failure_trigger(connection: pog.Connection) -> Nil {
 /// that a second `migrate_with` call (fault removed) picks up exactly where
 /// the first left off.
 pub fn postgres_migrate_with_partial_failure_preserves_earlier_steps_test() {
-  case schema_partial_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_partial_failure_migration_test(database_url)
-  }
-}
-
-fn run_partial_failure_migration_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_partial_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -669,13 +612,7 @@ fn run_partial_failure_migration_test(database_url: String) -> Nil {
 /// synthetic v13 here since the real v11/v12 baseline's own equivalent case
 /// is already covered by `postgres_migration_refuses_missing_owned_artifacts_test`.
 pub fn postgres_migrate_detects_missing_relation_in_declared_shape_test() {
-  case schema_shape_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_missing_relation_shape_test(database_url)
-  }
-}
-
-fn run_missing_relation_shape_test(database_url: String) -> Nil {
+  use database_url <- with_url(schema_shape_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -700,10 +637,8 @@ fn run_missing_relation_shape_test(database_url: String) -> Nil {
 /// applied) — see `v12_statements`'s own doc comment, "Dropping
 /// `storage_owner`".
 pub fn postgres_migration_submission_collision_detected_test() {
-  case migration_collision_submissions_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_migration_submission_collision_test(database_url)
-  }
+  use database_url <- with_url(migration_collision_submissions_url())
+  run_migration_submission_collision_test(database_url)
 }
 
 fn run_migration_submission_collision_test(database_url: String) -> Nil {
@@ -758,13 +693,7 @@ fn run_migration_submission_collision_test(database_url: String) -> Nil {
 /// transaction fails, and rolls back, at whichever `DO` block it hits
 /// first).
 pub fn postgres_migration_resolution_collision_detected_test() {
-  case migration_collision_resolutions_url() {
-    Error(Nil) -> Nil
-    Ok(database_url) -> run_migration_resolution_collision_test(database_url)
-  }
-}
-
-fn run_migration_resolution_collision_test(database_url: String) -> Nil {
+  use database_url <- with_url(migration_collision_resolutions_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)
@@ -857,7 +786,8 @@ fn seed_legacy_submission(
   Nil
 }
 
-fn run_incompatible_schema_test(database_url: String) -> Nil {
+pub fn postgres_migration_rejects_incompatible_existing_schema_test() {
+  use database_url <- with_url(schema_bad_url())
   let assert Ok(validated) =
     postgres.settings(database_url) |> postgres.validate
   let assert Ok(database) = postgres.start(validated)

@@ -17,12 +17,14 @@ import grind/internal/job
 import grind/internal/postgres
 import grind/internal/registry
 import grind/support/consumer.{manual_policy}
-import grind/support/env.{queue_database_url, unique_test_run_id}
+import grind/support/database.{with_database}
+import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
 import grind/worker
 import pog
 
 pub fn postgres_lease_expiry_hold_writes_the_mark_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("mark-hold")
   let definition = int_worker(name, worker.HoldUncertain)
   let assert Ok(handle) = postgres.submit(database, name, definition, 1)
@@ -35,7 +37,8 @@ pub fn postgres_lease_expiry_hold_writes_the_mark_test() {
 }
 
 pub fn postgres_exhausted_replays_write_the_mark_of_the_last_attempt_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("mark-replay")
   let definition = int_worker(name, worker.ReplayAfterLeaseExpiry(1))
   let assert Ok(handle) = postgres.submit(database, name, definition, 1)
@@ -52,7 +55,8 @@ pub fn postgres_exhausted_replays_write_the_mark_of_the_last_attempt_test() {
 }
 
 pub fn postgres_handler_uncertain_writes_no_mark_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("mark-handler")
   let definition =
     worker.responding(
@@ -73,7 +77,8 @@ pub fn postgres_handler_uncertain_writes_no_mark_test() {
 }
 
 pub fn postgres_timeout_under_hold_uncertain_writes_the_mark_test() {
-  use database <- with_database()
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
   let name = queue_name("mark-timeout")
   let definition =
     worker.new(
@@ -99,19 +104,6 @@ pub fn postgres_timeout_under_hold_uncertain_writes_the_mark_test() {
 }
 
 // -- Support -----------------------------------------------------------------
-
-fn with_database(run: fn(postgres.Database) -> Nil) -> Nil {
-  case queue_database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let assert Ok(validated) = postgres.settings(url) |> postgres.validate
-      let assert Ok(database) = postgres.start(validated)
-      use <- exception.defer(fn() { postgres.close(database) })
-      let assert Ok(Nil) = postgres.migrate(database)
-      run(database)
-    }
-  }
-}
 
 fn queue_name(prefix: String) -> String {
   prefix <> "-" <> int.to_string(unique_test_run_id())

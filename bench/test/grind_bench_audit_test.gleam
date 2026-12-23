@@ -15,7 +15,7 @@
 //// `scripts/bench-smoke.sh` sets it and greps the marker file so a
 //// silently-skipped run cannot be mistaken for a passing one.
 
-import exception
+import bench_harness.{database_url, mark, schema_of, with_harness}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -28,7 +28,6 @@ import grind/internal/submission
 import grind/internal/unique
 import grind/internal/worker
 import grind/telemetry
-import grind_bench
 import grind_bench/audit
 import grind_bench/load/admission
 import grind_bench/load/observers
@@ -37,12 +36,6 @@ import pog
 import sinal
 import sinal/correlation
 import sinal/forwarder
-
-@external(erlang, "bench_test_env", "database_url")
-fn database_url() -> Result(String, Nil)
-
-@external(erlang, "bench_test_env", "mark")
-fn mark(name: String) -> Nil
 
 fn echo_worker(id: String) -> worker.Worker(Int, Int, Nil) {
   let assert Ok(input) =
@@ -160,64 +153,10 @@ fn int_str(value: Int) -> String {
   int.to_string(value)
 }
 
-/// A raw pog connection against Grind's own configured schema -- used only
-/// by this test file to seed/undo violations directly, never by production
-/// bench code (which only ever writes through `postgres.submit`/`preload`
-/// or reads through `grind_bench/audit`'s own read-only queries).
-fn grind_raw_connection(database: postgres.Database) -> pog.Connection {
-  postgres.connection(database)
-}
-
-type TestHarness {
-  TestHarness(database: postgres.Database, ledger: pog.Connection)
-}
-
-/// Every test using this harness closes `database` via `exception.defer`
-/// (see each call site) so pools do not accumulate across this module's own
-/// tests and exhaust the disposable cluster's `max_connections`, and drops
-/// its own fresh Grind schema (item 1) so repeated `gleam test` runs against
-/// a long-lived disposable database never accumulate `bench_jobs_*` schemas
-/// forever. Also resets the ledger (`bench_submissions`/`bench_effects`) so
-/// one test's own seeded rows can never be picked up by another test's
-/// audit query against the same shared `GRIND_BENCH_TEST_DATABASE_URL`
-/// database.
-fn setup(url: String) -> TestHarness {
-  let config =
-    grind_bench.default_config(url) |> grind_bench.with_grind_pool_size(2)
-  let assert Ok(ledger) = grind_bench.start_ledger_pool(config)
-  let assert Ok(Nil) = grind_bench.drop_stale_bench_schemas(ledger)
-  let assert Ok(settings) =
-    grind_bench.grind_settings(config) |> postgres.validate
-  let assert Ok(database) = postgres.start(settings)
-  let assert Ok(Nil) = postgres.migrate(database)
-  let assert Ok(Nil) = grind_bench.reset_ledger(ledger)
-  TestHarness(database:, ledger:)
-}
-
-fn schema_of(database: postgres.Database) -> String {
-  job.installation_schema(postgres.installation(database))
-}
-
-fn teardown(database: postgres.Database, ledger: pog.Connection) -> Nil {
-  let grind_schema = schema_of(database)
-  let _ = postgres.close(database)
-  let assert Ok(Nil) = grind_bench.drop_schema(ledger, grind_schema)
-  Nil
-}
-
 // -- I1a: MissingJobRows -----------------------------------------------------
 
 pub fn i1a_missing_job_rows_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i1a(url)
-  }
-}
-
-fn run_i1a(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let bogus_job_id = 999_999_001
 
@@ -241,16 +180,7 @@ fn run_i1a(url: String) -> Nil {
 // -- Item 2, bullet 3: ExtraJobRows -------------------------------------------
 
 pub fn extra_job_rows_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_extra_job_rows(url)
-  }
-}
-
-fn run_extra_job_rows(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
 
   // Seed: a real grind_jobs row admitted without a matching ledger record --
@@ -272,16 +202,7 @@ fn run_extra_job_rows(url: String) -> Nil {
 // -- Item 2, bullet 2: SubmissionCountMismatch --------------------------------
 
 pub fn submission_count_mismatch_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_submission_count_mismatch(url)
-  }
-}
-
-fn run_submission_count_mismatch(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let job_id = admit_job(database, "count")
   record_submission(ledger, job_id)
 
@@ -298,16 +219,7 @@ fn run_submission_count_mismatch(url: String) -> Nil {
 // -- I1b: NotSucceededWithExpectedOutput --------------------------------------
 
 pub fn i1b_not_succeeded_with_expected_output_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i1b(url)
-  }
-}
-
-fn run_i1b(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i1b")
   record_submission(ledger, job_id)
@@ -318,14 +230,14 @@ fn run_i1b(url: String) -> Nil {
   unfinished |> should.equal([job_id])
 
   // Still red: `succeeded` with the *wrong* output (not merely "terminal").
-  set_terminal(grind_raw_connection(database), job_id, "succeeded")
+  set_terminal(postgres.connection(database), job_id, "succeeded")
   let assert Ok(Error(audit.NotSucceededWithExpectedOutput(still_unfinished))) =
     audit.check_all_succeeded_with_expected_output(ledger, grind_schema)
   still_unfinished |> should.equal([job_id])
 
   // Undo: succeeded with the expected output, as a real healthy drain would
   // leave it.
-  set_succeeded_with_output(grind_raw_connection(database), job_id)
+  set_succeeded_with_output(postgres.connection(database), job_id)
   audit.check_all_succeeded_with_expected_output(ledger, grind_schema)
   |> should.equal(Ok(Ok(Nil)))
 
@@ -335,16 +247,7 @@ fn run_i1b(url: String) -> Nil {
 // -- I2: EffectCountMismatch --------------------------------------------------
 
 pub fn i2_effect_count_mismatch_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i2(url)
-  }
-}
-
-fn run_i2(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i2")
   record_submission(ledger, job_id)
@@ -370,16 +273,7 @@ fn run_i2(url: String) -> Nil {
 /// Item 4: I2 duplicate effects -- two delivered effects for a job the
 /// ledger never authorized a replay for.
 pub fn i2_duplicate_effects_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i2_duplicate_effects(url)
-  }
-}
-
-fn run_i2_duplicate_effects(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i2dup")
   record_submission(ledger, job_id)
@@ -418,20 +312,11 @@ fn run_i2_duplicate_effects(url: String) -> Nil {
 /// `grind_job_resolutions` recorded an `authorize_replay` decision for the
 /// job.
 pub fn i2_authorized_replay_expects_two_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i2_authorized_replay(url)
-  }
-}
-
-fn run_i2_authorized_replay(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i2replay")
   record_submission(ledger, job_id)
-  insert_authorized_replay_resolution(grind_raw_connection(database), job_id)
+  insert_authorized_replay_resolution(postgres.connection(database), job_id)
   raw_exec(
     ledger,
     "INSERT INTO bench_effects (bench_index, delivery_count, node) VALUES ("
@@ -460,27 +345,18 @@ fn run_i2_authorized_replay(url: String) -> Nil {
 // -- I3 (first half): UncertainJobsPresent -----------------------------------
 
 pub fn i3_uncertain_jobs_present_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i3(url)
-  }
-}
-
-fn run_i3(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i3")
   record_submission(ledger, job_id)
 
   // Seed: the job is uncertain -- a healthy run should never see this.
-  set_state(grind_raw_connection(database), job_id, "uncertain")
+  set_state(postgres.connection(database), job_id, "uncertain")
   audit.check_no_uncertain(ledger, grind_schema)
   |> should.equal(Ok(Error(audit.UncertainJobsPresent(1))))
 
   // Undo: back to queued.
-  set_state(grind_raw_connection(database), job_id, "queued")
+  set_state(postgres.connection(database), job_id, "queued")
   audit.check_no_uncertain(ledger, grind_schema) |> should.equal(Ok(Ok(Nil)))
 
   mark("bench-audit-i3-red-then-green-passed")
@@ -591,15 +467,7 @@ fn rejects_only(line: String, expected_lock_waits: List(String)) -> Nil {
 /// with the name computed for that key. A table lock holds the first one
 /// inside its transaction meanwhile.
 pub fn l4_expected_lock_waits_match_postgres_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_l4_expected_lock_waits(url)
-  }
-}
-
-fn run_l4_expected_lock_waits(url: String) -> Nil {
-  let TestHarness(database:, ledger:) = setup(url)
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let worker_def = echo_worker("bench-lock-waits")
   let assert Ok(key_codec) =
     worker.codec("lock-key-v1", worker.infallible(json.int), decode.int)
@@ -679,27 +547,18 @@ fn wait_for_advisory_lock_wait(
 // -- I4: ExecutingAfterDrain --------------------------------------------------
 
 pub fn i4_executing_after_drain_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i4(url)
-  }
-}
-
-fn run_i4(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i4")
   record_submission(ledger, job_id)
 
   // Seed: the job is still executing -- a real drain must never leave this.
-  set_state(grind_raw_connection(database), job_id, "executing")
+  set_state(postgres.connection(database), job_id, "executing")
   audit.check_no_executing_after_drain(ledger, grind_schema)
   |> should.equal(Ok(Error(audit.ExecutingAfterDrain(1))))
 
   // Undo: back to queued.
-  set_state(grind_raw_connection(database), job_id, "queued")
+  set_state(postgres.connection(database), job_id, "queued")
   audit.check_no_executing_after_drain(ledger, grind_schema)
   |> should.equal(Ok(Ok(Nil)))
 
@@ -709,20 +568,11 @@ fn run_i4(url: String) -> Nil {
 // -- I5, direction A: TerminalJobsMissingAck ----------------------------------
 
 pub fn i5_terminal_jobs_missing_ack_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i5_missing_ack(url)
-  }
-}
-
-fn run_i5_missing_ack(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i5missing")
   record_submission(ledger, job_id)
-  set_terminal(grind_raw_connection(database), job_id, "succeeded")
+  set_terminal(postgres.connection(database), job_id, "succeeded")
 
   // Seed: terminal job, zero acknowledgement receipts (pruning is off, so
   // this should never happen for a real committed terminal job).
@@ -734,7 +584,7 @@ fn run_i5_missing_ack(url: String) -> Nil {
   // have written. `decode(repeat('00', 32), 'hex')` is a plain 32-byte
   // zero-filled bytea satisfying `proposal_sha256`'s own length check --
   // pgcrypto is not required for this literal.
-  insert_ack(grind_raw_connection(database), job_id, 1, "succeeded", "a")
+  insert_ack(postgres.connection(database), job_id, 1, "succeeded", "a")
   audit.check_terminal_jobs_have_ack(ledger, grind_schema)
   |> should.equal(Ok(Ok(Nil)))
 
@@ -745,16 +595,7 @@ fn run_i5_missing_ack(url: String) -> Nil {
 /// acknowledgement exists for a job that is not (yet, or no longer) itself
 /// terminal.
 pub fn i5_ack_without_terminal_job_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i5_ack_without_terminal(url)
-  }
-}
-
-fn run_i5_ack_without_terminal(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i5orphan")
   record_submission(ledger, job_id)
@@ -762,13 +603,13 @@ fn run_i5_ack_without_terminal(url: String) -> Nil {
   // Seed: a committed terminal ack for a job that is still `queued` -- never
   // possible on a real ack-then-commit path, but exactly the shape a stale
   // or misattributed ack row would have.
-  insert_ack(grind_raw_connection(database), job_id, 1, "succeeded", "a")
+  insert_ack(postgres.connection(database), job_id, 1, "succeeded", "a")
   let assert Ok(Error(audit.AckWithoutTerminalJob(orphaned))) =
     audit.check_acks_have_terminal_job(ledger, grind_schema)
   orphaned |> should.equal([job_id])
 
   // Undo: the job actually reaches the acknowledged terminal state.
-  set_terminal(grind_raw_connection(database), job_id, "succeeded")
+  set_terminal(postgres.connection(database), job_id, "succeeded")
   audit.check_acks_have_terminal_job(ledger, grind_schema)
   |> should.equal(Ok(Ok(Nil)))
 
@@ -778,33 +619,24 @@ fn run_i5_ack_without_terminal(url: String) -> Nil {
 /// Item 4: I5 "duplicate ack" -- more than one committed terminal ack for
 /// the same job.
 pub fn i5_duplicate_terminal_ack_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i5_duplicate_ack(url)
-  }
-}
-
-fn run_i5_duplicate_ack(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i5dup")
   record_submission(ledger, job_id)
-  set_terminal(grind_raw_connection(database), job_id, "succeeded")
-  insert_ack(grind_raw_connection(database), job_id, 1, "succeeded", "a")
+  set_terminal(postgres.connection(database), job_id, "succeeded")
+  insert_ack(postgres.connection(database), job_id, 1, "succeeded", "a")
 
   // Seed: a second committed terminal ack for the same job (a different
   // attempt, so the unique constraint on (job_id, attempt_id, attempt_epoch)
   // still allows it -- exactly the shape a duplicated commit would have).
-  insert_ack(grind_raw_connection(database), job_id, 2, "succeeded", "b")
+  insert_ack(postgres.connection(database), job_id, 2, "succeeded", "b")
   let assert Ok(Error(audit.DuplicateTerminalAck(duplicated))) =
     audit.check_at_most_one_terminal_ack(ledger, grind_schema)
   duplicated |> should.equal([job_id])
 
   // Undo: remove the duplicate.
   raw_exec(
-    grind_raw_connection(database),
+    postgres.connection(database),
     "DELETE FROM grind_job_acknowledgements WHERE job_id = "
       <> int_str(job_id)
       <> " AND attempt_id = 2",
@@ -818,31 +650,22 @@ fn run_i5_duplicate_ack(url: String) -> Nil {
 /// Item 4: I5 "state mismatch" -- the job's committed terminal ack disagrees
 /// with the job's own current state.
 pub fn i5_ack_state_mismatch_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> run_i5_state_mismatch(url)
-  }
-}
-
-fn run_i5_state_mismatch(url: String) -> Nil {
-  let harness = setup(url)
-  let TestHarness(database:, ledger:) = harness
-  use <- exception.defer(fn() { teardown(database, ledger) })
+  use database, ledger <- with_harness(database_url())
   let grind_schema = schema_of(database)
   let job_id = admit_job(database, "i5mismatch")
   record_submission(ledger, job_id)
-  set_terminal(grind_raw_connection(database), job_id, "succeeded")
+  set_terminal(postgres.connection(database), job_id, "succeeded")
 
   // Seed: the ack claims a different terminal outcome than the job's own
   // current state.
-  insert_ack(grind_raw_connection(database), job_id, 1, "business_failed", "a")
+  insert_ack(postgres.connection(database), job_id, 1, "business_failed", "a")
   let assert Ok(Error(audit.AckStateMismatch(mismatched))) =
     audit.check_ack_state_matches_job(ledger, grind_schema)
   mismatched |> should.equal([job_id])
 
   // Undo: the ack agrees with the job's own current state.
   raw_exec(
-    grind_raw_connection(database),
+    postgres.connection(database),
     "UPDATE grind_job_acknowledgements SET committed_state = 'succeeded' WHERE job_id = "
       <> int_str(job_id),
   )
@@ -905,54 +728,48 @@ pub fn quarantine_and_forwarder_drop_counters_bumped_by_real_events_test() {
 /// The T2 audit must not turn incomplete jobs or mismatched receipts into
 /// a healthy result merely because their effects were written once.
 pub fn t2_final_classification_red_then_green_test() {
-  case database_url() {
-    Error(Nil) -> Nil
-    Ok(url) -> {
-      let TestHarness(database:, ledger:) = setup(url)
-      use <- exception.defer(fn() { teardown(database, ledger) })
-      let schema = schema_of(database)
-      let connection = postgres.connection(database)
-      let healthy = admit_job(database, "t2-healthy")
-      let slow = admit_job(database, "t2-slow")
-      record_submission(ledger, healthy)
-      record_submission(ledger, slow)
-      let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
-      a.valid |> should.be_false
-      b.valid |> should.be_false
-      raw_exec(
-        connection,
-        "UPDATE grind_jobs SET worker_id='bench-audit', worker_version='v1', attempt_id=1, attempt_epoch=0 WHERE id IN ("
-          <> int_str(healthy)
-          <> ","
-          <> int_str(slow)
-          <> ")",
-      )
-      set_succeeded_with_output(connection, healthy)
-      set_state(connection, slow, "uncertain")
-      // Missing healthy receipt remains invalid, while expected uncertainty
-      // is classified rather than excluded from the denominator.
-      let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
-      a.valid |> should.be_false
-      b.valid |> should.be_true
-      insert_ack(connection, healthy, 1, "succeeded", "t2")
-      let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
-      a.valid |> should.be_true
-      b.valid |> should.be_true
-      // A stale receipt for an uncertain target is inconsistent.
-      insert_ack(connection, slow, 1, "succeeded", "t2")
-      let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [slow])
-      b.valid |> should.be_false
-      raw_exec(
-        connection,
-        "DELETE FROM grind_job_acknowledgements WHERE job_id=" <> int_str(slow),
-      )
-      // Healthy uncertainty is never acceptable, even in the fault suite.
-      let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [])
-      b.valid |> should.be_false
-      set_state(connection, slow, "executing")
-      let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [slow])
-      b.valid |> should.be_false
-      mark("bench-audit-t2-final-classification-passed")
-    }
-  }
+  use database, ledger <- with_harness(database_url())
+  let schema = schema_of(database)
+  let connection = postgres.connection(database)
+  let healthy = admit_job(database, "t2-healthy")
+  let slow = admit_job(database, "t2-slow")
+  record_submission(ledger, healthy)
+  record_submission(ledger, slow)
+  let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
+  a.valid |> should.be_false
+  b.valid |> should.be_false
+  raw_exec(
+    connection,
+    "UPDATE grind_jobs SET worker_id='bench-audit', worker_version='v1', attempt_id=1, attempt_epoch=0 WHERE id IN ("
+      <> int_str(healthy)
+      <> ","
+      <> int_str(slow)
+      <> ")",
+  )
+  set_succeeded_with_output(connection, healthy)
+  set_state(connection, slow, "uncertain")
+  // Missing healthy receipt remains invalid, while expected uncertainty
+  // is classified rather than excluded from the denominator.
+  let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
+  a.valid |> should.be_false
+  b.valid |> should.be_true
+  insert_ack(connection, healthy, 1, "succeeded", "t2")
+  let assert Ok([a, b]) = audit.fault_completions(ledger, schema, [slow])
+  a.valid |> should.be_true
+  b.valid |> should.be_true
+  // A stale receipt for an uncertain target is inconsistent.
+  insert_ack(connection, slow, 1, "succeeded", "t2")
+  let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [slow])
+  b.valid |> should.be_false
+  raw_exec(
+    connection,
+    "DELETE FROM grind_job_acknowledgements WHERE job_id=" <> int_str(slow),
+  )
+  // Healthy uncertainty is never acceptable, even in the fault suite.
+  let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [])
+  b.valid |> should.be_false
+  set_state(connection, slow, "executing")
+  let assert Ok([_, b]) = audit.fault_completions(ledger, schema, [slow])
+  b.valid |> should.be_false
+  mark("bench-audit-t2-final-classification-passed")
 }
