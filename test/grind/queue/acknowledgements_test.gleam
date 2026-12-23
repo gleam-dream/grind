@@ -246,6 +246,53 @@ fn run_ack_committed_reply_lost_with_store_unavailable_test(
   }
 }
 
+/// A lost reply leads to a receipt lookup. A receipt that holds another
+/// proposal answers it: the command conflicts, and its outcome is not unknown.
+pub fn a_lost_reply_with_another_proposals_receipt_is_a_conflict_test() {
+  use database_url <- with_url(queue_database_url())
+  use database <- with_database(database_url)
+  let connection = postgres.connection(database)
+  require_syncrep_cluster_configured(connection)
+  let queue_name = "ack-lost-conflict"
+  let definition =
+    int_string_worker("ack.lost.conflict", fn(value) {
+      Ok(int.to_string(value))
+    })
+  let assert Ok(workers) = registry.new(queue_name)
+  let assert Ok(workers) = registry.register(workers, definition)
+  let assert Ok(handle) = postgres.submit(database, queue_name, definition, 8)
+  let owner = "ack-lost-conflict-owner"
+  let assert Ok(Some(claimed)) =
+    attempt.claim_one(database, queue_name, workers, owner, 30_000)
+  let execution = attempt.execute_claim_inline(claimed).execution
+  let this_job = "NEW.job_id = " <> int.to_string(job.id_value(handle))
+  use <- exception.defer(install_trigger(
+    connection,
+    "grind_test_another_proposal",
+    when: "BEFORE INSERT",
+    on: "grind_job_acknowledgements",
+    run: "IF "
+      <> this_job
+      <> " THEN NEW.proposal_sha256 := sha256('another'::bytea); END IF;",
+  ))
+  use <- exception.defer(install_syncrep_reply_trigger(
+    connection,
+    "grind_test_syncrep_lost_conflict",
+    "grind_job_acknowledgements",
+    this_job,
+  ))
+
+  let reply = process.new_subject()
+  process.spawn_unlinked(fn() {
+    attempt.acknowledge(database, queue_name, owner, claimed, execution)
+    |> process.send(reply, _)
+  })
+  let assert Ok(backend_pid) = wait_for_syncrep_trigger_backend(connection, 300)
+  terminate_backend(connection, backend_pid) |> should.equal(True)
+  process.receive(reply, within: 10_000)
+  |> should.equal(Ok(Error(postgres.QueueAckCommandConflict)))
+}
+
 pub fn postgres_acknowledgement_persists_a_receipt_test() {
   use database_url <- with_url(queue_database_url())
   use database <- with_database(database_url)
