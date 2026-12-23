@@ -5,6 +5,7 @@
 //// `grind/internal/unique_admission` submodules. See
 //// the "Admission and uniqueness" design section for the full contract.
 
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
@@ -291,9 +292,12 @@ fn refusal_after_rollback(
           {
             Error(Nil) -> False
             Ok(row) ->
-              row.request_sha256 != request.request_sha256
-              || outcome_of_receipt(request.installation, request.worker, row)
-              == Error(Nil)
+              result.is_error(commit_of_receipt(
+                request.installation,
+                request.worker,
+                request.request_sha256,
+                row,
+              ))
           }
         })
       case refused {
@@ -318,15 +322,6 @@ fn reconcile_many(
         connection,
         unique_admission_request.pending_submission(request),
       )
-      |> result.map(fn(found) {
-        let #(outcome, committed_state) = found
-        Commit(
-          outcome:,
-          committed_state:,
-          available_at_unix_ms: None,
-          via_receipt_match: True,
-        )
-      })
     })
   // A receipt of another request under one of the batch's ids proves the
   // batch did not commit, since a committed batch wrote every receipt.
@@ -385,31 +380,13 @@ fn batch_body(
       {
         Error(Nil) -> Ok(#(found, [entry, ..fresh]))
         Ok(row) ->
-          case row.request_sha256 == request.request_sha256 {
-            False -> Error(submission.SubmissionConflict)
-            True ->
-              case
-                outcome_of_receipt(request.installation, request.worker, row)
-              {
-                Error(Nil) -> Error(submission.SubmissionConflict)
-                Ok(#(outcome, committed_state)) ->
-                  Ok(#(
-                    [
-                      #(
-                        index,
-                        Commit(
-                          outcome:,
-                          committed_state:,
-                          available_at_unix_ms: None,
-                          via_receipt_match: True,
-                        ),
-                      ),
-                      ..found
-                    ],
-                    fresh,
-                  ))
-              }
-          }
+          commit_of_receipt(
+            request.installation,
+            request.worker,
+            request.request_sha256,
+            row,
+          )
+          |> result.map(fn(commit) { #([#(index, commit), ..found], fresh) })
       }
     }),
   )
@@ -646,10 +623,8 @@ pub fn reconcile(
   submission.Admission(input, output, error),
   submission.SubmitError(input, output, error),
 ) {
-  case reconcile_from_receipt(connection, pending) {
-    Ok(#(outcome, _committed_state)) -> Ok(outcome)
-    Error(error) -> Error(error)
-  }
+  reconcile_from_receipt(connection, pending)
+  |> result.map(fn(commit) { commit.outcome })
 }
 
 /// Runs the admission transaction and classifies its result. Shared by
@@ -681,21 +656,10 @@ fn run(
     // the genuine outcome. See the "Admission and uniqueness" design section.
     Ok(Error(pog.TransactionRolledBack(submission.SubmissionConflict)))
     | Ok(Error(pog.TransactionQueryError(_))) ->
-      case
-        reconcile_from_receipt(
-          connection,
-          unique_admission_request.pending_submission(request),
-        )
-      {
-        Ok(#(outcome, committed_state)) ->
-          Ok(Commit(
-            outcome:,
-            committed_state:,
-            available_at_unix_ms: None,
-            via_receipt_match: True,
-          ))
-        Error(error) -> Error(error)
-      }
+      reconcile_from_receipt(
+        connection,
+        unique_admission_request.pending_submission(request),
+      )
     Ok(Error(pog.TransactionRolledBack(error))) -> Error(error)
   }
 }
@@ -704,7 +668,7 @@ fn reconcile_from_receipt(
   connection: pog.Connection,
   pending: submission.PendingSubmission(input, output, error),
 ) -> Result(
-  #(submission.Admission(input, output, error), job.State),
+  Commit(input, output, error),
   submission.SubmitError(input, output, error),
 ) {
   let worker_def = submission.pending_submission_worker(pending)
@@ -719,7 +683,7 @@ fn reconcile_from_receipt(
       request_sha256,
     )
   {
-    Ok(Some(outcome_with_state)) -> Ok(outcome_with_state)
+    Ok(Some(commit)) -> Ok(commit)
     // Conservative by construction: a failed lookup (the store could not be
     // reached to check) is indistinguishable from "no receipt yet" here, so
     // both report `CommitUnknown` rather than guessing — see `find_receipt`
@@ -842,13 +806,7 @@ fn transaction_body(
     request.request_sha256,
   ))
   case existing {
-    Some(#(outcome, committed_state)) ->
-      Ok(Commit(
-        outcome:,
-        committed_state:,
-        available_at_unix_ms: None,
-        via_receipt_match: True,
-      ))
+    Some(commit) -> Ok(commit)
     None -> admit_candidate(connection, request)
   }
 }
@@ -919,9 +877,8 @@ fn acquire_lock(
   Ok(Nil)
 }
 
-/// `Ok(None)` means no receipt yet; a fingerprint mismatch or an
-/// unrecognized `decision`/`observed_state` both fail closed as
-/// `SubmissionConflict`.
+/// `Ok(None)` means no receipt yet; see `commit_of_receipt` for the receipts
+/// it refuses.
 fn find_receipt(
   connection: pog.Connection,
   installation: job.Installation,
@@ -929,7 +886,7 @@ fn find_receipt(
   worker_def: Worker(input, output, error),
   request_sha256: BitArray,
 ) -> Result(
-  Option(#(submission.Admission(input, output, error), job.State)),
+  Option(Commit(input, output, error)),
   submission.SubmitError(input, output, error),
 ) {
   use returned <- result.try(
@@ -941,24 +898,32 @@ fn find_receipt(
   case returned.rows {
     [] -> Ok(None)
     [row] ->
-      case row.request_sha256 == request_sha256 {
-        False -> Error(submission.SubmissionConflict)
-        True ->
-          case outcome_of_receipt(installation, worker_def, row) {
-            Ok(outcome_with_state) -> Ok(Some(outcome_with_state))
-            Error(Nil) -> Error(submission.SubmissionConflict)
-          }
-      }
+      commit_of_receipt(installation, worker_def, request_sha256, row)
+      |> result.map(Some)
     _ -> Error(submission.SubmissionConflict)
   }
 }
 
-fn outcome_of_receipt(
+/// The admission a receipt proves. A receipt of another request, or one with
+/// an unrecognized `decision` or `observed_state`, is `SubmissionConflict`.
+/// The receipt does not hold `available_at`.
+fn commit_of_receipt(
   installation: job.Installation,
   worker_def: Worker(input, output, error),
+  request_sha256: BitArray,
   row: sql.FindReceiptRow,
-) -> Result(#(submission.Admission(input, output, error), job.State), Nil) {
-  use state <- result.try(job.state_of_stored(row.observed_state))
+) -> Result(
+  Commit(input, output, error),
+  submission.SubmitError(input, output, error),
+) {
+  use <- bool.guard(
+    when: row.request_sha256 != request_sha256,
+    return: Error(submission.SubmissionConflict),
+  )
+  use state <- result.try(
+    job.state_of_stored(row.observed_state)
+    |> result.replace_error(submission.SubmissionConflict),
+  )
   let conflict =
     submission.new_conflict(
       row.job_id,
@@ -967,21 +932,26 @@ fn outcome_of_receipt(
       row.worker_version,
       state,
     )
-  case row.decision {
+  use outcome <- result.map(case row.decision {
     "inserted" ->
-      Ok(#(
+      Ok(
         submission.Inserted(job.new_handle(
           row.job_id,
           installation,
           row.job_queue,
           worker_def,
         )),
-        state,
-      ))
-    "existing" -> Ok(#(submission.Existing(conflict), state))
-    "rescheduled" -> Ok(#(submission.Rescheduled(conflict), state))
-    _ -> Error(Nil)
-  }
+      )
+    "existing" -> Ok(submission.Existing(conflict))
+    "rescheduled" -> Ok(submission.Rescheduled(conflict))
+    _ -> Error(submission.SubmissionConflict)
+  })
+  Commit(
+    outcome:,
+    committed_state: state,
+    available_at_unix_ms: None,
+    via_receipt_match: True,
+  )
 }
 
 /// Candidate selection only ever runs for a `Some` policy; a `None`
