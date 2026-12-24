@@ -35,8 +35,9 @@
 %%     statement at all and is left idle-in-transaction holding whatever locks
 %%     the transaction already took; the client never receives a reply either.
 %%
-%%   - `{replace, With}`: send the triggering chunk with `With` in place of the
-%%     pattern, and go on.
+%%   - `{replace, With}`: send `With` in place of the pattern, and go on. While
+%%     this is armed, the relay keeps back the end of a chunk that can be the start
+%%     of the pattern, until the next chunk decides it.
 %%
 %% In the first two cases the relay keeps both sockets open and keeps relaying
 %% traffic in the unaffected direction — this is a true half-open fault, not
@@ -124,9 +125,12 @@ controller_loop(State) ->
         {register_relay, Pid} ->
             #{relays := Relays} = State,
             controller_loop(State#{relays => [Pid | Relays]});
-        {check, RelayPid, ConnId, LocalPort, Data} ->
+        {check, RelayPid, ConnId, LocalPort, Data, Unsent} ->
             #{mode := Mode, notify := Notify, used := Used} = State,
-            case (not Used) andalso trigger_matches(Mode, Data) of
+            case (not Used) andalso trigger_matches(Mode, Data, Unsent) of
+                {hold, Bytes} ->
+                    RelayPid ! {verdict, {hold, Bytes}},
+                    controller_loop(State);
                 {true, Action} ->
                     RelayPid ! {verdict, Action},
                     notify(Notify, ConnId, LocalPort),
@@ -150,6 +154,24 @@ notify({subject, Pid, Tag}, ConnId, LocalPort) ->
     Pid ! {Tag, {commit_seen, ConnId, LocalPort}},
     ok.
 
+trigger_matches({armed, {on_sql, Pattern}, {replace, With}}, _Data, Unsent) ->
+    case binary:match(Unsent, Pattern) of
+        nomatch -> {hold, begun(Unsent, Pattern, byte_size(Pattern) - 1)};
+        _ -> {true, {replace, Pattern, With}}
+    end;
+trigger_matches(Mode, Data, _Unsent) ->
+    trigger_matches(Mode, Data).
+
+%% How many bytes at the end of `Data` are the start of `Pattern`.
+begun(_Data, _Pattern, 0) ->
+    0;
+begun(Data, Pattern, Bytes) ->
+    Start = binary:part(Pattern, 0, Bytes),
+    case binary:longest_common_suffix([Data, Start]) of
+        Bytes -> Bytes;
+        _ -> begun(Data, Pattern, Bytes - 1)
+    end.
+
 trigger_matches(pass, _Data) ->
     false;
 trigger_matches({armed, on_commit, Action}, Data) ->
@@ -162,11 +184,7 @@ trigger_matches({armed, {on_sql, Pattern}, Action}, Data) ->
 match_pattern(Data, Pattern, Action) ->
     case binary:match(Data, Pattern) of
         nomatch -> false;
-        _ ->
-            case Action of
-                {replace, With} -> {true, {replace, Pattern, With}};
-                _ -> {true, Action}
-            end
+        _ -> {true, Action}
     end.
 
 %% ---------------------------------------------------------------------------
@@ -210,6 +228,7 @@ init_conn(ClientSock, Controller, UpstreamHost, UpstreamPort) ->
                 conn_id => ConnId,
                 local_port => LocalPort,
                 trailing => <<>>,
+                held => <<>>,
                 discard_client => false,
                 discard_server => false
             });
@@ -244,16 +263,19 @@ handle_client_data(S = #{discard_client := true}, _Data) ->
     %% True half-open: bytes are neither forwarded nor acknowledged, and the
     %% socket is never closed.
     S;
-handle_client_data(S, Data) ->
+handle_client_data(S0, Received) ->
     #{
         controller := Controller,
         conn_id := ConnId,
         local_port := LocalPort,
         trailing := Trailing,
+        held := Held,
         server := Srv
-    } = S,
+    } = S0,
+    S = S0#{held => <<>>},
+    Data = <<Held/binary, Received/binary>>,
     Combined = <<Trailing/binary, Data/binary>>,
-    Controller ! {check, self(), ConnId, LocalPort, Combined},
+    Controller ! {check, self(), ConnId, LocalPort, Combined, Data},
     Verdict =
         receive
             {verdict, V} -> V
@@ -267,6 +289,10 @@ handle_client_data(S, Data) ->
         drop_reply ->
             gen_tcp:send(Srv, Data),
             S#{trailing => NewTrailing, discard_server => true};
+        {hold, Bytes} ->
+            {Send, Hold} = split_binary(Data, byte_size(Data) - Bytes),
+            gen_tcp:send(Srv, Send),
+            S#{trailing => trailing_tail(<<Trailing/binary, Send/binary>>), held => Hold};
         {replace, Pattern, With} when byte_size(Pattern) =:= byte_size(With) ->
             gen_tcp:send(Srv, binary:replace(Data, Pattern, With)),
             S#{trailing => NewTrailing};
