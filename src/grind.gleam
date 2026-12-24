@@ -130,7 +130,8 @@ const default_max_age_ms = 604_800_000
 /// - `default_transaction_isolation`: `read committed`.
 /// - `idle_in_transaction_session_timeout`: twice the statement deadline.
 /// - `client_connection_check_interval`: 200 ms. PostgreSQL ends a running
-///   statement soon after its connection is closed.
+///   statement soon after its connection is closed. One that ends before
+///   PostgreSQL looks still commits, so its outcome is unknown.
 /// - `tcp_keepalives_idle` 5 s, `tcp_keepalives_interval` 2 s,
 ///   `tcp_keepalives_count` 3 and `tcp_user_timeout` 10 s. PostgreSQL ends a
 ///   session about 11 seconds after its host vanished. A network outage

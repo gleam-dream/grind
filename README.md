@@ -53,7 +53,7 @@ The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The s
 Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop. Grind does not notice that.
 
 - **Transaction mode does not work.** Grind's statements then run in the wrong schema, and its `search_path` reaches the application's queries.
-- **Session mode with `ignore_startup_parameters` alone is not safe.** Grind connects, but a claim, take or acknowledgement that nobody waits for keeps its locks and can commit.
+- **Session mode with `ignore_startup_parameters` alone is not safe.** Grind connects, but a claim, take or acknowledgement that nobody waits for keeps its locks until the statement ends, and can commit.
 - **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out a part, you lose a guard without a message.
 
 In PgBouncer:
@@ -79,6 +79,14 @@ ALTER ROLE app SET tcp_keepalives_interval = 2;
 ALTER ROLE app SET tcp_keepalives_count = 3;
 ALTER ROLE app SET tcp_user_timeout = 10000;
 ```
+
+PostgreSQL applies these settings when a session starts, and PgBouncer keeps its server sessions open. After the change, and before you start Grind, stop the clients that already use this role and send this on PgBouncer's admin console:
+
+```sql
+RECONNECT;
+```
+
+`RELOAD` does not replace the sessions. A client that stays connected keeps its old session until it disconnects. A restart of PgBouncer replaces all of them.
 
 Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, a start with another schema used `public` without an error.
 
