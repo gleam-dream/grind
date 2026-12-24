@@ -13,7 +13,7 @@ pub type Proxy
 /// What the proxy does to the first client -> server chunk that matches
 /// `Trigger`, once armed. One-shot: call `arm` again to re-arm.
 /// `Replace` puts text of the same length in place of an `OnSql` pattern, each
-/// time and without an event, until the next `arm`.
+/// time until the next `arm`, and sends `Relayed` after each chunk.
 pub type DropAction {
   /// Forward the triggering chunk to the real server (it genuinely executes),
   /// then silently discard every server -> client byte afterward.
@@ -47,6 +47,9 @@ pub type FaultMode {
 /// backend, letting a test find and terminate that exact backend.
 pub type ProxyEvent {
   CommitSeen(conn_id: Int, local_port: Int)
+  /// `Replace` read a chunk and sent it on, but for these last bytes, which can
+  /// be the start of the pattern.
+  Relayed(held: BitArray)
 }
 
 /// Starts a proxy listening on an ephemeral 127.0.0.1 port and forwarding to

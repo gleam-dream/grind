@@ -172,21 +172,26 @@ pub fn fault_proxy_pass_through_test() {
 }
 
 @external(erlang, "grind_fault_proxy_probe", "replaced")
-fn replaced(pattern: String, with: String, chunks: List(String)) -> String
+fn replaced(
+  pattern: String,
+  with: String,
+  chunks: List(String),
+) -> #(String, List(String))
 
 /// TCP can split a statement anywhere. The proxy replaces the whole pattern, or
-/// passes on what only began like it.
+/// passes on what only began like it. The last list is what it held after each
+/// chunk.
 pub fn fault_proxy_replaces_a_split_pattern_test() {
-  use #(chunks, received) <- list.each([
-    #(["a version b"], "a VERSION b"),
-    #(["a ver", "sion b"], "a VERSION b"),
-    #(["a v", "ers", "ion", " b"], "a VERSION b"),
-    #(["a ver", "b version"], "a verb VERSION"),
-    #(["a ver", "y b"], "a very b"),
-    #(["a version", " version"], "a VERSION VERSION"),
-    #(["versionver", "sion"], "VERSIONVERSION"),
+  use #(chunks, received, held) <- list.each([
+    #(["a version b"], "a VERSION b", [""]),
+    #(["a ver", "sion b"], "a VERSION b", ["ver", ""]),
+    #(["a v", "ers", "ion", " b"], "a VERSION b", ["v", "vers", "", ""]),
+    #(["a ver", "b version"], "a verb VERSION", ["ver", ""]),
+    #(["a ver", "y b"], "a very b", ["ver", ""]),
+    #(["a version", " version"], "a VERSION VERSION", ["", ""]),
+    #(["versionver", "sion"], "VERSIONVERSION", ["ver", ""]),
   ])
-  replaced("version", "VERSION", chunks) |> should.equal(received)
+  replaced("version", "VERSION", chunks) |> should.equal(#(received, held))
 }
 
 /// T1: `drop_reply` on a manual acknowledgement's own `COMMIT`. The request

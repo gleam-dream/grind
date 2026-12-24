@@ -38,6 +38,7 @@
 %%   - `{replace, With}`: send `With` in place of the pattern, on every
 %%     connection until the next `arm/3`. The relay keeps back the end of a chunk
 %%     that can be the start of the pattern, until the next chunk decides it.
+%%     After each chunk the subject of `arm/3` gets `{relayed, Kept}`.
 %%
 %% In the first two cases the relay keeps both sockets open and keeps relaying
 %% traffic in the unaffected direction — this is a true half-open fault, not
@@ -83,7 +84,7 @@ stop(Controller) ->
 %% arm(Controller, Mode, NotifySubject) -> nil
 %%   Mode: `pass` | `{armed, on_commit | on_begin | {on_sql, Pattern}, drop_reply | drop_request}`
 %%     (the shape `grind/fault_proxy.gleam`'s `FaultMode` compiles to).
-%%   NotifySubject: a `gleam/erlang/process.Subject` (or `undefined`) sent
+%%   NotifySubject: a `gleam/erlang/process.Subject` sent
 %%     `{commit_seen, ConnId, UpstreamLocalPort}` the moment the fault fires.
 %%     `UpstreamLocalPort` is this relay's own local port on its connection to
 %%     the real PostgreSQL server — exactly the value that shows up as
@@ -128,12 +129,12 @@ controller_loop(State) ->
         {check, RelayPid, ConnId, LocalPort, Data} ->
             #{mode := Mode, notify := Notify, used := Used} = State,
             case (not Used) andalso trigger_matches(Mode, Data) of
-                {replace, _, _} = Replace ->
-                    RelayPid ! {verdict, Replace},
+                {replace, Pattern, With} ->
+                    RelayPid ! {verdict, {replace, Pattern, With, Notify}},
                     controller_loop(State);
                 {true, Action} ->
                     RelayPid ! {verdict, Action},
-                    notify(Notify, ConnId, LocalPort),
+                    notify(Notify, {commit_seen, ConnId, LocalPort}),
                     controller_loop(State#{used => true});
                 false ->
                     RelayPid ! {verdict, pass},
@@ -148,10 +149,8 @@ controller_loop(State) ->
             exit(normal)
     end.
 
-notify(undefined, _ConnId, _LocalPort) ->
-    ok;
-notify({subject, Pid, Tag}, ConnId, LocalPort) ->
-    Pid ! {Tag, {commit_seen, ConnId, LocalPort}},
+notify({subject, Pid, Tag}, Event) ->
+    Pid ! {Tag, Event},
     ok.
 
 %% How many bytes at the end of `Data` are the start of `Pattern`.
@@ -283,12 +282,13 @@ handle_client_data(S0, Received) ->
         drop_reply ->
             gen_tcp:send(Srv, Data),
             S#{trailing => NewTrailing, discard_server => true};
-        {replace, Pattern, With} ->
+        {replace, Pattern, With, Notify} ->
             Parts = binary:split(Data, Pattern, [global]),
             Bytes = begun(lists:last(Parts), Pattern, byte_size(Pattern) - 1),
             Replaced = iolist_to_binary(lists:join(With, Parts)),
             {Send, Hold} = split_binary(Replaced, byte_size(Replaced) - Bytes),
             gen_tcp:send(Srv, Send),
+            notify(Notify, {relayed, Hold}),
             S#{trailing => trailing_tail(<<Trailing/binary, Send/binary>>), held => Hold};
         drop_request ->
             S#{trailing => NewTrailing, discard_client => true}
