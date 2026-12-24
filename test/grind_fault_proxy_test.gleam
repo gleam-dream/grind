@@ -183,7 +183,8 @@ pub fn fault_proxy_replaces_a_split_pattern_test() {
     #(["a v", "ers", "ion", " b"], "a VERSION b"),
     #(["a ver", "b version"], "a verb VERSION"),
     #(["a ver", "y b"], "a very b"),
-    #(["a version", " version"], "a VERSION version"),
+    #(["a version", " version"], "a VERSION VERSION"),
+    #(["versionver", "sion"], "VERSIONVERSION"),
   ])
   replaced("version", "VERSION", chunks) |> should.equal(received)
 }

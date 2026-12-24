@@ -25,7 +25,7 @@
 %% assumption a hard requirement.
 %%
 %% Fault actions, applied at most once per `arm/3` call (one-shot; call `arm/3`
-%% again to re-arm):
+%% again to re-arm), but for the last:
 %%   - `drop_reply`: forward the triggering chunk to the real server (so the
 %%     statement actually executes and PostgreSQL genuinely processes it), but
 %%     silently discard every subsequent server -> client byte for the rest of
@@ -35,9 +35,9 @@
 %%     statement at all and is left idle-in-transaction holding whatever locks
 %%     the transaction already took; the client never receives a reply either.
 %%
-%%   - `{replace, With}`: send `With` in place of the pattern, and go on. While
-%%     this is armed, the relay keeps back the end of a chunk that can be the start
-%%     of the pattern, until the next chunk decides it.
+%%   - `{replace, With}`: send `With` in place of the pattern, on every
+%%     connection until the next `arm/3`. The relay keeps back the end of a chunk
+%%     that can be the start of the pattern, until the next chunk decides it.
 %%
 %% In the first two cases the relay keeps both sockets open and keeps relaying
 %% traffic in the unaffected direction — this is a true half-open fault, not
@@ -125,11 +125,11 @@ controller_loop(State) ->
         {register_relay, Pid} ->
             #{relays := Relays} = State,
             controller_loop(State#{relays => [Pid | Relays]});
-        {check, RelayPid, ConnId, LocalPort, Data, Unsent} ->
+        {check, RelayPid, ConnId, LocalPort, Data} ->
             #{mode := Mode, notify := Notify, used := Used} = State,
-            case (not Used) andalso trigger_matches(Mode, Data, Unsent) of
-                {hold, Bytes} ->
-                    RelayPid ! {verdict, {hold, Bytes}},
+            case (not Used) andalso trigger_matches(Mode, Data) of
+                {replace, _, _} = Replace ->
+                    RelayPid ! {verdict, Replace},
                     controller_loop(State);
                 {true, Action} ->
                     RelayPid ! {verdict, Action},
@@ -154,14 +154,6 @@ notify({subject, Pid, Tag}, ConnId, LocalPort) ->
     Pid ! {Tag, {commit_seen, ConnId, LocalPort}},
     ok.
 
-trigger_matches({armed, {on_sql, Pattern}, {replace, With}}, _Data, Unsent) ->
-    case binary:match(Unsent, Pattern) of
-        nomatch -> {hold, begun(Unsent, Pattern, byte_size(Pattern) - 1)};
-        _ -> {true, {replace, Pattern, With}}
-    end;
-trigger_matches(Mode, Data, _Unsent) ->
-    trigger_matches(Mode, Data).
-
 %% How many bytes at the end of `Data` are the start of `Pattern`.
 begun(_Data, _Pattern, 0) ->
     0;
@@ -174,6 +166,8 @@ begun(Data, Pattern, Bytes) ->
 
 trigger_matches(pass, _Data) ->
     false;
+trigger_matches({armed, {on_sql, Pattern}, {replace, With}}, _Data) ->
+    {replace, Pattern, With};
 trigger_matches({armed, on_commit, Action}, Data) ->
     match_pattern(Data, <<0, "commit", 0>>, Action);
 trigger_matches({armed, on_begin, Action}, Data) ->
@@ -275,7 +269,7 @@ handle_client_data(S0, Received) ->
     S = S0#{held => <<>>},
     Data = <<Held/binary, Received/binary>>,
     Combined = <<Trailing/binary, Data/binary>>,
-    Controller ! {check, self(), ConnId, LocalPort, Combined, Data},
+    Controller ! {check, self(), ConnId, LocalPort, Combined},
     Verdict =
         receive
             {verdict, V} -> V
@@ -289,13 +283,13 @@ handle_client_data(S0, Received) ->
         drop_reply ->
             gen_tcp:send(Srv, Data),
             S#{trailing => NewTrailing, discard_server => true};
-        {hold, Bytes} ->
-            {Send, Hold} = split_binary(Data, byte_size(Data) - Bytes),
+        {replace, Pattern, With} ->
+            Parts = binary:split(Data, Pattern, [global]),
+            Bytes = begun(lists:last(Parts), Pattern, byte_size(Pattern) - 1),
+            Replaced = iolist_to_binary(lists:join(With, Parts)),
+            {Send, Hold} = split_binary(Replaced, byte_size(Replaced) - Bytes),
             gen_tcp:send(Srv, Send),
             S#{trailing => trailing_tail(<<Trailing/binary, Send/binary>>), held => Hold};
-        {replace, Pattern, With} when byte_size(Pattern) =:= byte_size(With) ->
-            gen_tcp:send(Srv, binary:replace(Data, Pattern, With)),
-            S#{trailing => NewTrailing};
         drop_request ->
             S#{trailing => NewTrailing, discard_client => true}
     end.

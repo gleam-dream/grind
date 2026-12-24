@@ -12,7 +12,8 @@ pub type Proxy
 
 /// What the proxy does to the first client -> server chunk that matches
 /// `Trigger`, once armed. One-shot: call `arm` again to re-arm.
-/// `Replace` puts text of the same length in place of an `OnSql` pattern.
+/// `Replace` puts text of the same length in place of an `OnSql` pattern, each
+/// time and without an event, until the next `arm`.
 pub type DropAction {
   /// Forward the triggering chunk to the real server (it genuinely executes),
   /// then silently discard every server -> client byte afterward.
