@@ -713,12 +713,18 @@ pub fn connection(grind: Grind) -> pog.Connection {
 /// How a `stop` ended.
 pub type StopOutcome {
   /// Every queue reported that it had no running job left within its grace.
-  /// A job lost earlier, when its queue's process crashed, is not counted;
-  /// its claim is recovered when its lease expires.
+  /// When a queue's process crashes, a job that it ran then, or that its
+  /// replacement started during the stop, is not counted; its claim is
+  /// recovered when its lease expires.
   StoppedCleanly
   /// These attempts were still running when their grace expired. Their
   /// claims are recovered when their leases expire.
   StoppedWithActiveWork(active_attempts: Int)
+  /// The runtime stopped, but a queue did not say what it was running, for
+  /// example because its process had crashed. At least this many attempts were
+  /// still running; there may have been more. Their claims are recovered when
+  /// their leases expire.
+  StoppedUnconfirmed(active_attempts: Int)
 }
 
 pub type StopError {
@@ -726,10 +732,11 @@ pub type StopError {
   NotStarted
   /// The runtime belongs to an application supervisor; stop it there.
   OwnedBySupervisor
-  /// The shutdown was not confirmed in time: a queue did not report whether
-  /// its jobs had finished, or the runtime's processes did not all stop.
-  /// Jobs may have been running; their claims are recovered when their
-  /// leases expire.
+  /// The runtime did not stop in time, so its processes may still run, and a
+  /// new runtime under this name may be refused. A queue's process that stays
+  /// blocked for longer than its grace can cause this, and so can a crash of
+  /// the runtime's top process during the stop. Jobs may have been running;
+  /// their claims are recovered when their leases expire.
   StopTimedOut
 }
 
@@ -764,14 +771,13 @@ pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
             | Error(Nil) -> Error(Nil)
           }
         })
-        |> result.all
-      case stop_supervisor(root), drained {
-        Error(Nil), _ | _, Error(Nil) -> Error(StopTimedOut)
-        Ok(_), Ok(active) ->
-          case int.sum(active) {
-            0 -> Ok(StoppedCleanly)
-            active -> Ok(StoppedWithActiveWork(active))
-          }
+      let #(counts, silent) = result.partition(drained)
+      case stop_supervisor(root), silent, int.sum(counts) {
+        // A top process that crashed did not wait for the processes under it.
+        Error(Nil), _, _ | Ok(False), [_, ..], _ -> Error(StopTimedOut)
+        Ok(_), [_, ..], active -> Ok(StoppedUnconfirmed(active))
+        Ok(_), [], 0 -> Ok(StoppedCleanly)
+        Ok(_), [], active -> Ok(StoppedWithActiveWork(active))
       }
     }
   }
