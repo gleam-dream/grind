@@ -23,7 +23,8 @@
 - Each claim passes over such jobs. On PostgreSQL 17, the search for the next ten jobs takes about 0.02 ms when none is in front, 1.5 ms with 10,000 in front, 17 ms with 100,000 and 260 ms with 1,000,000. A node that registers twenty contracts needs 3, 32 and 400 ms. An unknown worker version already had this kind of cost.
 - PostgreSQL must not estimate how many jobs match. It multiplies the shares of the five columns, although one version usually implies the others, so it expected almost no job, dropped the ordered index and sorted the whole backlog. The search then took 30 to 40 ms with 100,000 due jobs and 400 to 500 ms with 1,000,000. The comparison stands inside a `CASE`, which PostgreSQL does not look into. With `=` and `IS NULL` in place of `IS NOT DISTINCT FROM`, one worker is fast, but twenty workers that each have their own versions are not.
 - The event is normal during a deploy. Two services that register different workers on one queue report each other's jobs at all times.
-- A queue that is polled by hand has no settler and reports nothing.
+- The event does not find every such job. Jobs behind 1,000 other due jobs are not named, and a queue without a consumer has no settler and reports nothing.
+- A waiting job keeps its unique key, so a new submission with the same key gets the waiting job and nothing runs. The caller cancels it with the handle in that answer. A job whose handle is lost is cancelled through `grind.bind` with a stand-in worker of the same contract.
 
 ## Alternatives
 
