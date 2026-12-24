@@ -46,7 +46,7 @@ exception = ">= 2.1.1 and < 3.0.0"
 pog = ">= 4.1.0 and < 4.2.0"
 ```
 
-The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. The repository's development shell uses OTP 29 and PostgreSQL 17.
+The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. A pool whose connection parameters set `default_transaction_isolation` to another level than `read committed` is refused at start, because Grind needs that level and your own transactions would lose theirs. Ask for the level in each transaction that needs it, or use a separate pool. The repository's development shell uses OTP 29 and PostgreSQL 17.
 
 ### Behind a connection pooler
 

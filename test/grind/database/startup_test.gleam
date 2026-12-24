@@ -288,9 +288,78 @@ fn schema_exists(url: String, schema: String) -> Bool {
   returned.count == 1
 }
 
+/// Grind's `read committed` would silently replace the level that the application
+/// chose for its own transactions. So the start is refused before a pool opens.
+/// PostgreSQL takes the last of several values, and the parameter before
+/// `options`. pog sends the parameter that was set last first.
+pub fn another_isolation_level_of_the_pool_is_refused_test() {
+  use url <- with_url(database_url())
+  let name = "default_transaction_isolation"
+  let start = fn(host, parameters) {
+    let assert Ok(config) =
+      pog.url_config(process.new_name("startup_level"), url)
+    list.fold(parameters, config, fn(config, parameter: #(String, String)) {
+      pog.connection_parameter(config, parameter.0, parameter.1)
+    })
+    |> pog.host(host)
+    |> start_checked("public")
+  }
+
+  list.each(
+    [
+      #([#(name, "serializable")], "serializable"),
+      #(
+        [#(" Default_Transaction_Isolation ", " Repeatable Read ")],
+        "Repeatable Read",
+      ),
+      #([#(name, "serializable"), #(name, "read committed")], "serializable"),
+      #(
+        [
+          #(
+            "options",
+            "-c work_mem=8MB -c " <> name <> "=serializable -c a.b=c",
+          ),
+        ],
+        "serializable",
+      ),
+      #(
+        [#("options", "--default-transaction-isolation=repeatable\\ read")],
+        "repeatable read",
+      ),
+    ],
+    fn(refused) {
+      // Nothing listens on this host, so an attempt to connect has another error.
+      start("grind.invalid", refused.0)
+      |> should.equal(Error(
+        "grind: the runtime did not start: the connection parameters of the pool set default_transaction_isolation to \""
+        <> refused.1
+        <> "\", and Grind needs \"read committed\" on this pool. Ask for the level at the start of each of your transactions that needs it, with SET TRANSACTION ISOLATION LEVEL, or use a separate pool for them",
+      ))
+    },
+  )
+
+  let assert Ok(pog.Config(host:, ..) as config) =
+    pog.url_config(process.new_name("startup_level"), url)
+  let supervised =
+    pog.connection_parameter(config, name, "serializable")
+    |> grind.new
+    |> grind.supervised(process.new_name("startup_level_grind"))
+  let assert Error(actor.InitFailed(description)) = supervised.start()
+  string.contains(description, "to \"serializable\"") |> should.be_true
+
+  use accepted <- list.each([
+    [#(name, "Read Committed")],
+    [#(name, "read committed"), #(name, "serializable")],
+    [#("options", "-c " <> name <> "=read\\ committed -c work_mem=8MB")],
+    [#("options", "-c " <> name <> "=serializable"), #(name, "read committed")],
+    [#("options", "-c work_mem=8MB")],
+  ])
+  start(host, accepted) |> should.equal(Ok(Nil))
+}
+
 /// Grind's connection parameters reach the server, on the pool that it shares
 /// with the application and on the one that renews leases. The application's own
-/// values do not win.
+/// values do not win. `start` refuses another isolation level.
 pub fn the_parameters_of_grind_win_test() {
   use url <- with_url(database_url())
   let expected = [
@@ -305,13 +374,13 @@ pub fn the_parameters_of_grind_win_test() {
   let assert Ok(config) = pog.url_config(process.new_name("startup_own"), url)
   let own =
     list.fold(expected, config, fn(config, parameter) {
-      let own = case parameter.0 {
-        "default_transaction_isolation" -> "serializable"
-        _ -> "0"
+      case parameter.0 {
+        "default_transaction_isolation" -> config
+        name ->
+          config
+          |> pog.connection_parameter(name, "0")
+          |> pog.connection_parameter(string.uppercase(name), "0")
       }
-      config
-      |> pog.connection_parameter(parameter.0, own)
-      |> pog.connection_parameter(string.uppercase(parameter.0), own)
     })
   let assert Ok(validated) =
     postgres.settings_from_config(own)

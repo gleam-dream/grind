@@ -483,6 +483,55 @@ fn session_parameters(statement_deadline_ms: Int) -> List(#(String, String)) {
   ]
 }
 
+/// Says why Grind refuses the isolation level that the application chose for
+/// `pool`. Grind sets this parameter, so the application's own transactions would
+/// lose the level without a message.
+///
+/// PostgreSQL takes the last of several values, and the parameter before
+/// `options`. `options` escapes a space with a backslash, and a name there may
+/// have `-` for `_`.
+pub fn check_isolation(pool: pog.Config) -> Result(Nil, String) {
+  let setting = "default_transaction_isolation"
+  let last = fn(name) {
+    list.filter(pool.connection_parameters, fn(parameter) {
+      string.lowercase(string.trim(parameter.0)) == name
+    })
+    |> list.last
+    |> result.map(fn(parameter) { parameter.1 })
+  }
+  let in_options = fn(options) {
+    let options =
+      string.replace(options, "\\", "")
+      |> string.replace("-", "_")
+      |> string.lowercase
+    case string.split(options, setting <> "=") {
+      [_, ..values] ->
+        list.last(values)
+        |> result.try(fn(value) { list.first(string.split(value, " _")) })
+      [] -> Error(Nil)
+    }
+  }
+  let level =
+    last(setting)
+    |> result.lazy_or(fn() { result.try(last("options"), in_options) })
+    |> result.map(string.trim)
+  case level {
+    Error(Nil) -> Ok(Nil)
+    Ok(level) ->
+      case string.lowercase(level) {
+        "read committed" -> Ok(Nil)
+        _ ->
+          Error(
+            "the connection parameters of the pool set "
+            <> setting
+            <> " to \""
+            <> level
+            <> "\", and Grind needs \"read committed\" on this pool. Ask for the level at the start of each of your transactions that needs it, with SET TRANSACTION ISOLATION LEVEL, or use a separate pool for them",
+          )
+      }
+  }
+}
+
 /// Sets a connection parameter in place of the application's own. pog puts a new
 /// one first, and of two with one name PostgreSQL takes the last. It ignores the
 /// case of a name.

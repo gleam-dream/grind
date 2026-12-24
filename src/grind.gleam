@@ -125,9 +125,15 @@ const default_max_age_ms = 604_800_000
 /// does not print.
 ///
 /// Grind sets these connection parameters. They hold for the application's
-/// statements on this pool too, and replace a value that `pool` has for them:
+/// statements on this pool too, and replace a value that `pool` has for them,
+/// except for the first:
 ///
-/// - `default_transaction_isolation`: `read committed`.
+/// - `default_transaction_isolation`: `read committed`. When `pool` has another
+///   value, also in its `options` parameter, `start` answers `StartFailed` before
+///   it opens the pool: your own transactions would lose that level. Ask for it at
+///   the start of each transaction that needs it, or use a separate pool. A
+///   default of the role or the database (`ALTER ROLE ... SET`) is replaced and
+///   not refused.
 /// - `idle_in_transaction_session_timeout`: twice the statement deadline.
 /// - `client_connection_check_interval`: 200 ms. PostgreSQL ends a running
 ///   statement soon after its connection is closed. One that ends before
@@ -304,7 +310,8 @@ pub type ConfigError {
 }
 
 /// Checks a configuration without starting anything. `start` and
-/// `supervised` run the same checks.
+/// `supervised` run the same checks. They also refuse an isolation level that the
+/// pool sets (see `new`), which this function does not report.
 pub fn check(config: Config) -> Result(Nil, ConfigError) {
   use _ <- result.try(settings(config))
   use _ <- result.try(queue_plans(config))
@@ -514,7 +521,8 @@ pub type StartError {
   /// `with_startup_migration` was set and the migration failed.
   StartupMigrationFailed(MigrateError)
   /// The runtime's processes could not start, for example because another
-  /// runtime already uses this name or pool name. The description never
+  /// runtime already uses this name or pool name. Or the pool sets an isolation
+  /// level other than `read committed` (see `new`). The description never
   /// includes an exit reason, which could carry the pool configuration.
   StartFailed(description: String)
 }
@@ -543,6 +551,9 @@ pub fn start(
   )
   use plans <- result.try(
     queue_plans(config) |> result.map_error(InvalidConfig),
+  )
+  use Nil <- result.try(
+    postgres.check_isolation(config.pool()) |> result.map_error(StartFailed),
   )
   use Nil <- result.try(
     after_previous_incarnation(name, plans, config)
@@ -577,8 +588,13 @@ pub fn supervised(
   name: process.Name(Message),
 ) -> supervision.ChildSpecification(Grind) {
   let checked = {
-    use validated <- result.try(settings(config))
-    use plans <- result.try(queue_plans(config))
+    use validated <- result.try(
+      settings(config) |> result.map_error(describe_config_error),
+    )
+    use plans <- result.try(
+      queue_plans(config) |> result.map_error(describe_config_error),
+    )
+    use Nil <- result.try(postgres.check_isolation(config.pool()))
     runtime.record_pool(name, postgres.pool_name(validated))
     Ok(#(root_supervisor(config, validated, plans, name, True, None), plans))
   }
@@ -593,7 +609,7 @@ pub fn supervised(
               actor.Started(started.pid, runtime.Grind(name))
             })
         }
-      Error(error) -> Error(actor.InitFailed(describe_config_error(error)))
+      Error(description) -> Error(actor.InitFailed(description))
     }
   })
 }
