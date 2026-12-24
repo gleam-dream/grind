@@ -234,6 +234,24 @@ pub fn facade_start_fails_within_the_connect_timeout_test() {
   { monotonic_ms() - started_at < 10_000 } |> should.be_true
 }
 
+/// A server that refuses a connection parameter gives no connection, and the
+/// driver only logs why. The description names the parameter Grind adds that a
+/// server can refuse. The unknown one stands in for it here.
+pub fn facade_a_refused_parameter_is_named_test() {
+  use url <- with_url(queue_database_url())
+  let assert Error(error) =
+    pool_config(url)
+    |> pog.connection_parameter("no_such_parameter", "1")
+    |> grind.new
+    |> grind.with_connect_timeout(duration.milliseconds(500))
+    |> grind.start(process.new_name("lifecycle_refused"))
+
+  error |> should.equal(grind.Unavailable(pog.ConnectionUnavailable))
+  grind.describe_start_error(error)
+  |> string.contains("client_connection_check_interval")
+  |> should.be_true
+}
+
 pub fn facade_configuration_is_checked_with_typed_errors_test() {
   let assert Ok(pool) =
     pog.url_config(process.new_name("lifecycle_check"), "postgres://a@b/c")

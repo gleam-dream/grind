@@ -143,18 +143,20 @@ pub fn postgres_automatic_consumer_fills_only_available_slots_test() {
   let assert Ok(consumer) = queue.start(database, workers, policy)
   use <- exception.defer(fn() { queue.stop(consumer) })
 
-  let assert Ok(CapacityWorkerStarted(11, first_release)) =
+  // The two attempts start in parallel, so either can report first.
+  let assert Ok(CapacityWorkerStarted(one, first_release)) =
     process.receive(started, within: 5000)
   use <- exception.defer(fn() {
     process.send(first_release, ReleaseAttempt)
     Nil
   })
-  let assert Ok(CapacityWorkerStarted(12, second_release)) =
+  let assert Ok(CapacityWorkerStarted(other, second_release)) =
     process.receive(started, within: 5000)
   use <- exception.defer(fn() {
     process.send(second_release, ReleaseAttempt)
     Nil
   })
+  list.sort([one, other], int.compare) |> should.equal([11, 12])
   process.receive(started, within: 0) |> should.equal(Error(Nil))
   postgres.state(database, third_handle) |> should.equal(Ok(job.Queued))
 

@@ -468,7 +468,7 @@ pub fn with_abandonment(
 /// job's row locked, within the storage deadline:
 ///
 /// - Make only short database writes on `transaction`. Do not commit, roll
-///   back or change its session.
+///   back or change its session, `transaction_timeout` included.
 /// - `settle` may run more than once for one abandonment, even after it
 ///   returned a decision: a try that fails after it returns and before the
 ///   commit keeps none of its writes, follow-up jobs included, and is tried
@@ -582,8 +582,8 @@ pub fn with_settlement(
 ///   run but the committed one is rolled back, and an effect outside the
 ///   transaction is not. Submit a follow-up job with `grind.submit_in` for
 ///   anything else, such as a message or an event.
-/// - Do not commit, roll back or change the session. Grind refuses a
-///   transaction that `write` ended or replaced. A `COMMIT` inside `write`
+/// - Do not commit, roll back or change the session, `transaction_timeout`
+///   included. Grind refuses a transaction that `write` ended or replaced. A `COMMIT` inside `write`
 ///   keeps the writes made before it, the job does not end, and the next try
 ///   writes them again.
 /// - The job's row is locked first and yours after it. A transaction that

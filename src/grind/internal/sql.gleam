@@ -205,6 +205,116 @@ pub fn cancel_lock(
   |> pog.execute(db)
 }
 
+/// A row you get from running the `check_session` query
+/// defined in `./src/grind/internal/sql/check_session.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type CheckSessionRow {
+  CheckSessionRow(
+    database_oid: Int,
+    version: Int,
+    guarded: Bool,
+    current: String,
+    placed: Bool,
+  )
+}
+
+/// What the session of a new connection is: its database, the server's version,
+/// whether the server ends what Grind gives up, and whether the current schema is
+/// Grind's or Grind's does not exist yet.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn check_session(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(CheckSessionRow), pog.QueryError) {
+  let decoder = {
+    use database_oid <- decode.field(0, decode.int)
+    use version <- decode.field(1, decode.int)
+    use guarded <- decode.field(2, decode.bool)
+    use current <- decode.field(3, decode.string)
+    use placed <- decode.field(4, decode.bool)
+    decode.success(CheckSessionRow(
+      database_oid:,
+      version:,
+      guarded:,
+      current:,
+      placed:,
+    ))
+  }
+
+  "-- What the session of a new connection is: its database, the server's version,
+-- whether the server ends what Grind gives up, and whether the current schema is
+-- Grind's or Grind's does not exist yet.
+SELECT
+  oid::int4 AS database_oid,
+  current_setting('server_version_num')::int4 AS version,
+  current_setting('client_connection_check_interval') <> '0' AS guarded,
+  COALESCE(current_schema()::text, '') AS current,
+  COALESCE(
+    current_schema()::text = $1::text,
+    NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname::text = $1::text)
+  ) AS placed
+FROM pg_database WHERE datname = current_database()
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `enter_try` query
+/// defined in `./src/grind/internal/sql/enter_try.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type EnterTryRow {
+  EnterTryRow(search_path: String, transaction_timeout: String)
+}
+
+/// PostgreSQL starts to count when the limit goes from 0 to a value, and ignores a
+/// change of a limit that already counts: so a longer limit of the host is
+/// first switched off. A shorter one counts since BEGIN and stays.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn enter_try(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Int,
+) -> Result(pog.Returned(EnterTryRow), pog.QueryError) {
+  let decoder = {
+    use search_path <- decode.field(0, decode.string)
+    use transaction_timeout <- decode.field(1, decode.string)
+    decode.success(EnterTryRow(search_path:, transaction_timeout:))
+  }
+
+  "-- PostgreSQL starts to count when the limit goes from 0 to a value, and ignores a
+-- change of a limit that already counts: so a longer limit of the host is
+-- first switched off. A shorter one counts since BEGIN and stays.
+SELECT
+  set_config('search_path', $1, true) AS search_path,
+  CASE WHEN host.limit_ms BETWEEN 1 AND $2::int THEN 'kept'
+  ELSE set_config('transaction_timeout',
+    left(set_config('transaction_timeout', '0', true), 0) || $2::int, true)
+  END AS transaction_timeout
+FROM (
+  SELECT extract(epoch FROM current_setting('transaction_timeout')::interval) * 1000 AS limit_ms
+) AS host;
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `find_receipt` query
 /// defined in `./src/grind/internal/sql/find_receipt.sql`.
 ///

@@ -117,14 +117,42 @@ type Registration {
 const default_max_age_ms = 604_800_000
 
 /// A configuration that builds Grind's pool from the application's
-/// `pog.Config`, keeping its pool name, size and `search_path`. Grind adds
-/// two connection parameters: `READ COMMITTED` isolation, and an
-/// idle-in-transaction timeout of twice the statement deadline. Grind's own
+/// `pog.Config`, keeping its pool name, size and `search_path`. Grind's own
 /// statements run under its schema (`with_schema`), set for each storage
 /// call and restored before the connection returns to the pool, so the
 /// application's unqualified tables keep resolving through its own
 /// `search_path`. The configuration is held in a closure, so its password
 /// does not print.
+///
+/// Grind sets these connection parameters. They hold for the application's
+/// statements on this pool too, and replace a value that `pool` has for them,
+/// except for the first:
+///
+/// - `default_transaction_isolation`: `read committed`. When `pool` has another
+///   value, `start` answers `StartFailed` before it opens the pool: your own
+///   transactions would lose that level. Ask for it at the start of each
+///   transaction that needs it, or use a separate pool. The `options` parameter
+///   of `pool` may not contain this name at all, whatever the value and also
+///   inside another value, because Grind sets the parameter itself. A
+///   default of the role or the database (`ALTER ROLE ... SET`) is replaced and
+///   not refused.
+/// - `idle_in_transaction_session_timeout`: twice the statement deadline. A
+///   shorter one could end Grind's own work before Grind does. For a transaction
+///   of your own that needs a shorter one, use `SET LOCAL` in it.
+/// - `client_connection_check_interval`: 200 ms. PostgreSQL ends a running
+///   statement soon after its connection is closed. One that ends before
+///   PostgreSQL looks still commits, so its outcome is unknown.
+/// - `tcp_keepalives_idle` 5 s, `tcp_keepalives_interval` 2 s,
+///   `tcp_keepalives_count` 3 and `tcp_user_timeout` 10 s. PostgreSQL ends a
+///   session about 11 seconds after its host vanished. A network outage
+///   from about 7 seconds can therefore cost the pool its connections, and the
+///   statements and transactions that run on them. pog reports `QueryTimeout` at
+///   its own limit, 5 seconds by default, and what finished during the outage may
+///   have committed.
+///
+/// A pooler that drops these removes a guard. `start` notices some of that and
+/// refuses. The README has the setup for PgBouncer in session mode, and says what
+/// `start` cannot notice. Transaction mode does not work.
 pub fn new(pool: pog.Config) -> Config {
   Config(
     pool: fn() { pool },
@@ -286,7 +314,8 @@ pub type ConfigError {
 }
 
 /// Checks a configuration without starting anything. `start` and
-/// `supervised` run the same checks.
+/// `supervised` run the same checks. They also refuse an isolation level that the
+/// pool sets (see `new`), which this function does not report.
 pub fn check(config: Config) -> Result(Nil, ConfigError) {
   use _ <- result.try(settings(config))
   use _ <- result.try(queue_plans(config))
@@ -483,8 +512,10 @@ pub type Message =
 /// Why `start` failed.
 pub type StartError {
   InvalidConfig(ConfigError)
-  /// No connection could be made within the connect timeout, or the first
-  /// query failed.
+  /// No connection could be made within the connect timeout, the first query
+  /// failed, or the server is older than PostgreSQL 17. A server or a pooler that
+  /// refuses a connection parameter (see `new`) gives `ConnectionUnavailable`.
+  /// A session that `start` refuses is here too. `describe_start_error` says why.
   Unavailable(pog.QueryError)
   /// The runtime would start consumers, but the schema is at `found`
   /// (`None`: not installed), below the `required` version. Configure
@@ -494,7 +525,8 @@ pub type StartError {
   /// `with_startup_migration` was set and the migration failed.
   StartupMigrationFailed(MigrateError)
   /// The runtime's processes could not start, for example because another
-  /// runtime already uses this name or pool name. The description never
+  /// runtime already uses this name or pool name. Or the pool sets an isolation
+  /// level that Grind refuses (see `new`). The description never
   /// includes an exit reason, which could carry the pool configuration.
   StartFailed(description: String)
 }
@@ -507,6 +539,13 @@ pub fn named(name: process.Name(Message)) -> Grind {
 /// Starts a runtime that no supervisor owns, registered under `name`. Use
 /// `supervised` in an application; `start` suits scripts and tests. Stop it
 /// with `stop`.
+///
+/// Before it migrates or runs anything, Grind looks at one session of the shared
+/// pool and, on a node with consumers, at one opened as for renewing leases. It
+/// answers `Unavailable` when `client_connection_check_interval` is 0 there, or
+/// when the current schema is not the one of `with_schema`. A pooler that drops
+/// connection parameters can cause both. A role without USAGE on the schema
+/// causes the second, also on a direct connection.
 pub fn start(
   config: Config,
   name: process.Name(Message),
@@ -516,6 +555,9 @@ pub fn start(
   )
   use plans <- result.try(
     queue_plans(config) |> result.map_error(InvalidConfig),
+  )
+  use Nil <- result.try(
+    postgres.check_isolation(config.pool()) |> result.map_error(StartFailed),
   )
   use Nil <- result.try(
     after_previous_incarnation(name, plans, config)
@@ -550,8 +592,13 @@ pub fn supervised(
   name: process.Name(Message),
 ) -> supervision.ChildSpecification(Grind) {
   let checked = {
-    use validated <- result.try(settings(config))
-    use plans <- result.try(queue_plans(config))
+    use validated <- result.try(
+      settings(config) |> result.map_error(describe_config_error),
+    )
+    use plans <- result.try(
+      queue_plans(config) |> result.map_error(describe_config_error),
+    )
+    use Nil <- result.try(postgres.check_isolation(config.pool()))
     runtime.record_pool(name, postgres.pool_name(validated))
     Ok(#(root_supervisor(config, validated, plans, name, True, None), plans))
   }
@@ -566,7 +613,7 @@ pub fn supervised(
               actor.Started(started.pid, runtime.Grind(name))
             })
         }
-      Error(error) -> Error(actor.InitFailed(describe_config_error(error)))
+      Error(description) -> Error(actor.InitFailed(description))
     }
   })
 }
@@ -713,12 +760,18 @@ pub fn connection(grind: Grind) -> pog.Connection {
 /// How a `stop` ended.
 pub type StopOutcome {
   /// Every queue reported that it had no running job left within its grace.
-  /// A job lost earlier, when its queue's process crashed, is not counted;
-  /// its claim is recovered when its lease expires.
+  /// When a queue's process crashes, a job that it ran then, or that its
+  /// replacement started during the stop, is not counted; its claim is
+  /// recovered when its lease expires.
   StoppedCleanly
   /// These attempts were still running when their grace expired. Their
   /// claims are recovered when their leases expire.
   StoppedWithActiveWork(active_attempts: Int)
+  /// The runtime stopped, but a queue did not say what it was running, for
+  /// example because its process had crashed. At least this many attempts were
+  /// still running; there may have been more. Their claims are recovered when
+  /// their leases expire.
+  StoppedUnconfirmed(active_attempts: Int)
 }
 
 pub type StopError {
@@ -726,10 +779,11 @@ pub type StopError {
   NotStarted
   /// The runtime belongs to an application supervisor; stop it there.
   OwnedBySupervisor
-  /// The shutdown was not confirmed in time: a queue did not report whether
-  /// its jobs had finished, or the runtime's processes did not all stop.
-  /// Jobs may have been running; their claims are recovered when their
-  /// leases expire.
+  /// The runtime did not stop in time, so its processes may still run, and a
+  /// new runtime under this name may be refused. A queue's process that stays
+  /// blocked for longer than its grace can cause this, and so can a crash of
+  /// the runtime's top process during the stop. Jobs may have been running;
+  /// their claims are recovered when their leases expire.
   StopTimedOut
 }
 
@@ -764,14 +818,13 @@ pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
             | Error(Nil) -> Error(Nil)
           }
         })
-        |> result.all
-      case stop_supervisor(root), drained {
-        Error(Nil), _ | _, Error(Nil) -> Error(StopTimedOut)
-        Ok(_), Ok(active) ->
-          case int.sum(active) {
-            0 -> Ok(StoppedCleanly)
-            active -> Ok(StoppedWithActiveWork(active))
-          }
+      let #(counts, silent) = result.partition(drained)
+      case stop_supervisor(root), silent, int.sum(counts) {
+        // A top process that crashed did not wait for the processes under it.
+        Error(Nil), _, _ | Ok(False), [_, ..], _ -> Error(StopTimedOut)
+        Ok(_), [_, ..], active -> Ok(StoppedUnconfirmed(active))
+        Ok(_), [], 0 -> Ok(StoppedCleanly)
+        Ok(_), [], active -> Ok(StoppedWithActiveWork(active))
       }
     }
   }
@@ -1567,11 +1620,12 @@ pub fn describe_config_error(error: ConfigError) -> String {
   }
 }
 
+/// The reason as a text for a person. For a session that `start` refused, it names
+/// what is wrong, the probable cause and the README section.
 pub fn describe_start_error(error: StartError) -> String {
   case error {
     InvalidConfig(error) -> describe_config_error(error)
-    Unavailable(reason) ->
-      "grind: the database is unavailable: " <> string.inspect(reason)
+    Unavailable(reason) -> runtime.describe_unavailable(reason)
     SchemaNotMigrated(found:, required:) ->
       runtime.describe_schema_behind(found, required)
     StartupMigrationFailed(error) ->
