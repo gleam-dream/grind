@@ -48,6 +48,17 @@ pog = ">= 4.1.0 and < 4.2.0"
 
 The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. The repository's development shell uses OTP 29 and PostgreSQL 17.
 
+### Behind a connection pooler
+
+Grind sets these connection parameters, so that PostgreSQL ends what Grind has given up: `client_connection_check_interval`, `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count`, `tcp_user_timeout`, `idle_in_transaction_session_timeout` and `default_transaction_isolation`. It also sets `search_path` on the connection that renews leases, and on every connection when you start it from a URL. `grind.new` documents the values.
+
+PgBouncer refuses a connection with a parameter that it does not know, unless `ignore_startup_parameters` names it. Ignoring them lets Grind connect, but it silently removes the guard for claims, takes and acknowledgements: one that nobody waits for keeps its locks and can commit. Only the tries of settlements and endings keep a limit, because they set it themselves. So set the same values where the pooler's own connections get them:
+
+- Between the pooler and PostgreSQL, as settings of the role, for example `ALTER ROLE app SET client_connection_check_interval = '200ms'`. Do this for each parameter that the pooler ignores.
+- Between Grind and the pooler, with the pooler's own keepalive settings. In PgBouncer these are `tcp_keepalive`, `tcp_keepidle`, `tcp_keepintvl`, `tcp_keepcnt` and `tcp_user_timeout`.
+
+Do not ignore `search_path`: Grind's statements could then run in another schema. The pooler must also keep one server connection for a whole checkout, which PgBouncer does in session mode. We have not tested Grind behind a pooler.
+
 ## Quick start
 
 Define a worker, add Grind to the application's supervision tree, and submit through its registered name. This example uses application-owned `Email` values and simulates delivery by returning a message ID. The application supervisor owns startup, restart, and shutdown.

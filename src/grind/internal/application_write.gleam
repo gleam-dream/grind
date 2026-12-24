@@ -187,10 +187,15 @@ pub opaque type Open {
 /// parameter that pins the session. It has Grind's schema, also when an
 /// earlier function changed the session's.
 ///
-/// And PostgreSQL ends it, `COMMIT` included, one second after Grind kills a try
-/// with this deadline. The kill closes the connection, which the server sees
-/// within `client_connection_check_interval`; the limit is for a server that
-/// cannot see it. It must not come first: pgo 0.20 crashes the process of a
+/// And PostgreSQL ends it one second after Grind kills a try with this deadline.
+/// The kill closes the connection, which the server sees within
+/// `client_connection_check_interval`; the limit is for a server that cannot see
+/// it. The limit covers the deferred triggers of `COMMIT`. PostgreSQL then
+/// switches it off and writes the commit, and nothing limits a wait for the disk
+/// or for a synchronous standby. The job has then ended, and the try reports an
+/// unknown commit.
+///
+/// The limit must not come first: without TLS, pgo 0.20 crashes the process of a
 /// connection that the server closes, and after six of them in ten seconds it
 /// restarts every connection of the pool, the application's too.
 pub fn open(

@@ -322,12 +322,6 @@ fn schema_is_valid(schema: String) -> Bool {
   && !string.starts_with(schema, "pg_")
 }
 
-/// How often PostgreSQL looks, while a statement runs, whether Grind's
-/// connection is still there. Without it a statement goes on after Grind gave up,
-/// keeps its locks, and may commit (ADR-0026). A check only polls the socket, so the
-/// interval is short: a statement that ends before the next check still commits.
-const client_connection_check_interval_ms = 200
-
 /// The constant transaction-local `lock_timeout` (milliseconds) every
 /// migration step's own transaction sets, right after its advisory lock and
 /// before running that step's statements — never itself configurable
@@ -427,19 +421,8 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
         Error(Nil) -> Error(InvalidDatabaseUrl)
         Ok(config) -> {
           let config =
-            config
-            |> pog.connection_parameter(
-              name: "default_transaction_isolation",
-              value: "read committed",
-            )
-            |> pog.connection_parameter(
-              name: "idle_in_transaction_session_timeout",
-              value: int.to_string(2 * settings.statement_deadline_ms),
-            )
-            |> pog.connection_parameter(
-              name: "client_connection_check_interval",
-              value: int.to_string(client_connection_check_interval_ms),
-            )
+            session_parameters(settings.statement_deadline_ms)
+            |> list.fold(config, set_parameter)
           // A pool Grind owns alone (a URL source) pins every session's
           // `search_path` to exactly the schema. A pool built from the
           // application's `pog.Config` is shared with the application,
@@ -455,11 +438,7 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
           let search_path = quote_ident(settings.schema)
           let #(config, scoped_search_path) = case settings.source {
             FromUrl(..) -> #(
-              pog.connection_parameter(
-                config,
-                name: "search_path",
-                value: search_path,
-              ),
+              set_parameter(config, #("search_path", search_path)),
               None,
             )
             FromConfig(..) -> #(config, Some(search_path))
@@ -478,6 +457,44 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
         }
       }
   }
+}
+
+/// What Grind sets on each session, so that the server ends what Grind has given
+/// up (ADR-0026).
+fn session_parameters(statement_deadline_ms: Int) -> List(#(String, String)) {
+  [
+    #("default_transaction_isolation", "read committed"),
+    #(
+      "idle_in_transaction_session_timeout",
+      int.to_string(2 * statement_deadline_ms),
+    ),
+    // How often the server looks, while a statement runs, whether the connection
+    // is still there. A look only polls the socket, so the interval is short: a
+    // statement that ends before the next look still commits.
+    #("client_connection_check_interval", "200"),
+    // A host that vanished closes nothing, and the look then sees a connection.
+    // The server's system asks the host after 5 silent seconds, and gives the
+    // connection up after 3 questions without an answer, about 11 seconds in all.
+    #("tcp_keepalives_idle", "5"),
+    #("tcp_keepalives_interval", "2"),
+    #("tcp_keepalives_count", "3"),
+    // The same for a server that is sending a result. No other limit ends that.
+    #("tcp_user_timeout", "10000"),
+  ]
+}
+
+/// Sets a connection parameter in place of the application's own. pog puts a new
+/// one first, and of two with one name PostgreSQL takes the last. It ignores the
+/// case of a name.
+fn set_parameter(
+  config: pog.Config,
+  parameter: #(String, String),
+) -> pog.Config {
+  let others =
+    list.filter(config.connection_parameters, fn(other) {
+      string.lowercase(other.0) != parameter.0
+    })
+  pog.Config(..config, connection_parameters: [parameter, ..others])
 }
 
 /// The pool configuration before Grind's connection parameters. A URL source
@@ -894,17 +911,10 @@ pub fn renewal_pool_config(
   pool_name: process.Name(pog.Message),
 ) -> pog.Config {
   let Database(config:, schema:, ..) = database
-  let config = config()
   // The renewal pool is Grind's alone, so its sessions are pinned to the
   // schema outright, replacing any `search_path` the application gave.
-  let parameters =
-    list.filter(config.connection_parameters, fn(parameter) {
-      parameter.0 != "search_path"
-    })
-  pog.Config(..config, pool_name:, pool_size: 1, connection_parameters: [
-    #("search_path", quote_ident(schema)),
-    ..parameters
-  ])
+  pog.Config(..config(), pool_name:, pool_size: 1)
+  |> set_parameter(#("search_path", quote_ident(schema)))
 }
 
 pub type StorageError {

@@ -117,17 +117,28 @@ type Registration {
 const default_max_age_ms = 604_800_000
 
 /// A configuration that builds Grind's pool from the application's
-/// `pog.Config`, keeping its pool name, size and `search_path`. Grind adds
-/// three connection parameters: `READ COMMITTED` isolation, an
-/// idle-in-transaction timeout of twice the statement deadline, and
-/// `client_connection_check_interval`, with which PostgreSQL ends a running
-/// statement soon after its connection is gone. They hold for the application's
-/// statements on this pool too. Grind's own
+/// `pog.Config`, keeping its pool name, size and `search_path`. Grind's own
 /// statements run under its schema (`with_schema`), set for each storage
 /// call and restored before the connection returns to the pool, so the
 /// application's unqualified tables keep resolving through its own
 /// `search_path`. The configuration is held in a closure, so its password
 /// does not print.
+///
+/// Grind sets these connection parameters. They hold for the application's
+/// statements on this pool too, and replace a value that `pool` has for them:
+///
+/// - `default_transaction_isolation`: `read committed`.
+/// - `idle_in_transaction_session_timeout`: twice the statement deadline.
+/// - `client_connection_check_interval`: 200 ms. PostgreSQL ends a running
+///   statement soon after its connection is closed.
+/// - `tcp_keepalives_idle` 5 s, `tcp_keepalives_interval` 2 s,
+///   `tcp_keepalives_count` 3 and `tcp_user_timeout` 10 s. PostgreSQL ends a
+///   session about 11 seconds after its host vanished. A network outage of about
+///   10 seconds therefore costs the pool its connections, and the statements and
+///   transactions that run on them.
+///
+/// A pooler between Grind and PostgreSQL must pass these on. The README says what
+/// to do when it cannot.
 pub fn new(pool: pog.Config) -> Config {
   Config(
     pool: fn() { pool },
@@ -487,9 +498,8 @@ pub type Message =
 pub type StartError {
   InvalidConfig(ConfigError)
   /// No connection could be made within the connect timeout, the first query
-  /// failed, or the server is older than PostgreSQL 17. A server that refuses
-  /// `client_connection_check_interval` (see `new`) gives
-  /// `ConnectionUnavailable`.
+  /// failed, or the server is older than PostgreSQL 17. A server or a pooler that
+  /// refuses a connection parameter (see `new`) gives `ConnectionUnavailable`.
   Unavailable(pog.QueryError)
   /// The runtime would start consumers, but the schema is at `found`
   /// (`None`: not installed), below the `required` version. Configure

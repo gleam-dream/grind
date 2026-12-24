@@ -1,11 +1,14 @@
 import exception
 import fault_proxy
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
+import gleam/list
 import gleam/otp/actor
 import gleam/otp/static_supervisor
 import gleam/otp/supervision
+import gleam/string
 import gleeunit/should
 import grind
 import grind/internal/pool
@@ -89,6 +92,66 @@ pub fn a_server_before_17_is_refused_by_its_version_test() {
   |> should.equal(
     "grind: the database is unavailable: Grind requires PostgreSQL 17 or later, and this server is PostgreSQL 16",
   )
+}
+
+/// Grind's connection parameters reach the server, on the pool that it shares
+/// with the application and on the one that renews leases. The application's own
+/// values do not win.
+pub fn the_parameters_of_grind_win_test() {
+  use url <- with_url(database_url())
+  let expected = [
+    #("client_connection_check_interval", "200"),
+    #("default_transaction_isolation", "read committed"),
+    #("idle_in_transaction_session_timeout", "3000"),
+    #("tcp_keepalives_count", "3"),
+    #("tcp_keepalives_idle", "5"),
+    #("tcp_keepalives_interval", "2"),
+    #("tcp_user_timeout", "10000"),
+  ]
+  let assert Ok(config) = pog.url_config(process.new_name("startup_own"), url)
+  let own =
+    list.fold(expected, config, fn(config, parameter) {
+      let own = case parameter.0 {
+        "default_transaction_isolation" -> "serializable"
+        _ -> "0"
+      }
+      config
+      |> pog.connection_parameter(parameter.0, own)
+      |> pog.connection_parameter(string.uppercase(parameter.0), own)
+    })
+  let assert Ok(validated) =
+    postgres.settings_from_config(own)
+    |> postgres.with_unique_lock_wait(100)
+    |> postgres.with_statement_deadline(1500)
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  let renewal = process.new_name("startup_renewal")
+  let assert Ok(renewal_pool) =
+    pog.start(postgres.renewal_pool_config(database, renewal))
+  use <- exception.defer(fn() {
+    process.unlink(renewal_pool.pid)
+    process.kill(renewal_pool.pid)
+  })
+
+  session_values(postgres.connection(database)) |> should.equal(expected)
+  session_values(pog.named_connection(renewal)) |> should.equal(expected)
+}
+
+/// What the session was started with. A system without one of the TCP options
+/// shows 0 as its current value.
+fn session_values(connection: pog.Connection) -> List(#(String, String)) {
+  let assert Ok(returned) =
+    pog.query(
+      "SELECT name, reset_val FROM pg_settings WHERE name ~ '^(tcp_|client_connection_check|default_transaction_isolation|idle_in_transaction)' ORDER BY name",
+    )
+    |> pog.returning({
+      use name <- decode.field(0, decode.string)
+      use value <- decode.field(1, decode.string)
+      decode.success(#(name, value))
+    })
+    |> pog.execute(on: connection)
+  returned.rows
 }
 
 pub fn postgres_duplicate_start_preserves_live_pool_and_deadline_test() {
