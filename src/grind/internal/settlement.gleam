@@ -118,8 +118,16 @@ pub fn settle_next(
           choose: fn(taken: Taken) {
             let assert Ok(settle) = due.for_contract(settling, taken.contract)
             let has_ending = has_ending(taken.contract)
-            fn(session, committing) {
-              try_once(database, session, taken, settle, has_ending, committing)
+            fn(session, cutoff, committing) {
+              try_once(
+                database,
+                session,
+                cutoff,
+                taken,
+                settle,
+                has_ending,
+                committing,
+              )
             }
           },
         ),
@@ -201,16 +209,7 @@ fn take(
   lease_ms: Int,
   already: List(Int),
 ) -> pog.Query(Taken) {
-  pog.query(
-    "UPDATE grind_jobs AS job SET settle_at = "
-    <> due.postponed_sql("job.settle_tries", "$3")
-    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
-    <> is_due
-    <> " AND "
-    <> due.fits_sql("$2")
-    <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
-    <> due.contract_columns,
-  )
+  pog.query(take_sql())
   |> pog.parameter(pog.text(queue))
   |> pog.parameter(contracts(settling))
   |> pog.parameter(pog.int(lease_ms))
@@ -231,6 +230,19 @@ fn take(
       correlation:,
     ))
   })
+}
+
+/// Takes the next due job. Its parameters are the queue, the contracts, the
+/// lease in milliseconds and the jobs to leave out.
+pub fn take_sql() -> String {
+  "UPDATE grind_jobs AS job SET settle_at = "
+  <> due.postponed_sql("job.settle_tries", "$3")
+  <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
+  <> is_due
+  <> " AND "
+  <> due.unestimated_sql(due.fits_sql("$2"))
+  <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
+  <> due.contract_columns
 }
 
 /// `[grind, diagnostic, settlement]` for a try that applied no decision; an
@@ -335,6 +347,7 @@ type Abort {
 fn try_once(
   database: Database,
   session: pog.Connection,
+  cutoff: application_write.Cutoff,
   taken: Taken,
   settle: declared.Settle,
   has_ending: Bool,
@@ -342,11 +355,10 @@ fn try_once(
 ) -> Attempted {
   let Taken(job_id:, attempt_id:, ..) = taken
   let installation = postgres.installation(database)
-  let deadline_ms = postgres.statement_deadline_ms(database)
   let committed =
     store.transaction_safely(session, fn(transaction) {
       use open <- result.try(
-        application_write.open(transaction)
+        application_write.open(transaction, installation, cutoff)
         |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
       )
       use locked <- result.try(lock(transaction, job_id, attempt_id))
@@ -369,10 +381,7 @@ fn try_once(
           correlation: locked.correlation,
         )
       use decided <- result.try(
-        application_write.call(open, installation, deadline_ms, settle(
-          _,
-          request,
-        ))
+        application_write.call(open, settle(_, request))
         |> result.map_error(abort),
       )
       let commit = case decided {
@@ -410,7 +419,7 @@ fn try_once(
       resolved
     }
     Refusal(Declines(reason)) ->
-      decline(session, job_id, attempt_id, reason, committing)
+      decline(database, session, cutoff, job_id, attempt_id, reason, committing)
     other -> other
   }
 }
@@ -464,7 +473,9 @@ fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
 /// Ends the mark of a decision that can never commit, as declined, without
 /// the function's writes, which rolled back with the try.
 fn decline(
+  database: Database,
   session: pog.Connection,
+  cutoff: application_write.Cutoff,
   job_id: Int,
   attempt_id: Int,
   reason: String,
@@ -472,6 +483,14 @@ fn decline(
 ) -> Attempted {
   attempted({
     use transaction <- store.transaction_safely(session)
+    use _ <- result.try(
+      application_write.open(
+        transaction,
+        postgres.installation(database),
+        cutoff,
+      )
+      |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
+    )
     use Nil <- result.map(end_mark(
       transaction,
       job_id,

@@ -46,7 +46,57 @@ exception = ">= 2.1.1 and < 3.0.0"
 pog = ">= 4.1.0 and < 4.2.0"
 ```
 
-The Erlang target requires Gleam 1.18 or later and PostgreSQL. The repository's development shell uses OTP 29 and PostgreSQL 16.
+The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. A pool whose connection parameters set `default_transaction_isolation` to another level than `read committed` is refused at start, because Grind needs that level and your own transactions would lose theirs. Ask for the level in each transaction that needs it, or use a separate pool. The repository's development shell uses OTP 29 and PostgreSQL 17.
+
+### Behind a connection pooler
+
+Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop.
+
+A start looks at one session of the shared pool, and at one opened as for renewing leases. It refuses to start when `client_connection_check_interval` is 0 there, or when the session's current schema is not Grind's. The second also happens without a pooler, when the role lacks `USAGE` on the schema. `grind.describe_start_error` says which. A start does not notice:
+
+- other sessions of the pooler that still have old settings
+- missing keepalives, in PostgreSQL or in PgBouncer
+- transaction mode
+
+With PgBouncer:
+
+- **Transaction mode does not work.** Grind's statements then run in the wrong schema, and its `search_path` reaches the application's queries.
+- **Session mode with `ignore_startup_parameters` alone is refused at start.** A claim, take or acknowledgement that nobody waits for would keep its locks until the statement ends, and could commit.
+- **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out the keepalives, you lose a guard without a message.
+
+In PgBouncer:
+
+```ini
+pool_mode = session
+ignore_startup_parameters = client_connection_check_interval, default_transaction_isolation, idle_in_transaction_session_timeout, tcp_keepalives_idle, tcp_keepalives_interval, tcp_keepalives_count, tcp_user_timeout, search_path
+tcp_keepidle = 5
+tcp_keepintvl = 2
+tcp_keepcnt = 3
+tcp_user_timeout = 10000
+```
+
+In PostgreSQL, for the role that the pooler connects with. The settings hold for every application that uses this role, and the second one lowers a stricter default isolation level of the role. So give Grind a role of its own when another application relies on such a default:
+
+```sql
+ALTER ROLE app SET client_connection_check_interval = 200;
+ALTER ROLE app SET default_transaction_isolation = 'read committed';
+-- Twice the statement deadline, which is 4 seconds by default.
+ALTER ROLE app SET idle_in_transaction_session_timeout = 8000;
+ALTER ROLE app SET tcp_keepalives_idle = 5;
+ALTER ROLE app SET tcp_keepalives_interval = 2;
+ALTER ROLE app SET tcp_keepalives_count = 3;
+ALTER ROLE app SET tcp_user_timeout = 10000;
+```
+
+PostgreSQL applies these settings when a session starts, and PgBouncer keeps its server sessions open. After the change, and before you start Grind, stop the clients that already use this role and send this on PgBouncer's admin console:
+
+```sql
+RECONNECT;
+```
+
+`RELOAD` does not replace the sessions. A client that stays connected keeps its old session until it disconnects. A restart of PgBouncer replaces all of them.
+
+Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, the connection that renews leases uses `public`, so a start with another schema is refused.
 
 ## Quick start
 
@@ -269,7 +319,7 @@ The write and the end of the job commit together or not at all.
 - It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
 - `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.
-- Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued, and `telemetry.unrunnable_jobs` reports them.
+- Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued. See [Cancel a job that no worker takes](#cancel-a-job-that-no-worker-takes).
 - Give the worker a new version when you add an ending to one that is already deployed, or accept that jobs which older nodes end during the deploy have no row.
 - Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
@@ -330,6 +380,55 @@ A handler that performs an outside effect returns `Failed` (or `Snoozed`) only w
 - Cancellation is cooperative intent. It cannot retract an effect or promise that the handler did no work. A running handler that returns `Succeeded` anyway, or whose result Grind refuses, keeps that outcome; one that fails, snoozes, discards or stops ends `Cancelled`, with no retry.
 - `await` may return `Pending`; it does not cancel the job. Its final storage read can exceed the requested wait, and queued database checkout can exceed the storage-call deadline.
 - Receipts are pruned with finished jobs. For deduplication or audit history that must outlive job retention, keep an application-owned business record.
+
+## Cancel a job that no worker takes
+
+A server takes only jobs whose worker, version and codec versions it registers. When you remove an old version too early, its jobs stay queued for ever. Deploy the version again, or cancel the jobs.
+
+`telemetry.unrunnable_jobs` with the work `Unclaimed` names such a job. Make sure first that no server or service still has these versions: the job may only be waiting for one. `grind.cancel` needs a handle. If you do not have the one of the submission, bind the job to a stand-in worker with the versions of the event:
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/grind_usage/observations.gleam#cancel-unclaimed -->
+```gleam
+fn cancel_unclaimed(
+  jobs: grind.Grind,
+  waiting: telemetry.UnrunnableJobsMetadata,
+) -> Result(grind.CancelResult, String) {
+  let codec = fn(version) {
+    worker.codec(fn(_) { Error("never written") }, decode.dynamic)
+    |> worker.with_codec_version(version)
+  }
+  // It never runs. It only says which contract the job has.
+  let stand_in =
+    worker.new(
+      waiting.example.worker_id,
+      input: codec(waiting.input_version),
+      output: codec(waiting.output_version),
+      perform: Ok,
+    )
+    |> worker.with_version(waiting.example.worker_version)
+  let stand_in = case waiting.error_version {
+    Some(version) -> worker.with_error_codec(stand_in, codec(version))
+    None -> stand_in
+  }
+  use handle <- result.try(
+    grind.bind(jobs, stand_in, waiting.example.job_id)
+    |> result.map_error(grind.describe_read_error),
+  )
+  grind.cancel(jobs, handle) |> result.map_error(grind.describe_cancel_error)
+}
+```
+
+<!-- prettier-ignore-end -->
+
+The event does not find every such job:
+
+- Each server with a consumer looks at the first 1,000 due jobs of its own queues, once a minute, and names one job for each queue. Jobs that stand behind 1,000 others are not found.
+- A queue without a consumer has no event.
+- A server also reports jobs that another service on the same queue runs, and every server repeats the report. Give each service its own queue.
+
+So no event does not mean that no job waits. `admin.statistics` reads how many jobs of any queue are due and how old the oldest is. It does not say which versions they need, and it reads all stored jobs of the queue.
 
 ## Learn more
 

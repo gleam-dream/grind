@@ -421,15 +421,8 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
         Error(Nil) -> Error(InvalidDatabaseUrl)
         Ok(config) -> {
           let config =
-            config
-            |> pog.connection_parameter(
-              name: "default_transaction_isolation",
-              value: "read committed",
-            )
-            |> pog.connection_parameter(
-              name: "idle_in_transaction_session_timeout",
-              value: int.to_string(2 * settings.statement_deadline_ms),
-            )
+            session_parameters(settings.statement_deadline_ms)
+            |> list.fold(config, set_parameter)
           // A pool Grind owns alone (a URL source) pins every session's
           // `search_path` to exactly the schema. A pool built from the
           // application's `pog.Config` is shared with the application,
@@ -445,11 +438,7 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
           let search_path = quote_ident(settings.schema)
           let #(config, scoped_search_path) = case settings.source {
             FromUrl(..) -> #(
-              pog.connection_parameter(
-                config,
-                name: "search_path",
-                value: search_path,
-              ),
+              set_parameter(config, #("search_path", search_path)),
               None,
             )
             FromConfig(..) -> #(config, Some(search_path))
@@ -468,6 +457,85 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
         }
       }
   }
+}
+
+/// What Grind sets on each session, so that the server ends what Grind has given
+/// up (ADR-0026).
+fn session_parameters(statement_deadline_ms: Int) -> List(#(String, String)) {
+  [
+    #("default_transaction_isolation", "read committed"),
+    #(
+      "idle_in_transaction_session_timeout",
+      int.to_string(2 * statement_deadline_ms),
+    ),
+    // How often the server looks, while a statement runs, whether the connection
+    // is still there. A look only polls the socket, so the interval is short: a
+    // statement that ends before the next look still commits.
+    #("client_connection_check_interval", "200"),
+    // A host that vanished closes nothing, and the look then sees a connection.
+    // The server's system asks the host after 5 silent seconds, and gives the
+    // connection up after 3 questions without an answer, about 11 seconds in all.
+    #("tcp_keepalives_idle", "5"),
+    #("tcp_keepalives_interval", "2"),
+    #("tcp_keepalives_count", "3"),
+    // The same for a server that is sending a result. No other limit ends that.
+    #("tcp_user_timeout", "10000"),
+  ]
+}
+
+/// Says why Grind refuses the isolation level that the application chose for
+/// `pool`. Grind sets this parameter, so the application's own transactions would
+/// lose the level without a message.
+///
+/// PostgreSQL takes the last of several values. `options` may not name the setting
+/// at all, so its text needs no parser: the name can have `-` for `_`, and a
+/// backslash before any character.
+pub fn check_isolation(pool: pog.Config) -> Result(Nil, String) {
+  let setting = "default_transaction_isolation"
+  let values = fn(name) {
+    list.filter(pool.connection_parameters, fn(parameter) {
+      string.lowercase(string.trim(parameter.0)) == name
+    })
+    |> list.map(fn(parameter) { parameter.1 })
+  }
+  let named_in_options =
+    list.any(values("options"), fn(options) {
+      string.replace(options, "\\", "")
+      |> string.replace("-", "_")
+      |> string.lowercase
+      |> string.contains(setting)
+    })
+  let refuse = fn(found) {
+    Error(
+      "the connection parameters of the pool "
+      <> found
+      <> ", and Grind needs \"read committed\" on this pool. Ask for another level at the start of each of your transactions that needs it, with SET TRANSACTION ISOLATION LEVEL, or use a separate pool for them",
+    )
+  }
+  let level = list.last(values(setting)) |> result.map(string.trim)
+  case named_in_options, level {
+    True, _ -> refuse("name " <> setting <> " in \"options\"")
+    False, Error(Nil) -> Ok(Nil)
+    False, Ok(level) ->
+      case string.lowercase(level) {
+        "read committed" -> Ok(Nil)
+        _ -> refuse("set " <> setting <> " to \"" <> level <> "\"")
+      }
+  }
+}
+
+/// Sets a connection parameter in place of the application's own. pog puts a new
+/// one first, and of two with one name PostgreSQL takes the last. It ignores the
+/// case of a name.
+fn set_parameter(
+  config: pog.Config,
+  parameter: #(String, String),
+) -> pog.Config {
+  let others =
+    list.filter(config.connection_parameters, fn(other) {
+      string.lowercase(other.0) != parameter.0
+    })
+  pog.Config(..config, connection_parameters: [parameter, ..others])
 }
 
 /// The pool configuration before Grind's connection parameters. A URL source
@@ -676,7 +744,7 @@ pub fn attach(
   let pog.Config(pool_name:, ..) = reveal_config()
   let connection = pog.named_connection(pool_name)
   let give_up_at = monotonic_ms() + connect_timeout_ms
-  case read_database_oid_within(connection, give_up_at) {
+  case check_session_within(connection, "the shared pool", schema, give_up_at) {
     Error(error) -> Error(InstallationQueryFailed(error))
     Ok(database_oid) ->
       Ok(Database(
@@ -698,18 +766,52 @@ pub fn attach(
   }
 }
 
-/// Retries `read_database_oid` while no connection can be checked out, until
+/// Opens a connection as a consumer's renewal pool does, checks its session and
+/// closes it. The consumers open theirs later, where a refusal could not reach
+/// the caller of `start`, and a restart would depend on it.
+pub fn check_renewal_session(
+  database: Database,
+  pool_name: process.Name(pog.Message),
+  connect_timeout_ms: Int,
+) -> Result(Nil, pog.QueryError) {
+  let checked =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(pool.supervised(
+      renewal_pool_config(database, pool_name),
+      database.statement_deadline_ms,
+    ))
+  // A supervisor ends with the process that started it. So this process starts it
+  // itself: no way to end it leaves the pool.
+  case static_supervisor.start(checked) {
+    Error(_) -> Error(pog.ConnectionUnavailable)
+    Ok(started) -> {
+      let session =
+        check_session_within(
+          pog.named_connection(pool_name),
+          "the connection that renews leases",
+          database.schema,
+          monotonic_ms() + connect_timeout_ms,
+        )
+      pool.abort_start(started.pid)
+      result.replace(session, Nil)
+    }
+  }
+}
+
+/// Retries `check_session` while no connection can be checked out, until
 /// `give_up_at` (monotonic milliseconds).
-fn read_database_oid_within(
+fn check_session_within(
   connection: pog.Connection,
+  place: String,
+  schema: String,
   give_up_at: Int,
 ) -> Result(Int, pog.QueryError) {
-  case read_database_oid(connection) {
+  case check_session(connection, place, schema) {
     Error(pog.ConnectionUnavailable) ->
       case monotonic_ms() < give_up_at {
         True -> {
           process.sleep(100)
-          read_database_oid_within(connection, give_up_at)
+          check_session_within(connection, place, schema, give_up_at)
         }
         False -> Error(pog.ConnectionUnavailable)
       }
@@ -720,34 +822,65 @@ fn read_database_oid_within(
 @external(erlang, "grind_queue_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
 
-/// This physical database's own OID (`pg_database.oid`), used only to build
-/// this `Database`'s in-memory `Installation` token — see `grind/internal/job`'s doc
-/// comment for what it is for. Cheap (a single scalar read against a tiny,
-/// always-cached system catalog) and run exactly once, right after the pool
-/// starts.
-fn read_database_oid(
+/// Refuses a session that Grind cannot rely on, and otherwise gives back the
+/// database's OID, for this `Database`'s in-memory `Installation` token (see
+/// `grind/internal/job`).
+///
+/// A pooler can drop connection parameters without a message. Grind would then
+/// run without its guard, or renew leases in another schema. Any interval but 0
+/// is accepted. A schema that does not exist yet is left to the migration.
+fn check_session(
   connection: pog.Connection,
+  place: String,
+  schema: String,
 ) -> Result(Int, pog.QueryError) {
-  let query =
-    pog.query(
-      "SELECT oid::int4 FROM pg_database WHERE datname = current_database()",
+  let refuse = fn(reason) { Error(pog.PostgresqlError("", "", reason)) }
+  let refuse_session = fn(reason) {
+    refuse(
+      "on "
+      <> place
+      <> ", "
+      <> reason
+      <> ". See \"Behind a connection pooler\" in Grind's README",
     )
-    |> pog.returning({
-      use oid <- decode.field(0, decode.int)
-      decode.success(oid)
-    })
-  case store.execute_safely(query, on: connection) {
-    Error(error) -> Error(error)
-    Ok(returned) ->
-      case returned.rows {
-        [oid] -> Ok(oid)
-        _ ->
-          Error(pog.PostgresqlError(
-            "",
-            "",
-            "current_database() did not resolve to exactly one pg_database row",
-          ))
-      }
+  }
+  let dropped =
+    ". A connection pooler that drops connection parameters is the probable cause"
+  use returned <- result.try(
+    store.call_safely(connection, sql.check_session(_, schema)),
+  )
+  case returned.rows {
+    // Without `transaction_timeout`.
+    [sql.CheckSessionRow(version:, ..)] if version < 170_000 ->
+      refuse(
+        "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL "
+        <> int.to_string(version / 10_000),
+      )
+    [sql.CheckSessionRow(guarded: False, ..)] ->
+      refuse_session(
+        "client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up"
+        <> dropped,
+      )
+    [sql.CheckSessionRow(current: "", placed: False, ..)] ->
+      refuse_session(
+        "there is no current schema, although \""
+        <> schema
+        <> "\" exists. The role probably lacks USAGE on it, or a connection pooler dropped search_path",
+      )
+    [sql.CheckSessionRow(current:, placed: False, ..)] ->
+      refuse_session(
+        "the schema is \""
+        <> current
+        <> "\" and not \""
+        <> schema
+        <> "\""
+        <> dropped,
+      )
+    [sql.CheckSessionRow(database_oid:, ..)] -> Ok(database_oid)
+    _ ->
+      refuse(
+        "current_database() did not resolve to exactly one pg_database row",
+      )
   }
 }
 
@@ -867,17 +1000,10 @@ pub fn renewal_pool_config(
   pool_name: process.Name(pog.Message),
 ) -> pog.Config {
   let Database(config:, schema:, ..) = database
-  let config = config()
   // The renewal pool is Grind's alone, so its sessions are pinned to the
   // schema outright, replacing any `search_path` the application gave.
-  let parameters =
-    list.filter(config.connection_parameters, fn(parameter) {
-      parameter.0 != "search_path"
-    })
-  pog.Config(..config, pool_name:, pool_size: 1, connection_parameters: [
-    #("search_path", quote_ident(schema)),
-    ..parameters
-  ])
+  pog.Config(..config(), pool_name:, pool_size: 1)
+  |> set_parameter(#("search_path", quote_ident(schema)))
 }
 
 pub type StorageError {

@@ -202,7 +202,17 @@ pub fn infallible(
 /// run old and new jobs side by side, register the old codecs with the old
 /// worker version, and give the worker with the new codecs a new version
 /// (`with_version`). To give a waiting job up, cancel it with the handle of its
-/// submission: `grind.cancel` does not compare codec versions.
+/// submission: `grind.cancel` does not compare codec versions. Without the
+/// handle, see `telemetry.unrunnable_jobs`.
+///
+/// **A unique job that waits blocks the next one.** When the key does not change
+/// with the codec, `grind.submit` answers `Existing` with the waiting job, and
+/// nothing runs until the period of the policy ends: never, with
+/// `unique.while_retained`. A job that you submit again and again with such a
+/// policy stops without an error. The key of `unique.full_input` contains the
+/// version of the input codec only, and that of `unique.selected` none of the
+/// worker's three. Cancel the job with the handle in `Existing`, then submit
+/// again. Under the states `unique.AllRetained` a cancelled job keeps its key too.
 pub fn with_codec_version(
   codec: Codec(value),
   version: String,
@@ -468,7 +478,7 @@ pub fn with_abandonment(
 /// job's row locked, within the storage deadline:
 ///
 /// - Make only short database writes on `transaction`. Do not commit, roll
-///   back or change its session.
+///   back or change its session, `transaction_timeout` included.
 /// - `settle` may run more than once for one abandonment, even after it
 ///   returned a decision: a try that fails after it returns and before the
 ///   commit keeps none of its writes, follow-up jobs included, and is tried
@@ -582,8 +592,8 @@ pub fn with_settlement(
 ///   run but the committed one is rolled back, and an effect outside the
 ///   transaction is not. Submit a follow-up job with `grind.submit_in` for
 ///   anything else, such as a message or an event.
-/// - Do not commit, roll back or change the session. Grind refuses a
-///   transaction that `write` ended or replaced. A `COMMIT` inside `write`
+/// - Do not commit, roll back or change the session, `transaction_timeout`
+///   included. Grind refuses a transaction that `write` ended or replaced. A `COMMIT` inside `write`
 ///   keeps the writes made before it, the job does not end, and the next try
 ///   writes them again.
 /// - The job's row is locked first and yours after it. A transaction that

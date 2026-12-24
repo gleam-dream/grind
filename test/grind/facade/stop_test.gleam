@@ -42,17 +42,17 @@ pub fn facade_stop_reports_a_queue_that_does_not_answer_test() {
   let assert [coordinator] = coordinators
   let assert Ok(pid) = process.named(coordinator)
   suspend(pid)
-  grind.stop(jobs) |> should.equal(Error(grind.StopTimedOut))
+  grind.stop(jobs) |> should.equal(Ok(grind.StoppedUnconfirmed(0)))
 }
 
-/// A queue that answers does not hide one that does not.
+/// A queue that answers does not hide one that does not, and its jobs count.
 pub fn facade_stop_reports_a_silent_queue_beside_a_busy_one_test() {
   use url <- with_url(queue_database_url())
   let #(jobs, coordinators) = start_with_running_jobs(url, [100, 100])
   let assert [silent, _] = coordinators
   let assert Ok(pid) = process.named(silent)
   suspend(pid)
-  grind.stop(jobs) |> should.equal(Error(grind.StopTimedOut))
+  grind.stop(jobs) |> should.equal(Ok(grind.StoppedUnconfirmed(1)))
 }
 
 /// A crashed coordinator that is not back yet cannot say what it was
@@ -77,7 +77,55 @@ pub fn facade_stop_reports_a_queue_without_a_coordinator_test() {
   wait_for_shutdown_request(supervisor, 250)
   resume(supervisor)
   process.receive(stopped, within: 10_000)
-  |> should.equal(Ok(Error(grind.StopTimedOut)))
+  |> should.equal(Ok(Ok(grind.StoppedUnconfirmed(0))))
+}
+
+/// A process that still runs is the one reason for `StopTimedOut`, also when
+/// every queue has answered.
+pub fn facade_stop_reports_a_process_that_still_runs_test() {
+  use url <- with_url(queue_database_url())
+  let #(jobs, _) = start_with_running_jobs(url, [100])
+  let assert Ok(runtime.StopPlan(root:, ..)) = runtime.stop_plan(jobs)
+  suspend(root)
+  let stopped = grind.stop(jobs)
+  process.is_alive(root) |> should.be_true
+  resume(root)
+  stopped |> should.equal(Error(grind.StopTimedOut))
+}
+
+/// A queue that does not answer does not hide a process that still runs.
+pub fn facade_stop_reports_a_process_that_still_runs_beside_a_silent_queue_test() {
+  use url <- with_url(queue_database_url())
+  let #(jobs, coordinators) = start_with_running_jobs(url, [100])
+  let assert [coordinator] = coordinators
+  let assert Ok(pid) = process.named(coordinator)
+  let assert Ok(runtime.StopPlan(root:, ..)) = runtime.stop_plan(jobs)
+  suspend(pid)
+  suspend(root)
+  let stopped = grind.stop(jobs)
+  process.is_alive(root) |> should.be_true
+  resume(pid)
+  resume(root)
+  stopped |> should.equal(Error(grind.StopTimedOut))
+}
+
+/// When the top process crashes during the stop, nothing waited for the
+/// processes under it, so a queue that does not answer may still run.
+pub fn facade_stop_reports_a_top_process_that_crashed_beside_a_silent_queue_test() {
+  use url <- with_url(queue_database_url())
+  let #(jobs, coordinators) = start_with_running_jobs(url, [100])
+  let assert [coordinator] = coordinators
+  let assert Ok(pid) = process.named(coordinator)
+  let assert Ok(runtime.StopPlan(root:, ..)) = runtime.stop_plan(jobs)
+  suspend(pid)
+  process.unlink(root)
+  process.spawn(fn() {
+    process.sleep(500)
+    process.kill(root)
+  })
+  let stopped = grind.stop(jobs)
+  resume(pid)
+  stopped |> should.equal(Error(grind.StopTimedOut))
 }
 
 /// Starts a runtime with one queue per grace, each running one job that

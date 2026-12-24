@@ -42,6 +42,15 @@ fn registered_sql(index: String, codecs: String) -> String {
   <> ")"
 }
 
+/// `condition`, for a statement that takes the first rows of an ordered index.
+/// PostgreSQL multiplies the share of rows that each comparison of a contract
+/// keeps, although one version usually implies the others. It then expects
+/// almost no row and sorts the whole backlog. It does not look inside a `CASE`:
+/// it expects half of the rows and reads the index from its start.
+pub fn unestimated_sql(condition: String) -> String {
+  "CASE WHEN " <> condition <> " THEN true ELSE false END"
+}
+
 /// The parameter for `fits_sql`.
 pub fn contracts(contracts: List(Contract)) -> pog.Value {
   json.array(contracts, fn(contract) {

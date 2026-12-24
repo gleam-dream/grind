@@ -631,37 +631,6 @@ fn claim_registered_jobs(
   let connection = postgres.connection(database)
   let forwarder = postgres.forwarder(database)
   let contracts = registry.contracts(workers)
-  let eligibility =
-    list.index_map(contracts, fn(_, index) { matches_sql(5 + index * 5) })
-    |> string.join(" OR ")
-  // `statement_timestamp()` (stable for this statement's whole duration,
-  // unlike the per-row-volatile `clock_timestamp()`) so the planner can
-  // treat this as a real index condition against `grind_jobs_claim_idx`
-  // instead of a post-scan filter — measured 0.92ms -> 0.009ms against a
-  // large `grind_jobs`. Never used for a lease/fencing comparison (those
-  // stay on `clock_timestamp()`, see `lease.live_lease_predicate`'s own doc
-  // comment): this is a plain "is this job due yet" eligibility check, not
-  // a fence against another process's concurrent claim.
-  // `FOR NO KEY UPDATE`, not `FOR UPDATE`: this candidate lock's own
-  // `UPDATE` never touches `id` (the only column any unique index on
-  // `grind_jobs` covers), so the weaker mode is exactly as safe and does
-  // not conflict with `unique_admission/query.candidate_sql`'s own `FOR KEY
-  // SHARE` on a `KeepExisting` uniqueness candidate — a plain `FOR UPDATE`
-  // here would otherwise make a claim spuriously contend
-  // (`AdmissionContended`) with an unrelated admission reading the exact
-  // same row for a reason that was never actually incompatible with this
-  // claim's own write. See the "Admission and uniqueness" design section
-  // for the full contention picture across claim, cancel, and quarantine.
-  // The candidate lock skips rows another claim holds, so concurrent batches
-  // take disjoint rows. `UPDATE ... RETURNING` has no row order of its own:
-  // the outer `SELECT` restores the selection order, which is the order the
-  // coordinator starts the attempts in.
-  let sql =
-    "WITH candidate AS (SELECT id, state AS previous_state FROM grind_jobs WHERE queue = $1 AND "
-    <> is_due
-    <> " AND ("
-    <> eligibility
-    <> ") ORDER BY available_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT $4), claimed AS (UPDATE grind_jobs AS job SET state = 'executing', attempt_id = nextval('grind_attempts_id_seq'), attempt_epoch = job.attempt_epoch + 1, attempt_owner = $2, lease_expires_at = clock_timestamp() + ($3::double precision * interval '1 millisecond'), attempt_count = job.attempt_count + 1, delivery_count = job.delivery_count + 1 FROM candidate WHERE job.id = candidate.id RETURNING job.id, job.attempt_id, job.attempt_epoch, job.input_version, job.input::text, job.worker_id, job.worker_version, job.output_version, job.error_version, job.attempt_count, job.max_attempts, job.snooze_count, job.delivery_count, candidate.previous_state, job.correlation, job.available_at) SELECT id, attempt_id, attempt_epoch, input_version, input, worker_id, worker_version, output_version, error_version, attempt_count, max_attempts, snooze_count, delivery_count, previous_state, correlation FROM claimed ORDER BY available_at, id"
   let parameters =
     list.append(
       [
@@ -681,9 +650,11 @@ fn claim_registered_jobs(
       }),
     )
   let query =
-    list.fold(parameters, pog.query(sql), fn(query, parameter) {
-      pog.parameter(query, parameter)
-    })
+    list.fold(
+      parameters,
+      pog.query(claim_sql(list.length(contracts))),
+      fn(query, parameter) { pog.parameter(query, parameter) },
+    )
     |> pog.returning({
       use id <- decode.field(0, decode.int)
       use attempt_id <- decode.field(1, decode.int)
@@ -746,6 +717,43 @@ fn claim_registered_jobs(
         }),
       )
   }
+}
+
+/// The claim for as many contracts. Its parameters are the queue, the attempt
+/// owner, the lease in milliseconds, the batch size, and the five values of each
+/// contract.
+pub fn claim_sql(contracts: Int) -> String {
+  let eligibility =
+    list.repeat(Nil, contracts)
+    |> list.index_map(fn(_, index) { matches_sql(5 + index * 5) })
+    |> string.join(" OR ")
+  // `statement_timestamp()` (stable for this statement's whole duration,
+  // unlike the per-row-volatile `clock_timestamp()`) so the planner can
+  // treat this as a real index condition against `grind_jobs_claim_idx`
+  // instead of a post-scan filter — measured 0.92ms -> 0.009ms against a
+  // large `grind_jobs`. Never used for a lease/fencing comparison (those
+  // stay on `clock_timestamp()`, see `lease.live_lease_predicate`'s own doc
+  // comment): this is a plain "is this job due yet" eligibility check, not
+  // a fence against another process's concurrent claim.
+  // `FOR NO KEY UPDATE`, not `FOR UPDATE`: this candidate lock's own
+  // `UPDATE` never touches `id` (the only column any unique index on
+  // `grind_jobs` covers), so the weaker mode is exactly as safe and does
+  // not conflict with `unique_admission/query.candidate_sql`'s own `FOR KEY
+  // SHARE` on a `KeepExisting` uniqueness candidate — a plain `FOR UPDATE`
+  // here would otherwise make a claim spuriously contend
+  // (`AdmissionContended`) with an unrelated admission reading the exact
+  // same row for a reason that was never actually incompatible with this
+  // claim's own write. See the "Admission and uniqueness" design section
+  // for the full contention picture across claim, cancel, and quarantine.
+  // The candidate lock skips rows another claim holds, so concurrent batches
+  // take disjoint rows. `UPDATE ... RETURNING` has no row order of its own:
+  // the outer `SELECT` restores the selection order, which is the order the
+  // coordinator starts the attempts in.
+  "WITH candidate AS (SELECT id, state AS previous_state FROM grind_jobs WHERE queue = $1 AND "
+  <> is_due
+  <> " AND "
+  <> due.unestimated_sql(eligibility)
+  <> " ORDER BY available_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT $4), claimed AS (UPDATE grind_jobs AS job SET state = 'executing', attempt_id = nextval('grind_attempts_id_seq'), attempt_epoch = job.attempt_epoch + 1, attempt_owner = $2, lease_expires_at = clock_timestamp() + ($3::double precision * interval '1 millisecond'), attempt_count = job.attempt_count + 1, delivery_count = job.delivery_count + 1 FROM candidate WHERE job.id = candidate.id RETURNING job.id, job.attempt_id, job.attempt_epoch, job.input_version, job.input::text, job.worker_id, job.worker_version, job.output_version, job.error_version, job.attempt_count, job.max_attempts, job.snooze_count, job.delivery_count, candidate.previous_state, job.correlation, job.available_at) SELECT id, attempt_id, attempt_epoch, input_version, input, worker_id, worker_version, output_version, error_version, attempt_count, max_attempts, snooze_count, delivery_count, previous_state, correlation FROM claimed ORDER BY available_at, id"
 }
 
 /// Which waiting jobs are due to run.

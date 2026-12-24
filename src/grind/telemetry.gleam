@@ -1275,6 +1275,17 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
 /// the jobs with `admin.end_answered_in`. For `Unsettled`, deploy the worker with
 /// the codec versions of the event again, or decide the jobs with
 /// `admin.resolve_uncertain`.
+///
+/// **Cancel without the handle.** Give `grind.bind` the job's id and a stand-in
+/// worker, one with the worker id, the version and the codec versions of the
+/// event. `grind.cancel` takes the handle that it returns. The README has the
+/// code ("Cancel a job that no worker takes").
+///
+/// **What `Unclaimed` misses.** A consumer looks at the first 1,000 due jobs of
+/// its own queue and names one. Jobs behind 1,000 others, for example those of
+/// another service, are not found. A queue without a consumer has no event. No
+/// event therefore does not mean that no job waits. `admin.statistics` reads the
+/// number of due jobs of any queue and the age of the oldest.
 pub fn unrunnable_jobs() -> Event(
   UnrunnableJobsMeasurements,
   UnrunnableJobsMetadata,
