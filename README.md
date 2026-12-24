@@ -75,7 +75,7 @@ tcp_keepcnt = 3
 tcp_user_timeout = 10000
 ```
 
-In PostgreSQL, for the role that the pooler connects with:
+In PostgreSQL, for the role that the pooler connects with. The settings hold for every application that uses this role, and the second one lowers a stricter default isolation level of the role. So give Grind a role of its own when another application relies on such a default:
 
 ```sql
 ALTER ROLE app SET client_connection_check_interval = 200;

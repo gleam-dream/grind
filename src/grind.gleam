@@ -136,7 +136,9 @@ const default_max_age_ms = 604_800_000
 ///   inside another value, because Grind sets the parameter itself. A
 ///   default of the role or the database (`ALTER ROLE ... SET`) is replaced and
 ///   not refused.
-/// - `idle_in_transaction_session_timeout`: twice the statement deadline.
+/// - `idle_in_transaction_session_timeout`: twice the statement deadline. A
+///   shorter one could end Grind's own work before Grind does. For a transaction
+///   of your own that needs a shorter one, use `SET LOCAL` in it.
 /// - `client_connection_check_interval`: 200 ms. PostgreSQL ends a running
 ///   statement soon after its connection is closed. One that ends before
 ///   PostgreSQL looks still commits, so its outcome is unknown.
