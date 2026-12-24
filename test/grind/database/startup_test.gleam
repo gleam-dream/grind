@@ -46,7 +46,7 @@ pub fn postgres_failed_installation_lookup_releases_resources_before_retry_test(
   fault_proxy.arm(
     proxy,
     fault_proxy.Armed(
-      fault_proxy.OnSql("SELECT oid::int4 FROM pg_database"),
+      fault_proxy.OnSql("FROM pg_database WHERE datname = current_database()"),
       fault_proxy.DropReply,
     ),
     events,
@@ -58,6 +58,17 @@ pub fn postgres_failed_installation_lookup_releases_resources_before_retry_test(
   let assert Ok(database) = postgres.start(validated)
   use <- exception.defer(fn() { postgres.close(database) })
   postgres.migrate(database) |> should.be_ok()
+}
+
+/// PostgreSQL 16 has no `transaction_timeout`, so every try would fail there.
+pub fn a_server_before_17_is_refused_by_its_version_test() {
+  let assert Error(pog.PostgresqlError(message:, ..)) =
+    postgres.check_server_version(160_015)
+  message
+  |> should.equal(
+    "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL 16",
+  )
+  postgres.check_server_version(170_000) |> should.equal(Ok(Nil))
 }
 
 pub fn postgres_duplicate_start_preserves_live_pool_and_deadline_test() {

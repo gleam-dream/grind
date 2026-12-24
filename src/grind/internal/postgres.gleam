@@ -730,17 +730,19 @@ fn read_database_oid(
 ) -> Result(Int, pog.QueryError) {
   let query =
     pog.query(
-      "SELECT oid::int4 FROM pg_database WHERE datname = current_database()",
+      "SELECT oid::int4, current_setting('server_version_num')::int4 FROM pg_database WHERE datname = current_database()",
     )
     |> pog.returning({
       use oid <- decode.field(0, decode.int)
-      decode.success(oid)
+      use version <- decode.field(1, decode.int)
+      decode.success(#(oid, version))
     })
   case store.execute_safely(query, on: connection) {
     Error(error) -> Error(error)
     Ok(returned) ->
       case returned.rows {
-        [oid] -> Ok(oid)
+        [#(oid, version)] ->
+          check_server_version(version) |> result.replace(oid)
         _ ->
           Error(pog.PostgresqlError(
             "",
@@ -748,6 +750,21 @@ fn read_database_oid(
             "current_database() did not resolve to exactly one pg_database row",
           ))
       }
+  }
+}
+
+/// Refuses a server without `transaction_timeout`, given its
+/// `server_version_num`.
+pub fn check_server_version(version: Int) -> Result(Nil, pog.QueryError) {
+  case version >= 170_000 {
+    True -> Ok(Nil)
+    False ->
+      Error(pog.PostgresqlError(
+        "",
+        "",
+        "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL "
+          <> int.to_string(version / 10_000),
+      ))
   }
 }
 

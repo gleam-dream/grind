@@ -46,7 +46,7 @@ exception = ">= 2.1.1 and < 3.0.0"
 pog = ">= 4.1.0 and < 4.2.0"
 ```
 
-The Erlang target requires Gleam 1.18 or later and PostgreSQL. The repository's development shell uses OTP 29 and PostgreSQL 16.
+The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The repository's development shell uses OTP 29 and PostgreSQL 17.
 
 ## Quick start
 

@@ -483,8 +483,8 @@ pub type Message =
 /// Why `start` failed.
 pub type StartError {
   InvalidConfig(ConfigError)
-  /// No connection could be made within the connect timeout, or the first
-  /// query failed.
+  /// No connection could be made within the connect timeout, the first query
+  /// failed, or the server is older than PostgreSQL 17.
   Unavailable(pog.QueryError)
   /// The runtime would start consumers, but the schema is at `found`
   /// (`None`: not installed), below the `required` version. Configure

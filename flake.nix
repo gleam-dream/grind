@@ -51,7 +51,7 @@
             gleam
             beam29Packages.erlang
             elixirPackage
-            postgresql_16
+            postgresql_17
             python3
             beam29Packages.rebar3
           ];
