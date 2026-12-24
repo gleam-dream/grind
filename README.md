@@ -50,14 +50,37 @@ The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The s
 
 ### Behind a connection pooler
 
-Grind sets these connection parameters, so that PostgreSQL ends what Grind has given up: `client_connection_check_interval`, `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count`, `tcp_user_timeout`, `idle_in_transaction_session_timeout` and `default_transaction_isolation`. It also sets `search_path` on the connection that renews leases, and on every connection when you start it from a URL. `grind.new` documents the values.
+Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop. Grind does not notice that.
 
-PgBouncer refuses a connection with a parameter that it does not know, unless `ignore_startup_parameters` names it. Ignoring them lets Grind connect, but it silently removes the guard for claims, takes and acknowledgements: one that nobody waits for keeps its locks and can commit. Only the tries of settlements and endings keep a limit, because they set it themselves. So set the same values where the pooler's own connections get them:
+- **Transaction mode does not work.** Grind's statements then run in the wrong schema, and its `search_path` reaches the application's queries.
+- **Session mode with `ignore_startup_parameters` alone is not safe.** Grind connects, but a claim, take or acknowledgement that nobody waits for keeps its locks and can commit.
+- **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out a part, you lose a guard without a message.
 
-- Between the pooler and PostgreSQL, as settings of the role, for example `ALTER ROLE app SET client_connection_check_interval = '200ms'`. Do this for each parameter that the pooler ignores.
-- Between Grind and the pooler, with the pooler's own keepalive settings. In PgBouncer these are `tcp_keepalive`, `tcp_keepidle`, `tcp_keepintvl`, `tcp_keepcnt` and `tcp_user_timeout`.
+In PgBouncer:
 
-Do not ignore `search_path`: Grind's statements could then run in another schema. The pooler must also keep one server connection for a whole checkout, which PgBouncer does in session mode. We have not tested Grind behind a pooler.
+```ini
+pool_mode = session
+ignore_startup_parameters = client_connection_check_interval, default_transaction_isolation, idle_in_transaction_session_timeout, tcp_keepalives_idle, tcp_keepalives_interval, tcp_keepalives_count, tcp_user_timeout, search_path
+tcp_keepidle = 5
+tcp_keepintvl = 2
+tcp_keepcnt = 3
+tcp_user_timeout = 10000
+```
+
+In PostgreSQL, for the role that the pooler connects with:
+
+```sql
+ALTER ROLE app SET client_connection_check_interval = 200;
+ALTER ROLE app SET default_transaction_isolation = 'read committed';
+-- Twice the statement deadline, which is 4 seconds by default.
+ALTER ROLE app SET idle_in_transaction_session_timeout = 8000;
+ALTER ROLE app SET tcp_keepalives_idle = 5;
+ALTER ROLE app SET tcp_keepalives_interval = 2;
+ALTER ROLE app SET tcp_keepalives_count = 3;
+ALTER ROLE app SET tcp_user_timeout = 10000;
+```
+
+Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, a start with another schema used `public` without an error.
 
 ## Quick start
 

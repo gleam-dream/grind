@@ -133,12 +133,14 @@ const default_max_age_ms = 604_800_000
 ///   statement soon after its connection is closed.
 /// - `tcp_keepalives_idle` 5 s, `tcp_keepalives_interval` 2 s,
 ///   `tcp_keepalives_count` 3 and `tcp_user_timeout` 10 s. PostgreSQL ends a
-///   session about 11 seconds after its host vanished. A network outage of about
-///   10 seconds therefore costs the pool its connections, and the statements and
-///   transactions that run on them.
+///   session about 11 seconds after its host vanished. A network outage
+///   from about 7 seconds can therefore cost the pool its connections, and the
+///   statements and transactions that run on them. pog reports `QueryTimeout` at
+///   its own limit, 5 seconds by default, and what finished during the outage may
+///   have committed.
 ///
-/// A pooler between Grind and PostgreSQL must pass these on. The README says what
-/// to do when it cannot.
+/// A pooler that drops these removes a guard without a message. The README has
+/// the setup for PgBouncer in session mode. Transaction mode does not work.
 pub fn new(pool: pog.Config) -> Config {
   Config(
     pool: fn() { pool },
