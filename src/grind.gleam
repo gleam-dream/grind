@@ -734,8 +734,9 @@ pub type StopError {
   OwnedBySupervisor
   /// The runtime did not stop in time, so its processes may still run, and a
   /// new runtime under this name may be refused. A queue's process that stays
-  /// blocked for longer than its grace can cause this. Jobs may have been
-  /// running; their claims are recovered when their leases expire.
+  /// blocked for longer than its grace can cause this, and so can a crash of
+  /// the runtime's top process during the stop. Jobs may have been running;
+  /// their claims are recovered when their leases expire.
   StopTimedOut
 }
 
@@ -772,7 +773,8 @@ pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
         })
       let #(counts, silent) = result.partition(drained)
       case stop_supervisor(root), silent, int.sum(counts) {
-        Error(Nil), _, _ -> Error(StopTimedOut)
+        // A top process that crashed did not wait for the processes under it.
+        Error(Nil), _, _ | Ok(False), [_, ..], _ -> Error(StopTimedOut)
         Ok(_), [_, ..], active -> Ok(StoppedUnconfirmed(active))
         Ok(_), [], 0 -> Ok(StoppedCleanly)
         Ok(_), [], active -> Ok(StoppedWithActiveWork(active))
