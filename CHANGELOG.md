@@ -40,7 +40,7 @@
 - `testing.ended` builds the value an ending function receives, for a test. `testing.drain` runs the endings of the jobs it runs, and `admin.settle_due` runs due endings after due settlements.
 - `telemetry.ended` is a new lifecycle event, `[grind, job, ended]`. For a worker with an ending it says that the job is over; the `acknowledged` and `resolved` events of such a job say `Executing`. A count of failures for such a worker reads this event.
 - `telemetry.ending_failed` is a new diagnostic event, `[grind, diagnostic, ending_failed]`, with the job, the attempt, the try and the kind of failure of an ending function.
-- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own sends it at most once a minute, when its queue holds due jobs that this node leaves alone: `Unclaimed` for jobs whose worker, version or codec versions it does not register, `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. During a rolling deploy it is normal.
+- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own sends it at most once a minute, when its queue holds due jobs that this node leaves alone: `Unclaimed` for jobs whose worker, version or codec versions it does not register, among the first 1,000 due jobs only, `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. During a rolling deploy it is normal.
 
 ### Changed
 
