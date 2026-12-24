@@ -203,6 +203,15 @@ pub fn infallible(
 /// worker version, and give the worker with the new codecs a new version
 /// (`with_version`). To give a waiting job up, cancel it with the handle of its
 /// submission: `grind.cancel` does not compare codec versions.
+///
+/// **A unique job that waits blocks the next one.** When the key does not change
+/// with the codec, `grind.submit` answers `Existing` with the waiting job, and
+/// nothing runs until the period of the policy ends: never, with
+/// `unique.while_retained`. A job that you submit again and again with such a
+/// policy stops without an error. The key of `unique.full_input` contains the
+/// version of the input codec only, and that of `unique.selected` none of the
+/// worker's three. Cancel the job with the handle in `Existing`, then submit
+/// again. Under the states `unique.AllRetained` a cancelled job keeps its key too.
 pub fn with_codec_version(
   codec: Codec(value),
   version: String,
