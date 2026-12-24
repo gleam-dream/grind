@@ -822,7 +822,9 @@ pub fn a_killed_try_frees_the_job_test() {
 
 /// The server does not see it when the host vanishes, or when a pooler dropped the
 /// parameter that makes it look. Then its own limit ends the transaction, also
-/// where the host has a longer one, which PostgreSQL already counts.
+/// where the host has a longer one, which PostgreSQL already counts. The limit
+/// comes three seconds after the kill, so a node that stands still for two seconds
+/// kills first.
 pub fn a_try_whose_kill_the_server_does_not_see_frees_the_job_test() {
   use database <- with_one_session
   use slow <- list.each([SlowStatement, SlowCommit, SlowSettlement, SlowDecline])
@@ -832,7 +834,7 @@ pub fn a_try_whose_kill_the_server_does_not_see_frees_the_job_test() {
     "SET transaction_timeout = '1min'",
   ])
 
-  is_free(claimed) |> should.be_false
+  is_free_within(claimed, 2000) |> should.be_false
   is_free_within(claimed, 1600) |> should.be_true
 }
 

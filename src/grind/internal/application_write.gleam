@@ -158,6 +158,12 @@ fn try_ms(within: Int) -> Int {
   within + 1000
 }
 
+/// How long after the kill PostgreSQL ends a try by itself. A node that stands
+/// still for less than this still kills first, and the kill must come first: see
+/// `open`. One second was too short for that. A server that cannot see the kill
+/// keeps the job's row locked for as long as this.
+const limit_after_kill_ms = 3000
+
 @external(erlang, "grind_queue_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
 
@@ -200,7 +206,7 @@ pub opaque type Open {
 /// parameter that pins the session. It has Grind's schema, also when an
 /// earlier function changed the session's.
 ///
-/// And PostgreSQL ends it one second after the try's cutoff, when Grind kills it.
+/// And PostgreSQL ends it `limit_after_kill_ms` after the cutoff, when Grind kills it.
 /// The kill closes the connection, which the server sees within
 /// `client_connection_check_interval`; the limit is for a server that cannot see
 /// it. The limit covers the deferred triggers of `COMMIT`. PostgreSQL then
@@ -219,7 +225,8 @@ pub fn open(
   let search_path = resolution_transaction.search_path(installation)
   use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
   let left_ms = int.max(cutoff.at_ms - monotonic_ms(), 0)
-  store.call_safely(transaction, sql.enter_try(_, search_path, left_ms + 1000))
+  let limit_ms = left_ms + limit_after_kill_ms
+  store.call_safely(transaction, sql.enter_try(_, search_path, limit_ms))
   |> result.replace(Open(transaction:, search_path:))
 }
 
