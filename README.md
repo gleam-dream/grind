@@ -46,7 +46,7 @@ exception = ">= 2.1.1 and < 3.0.0"
 pog = ">= 4.1.0 and < 4.2.0"
 ```
 
-The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The repository's development shell uses OTP 29 and PostgreSQL 17.
+The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. The repository's development shell uses OTP 29 and PostgreSQL 17.
 
 ## Quick start
 

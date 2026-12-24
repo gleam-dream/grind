@@ -118,8 +118,11 @@ const default_max_age_ms = 604_800_000
 
 /// A configuration that builds Grind's pool from the application's
 /// `pog.Config`, keeping its pool name, size and `search_path`. Grind adds
-/// two connection parameters: `READ COMMITTED` isolation, and an
-/// idle-in-transaction timeout of twice the statement deadline. Grind's own
+/// three connection parameters: `READ COMMITTED` isolation, an
+/// idle-in-transaction timeout of twice the statement deadline, and
+/// `client_connection_check_interval`, with which PostgreSQL ends a running
+/// statement soon after its connection is gone. They hold for the application's
+/// statements on this pool too. Grind's own
 /// statements run under its schema (`with_schema`), set for each storage
 /// call and restored before the connection returns to the pool, so the
 /// application's unqualified tables keep resolving through its own
@@ -484,7 +487,9 @@ pub type Message =
 pub type StartError {
   InvalidConfig(ConfigError)
   /// No connection could be made within the connect timeout, the first query
-  /// failed, or the server is older than PostgreSQL 17.
+  /// failed, or the server is older than PostgreSQL 17. A server that refuses
+  /// `client_connection_check_interval` (see `new`) gives
+  /// `ConnectionUnavailable`.
   Unavailable(pog.QueryError)
   /// The runtime would start consumers, but the schema is at `found`
   /// (`None`: not installed), below the `required` version. Configure
@@ -1575,8 +1580,7 @@ pub fn describe_config_error(error: ConfigError) -> String {
 pub fn describe_start_error(error: StartError) -> String {
   case error {
     InvalidConfig(error) -> describe_config_error(error)
-    Unavailable(reason) ->
-      "grind: the database is unavailable: " <> string.inspect(reason)
+    Unavailable(reason) -> runtime.describe_unavailable(reason)
     SchemaNotMigrated(found:, required:) ->
       runtime.describe_schema_behind(found, required)
     StartupMigrationFailed(error) ->

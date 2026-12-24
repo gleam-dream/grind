@@ -233,11 +233,21 @@ fn settle_schema(
 /// The failure as the child's start error, which a supervisor reports.
 fn describe_failure(failure: Failure) -> String {
   case failure {
-    DatabaseUnavailable(error) ->
-      "grind: the database is unavailable: " <> string.inspect(error)
+    DatabaseUnavailable(error) -> describe_unavailable(error)
     SchemaBehind(found:, required:) -> describe_schema_behind(found, required)
     StartupMigrationFailed(error) ->
       "grind: the startup migration failed: " <> string.inspect(error)
+  }
+}
+
+/// The driver only logs why a server refused a connection, so the text names what
+/// Grind itself asks of the server.
+pub fn describe_unavailable(error: pog.QueryError) -> String {
+  "grind: the database is unavailable: "
+  <> case error {
+    pog.ConnectionUnavailable ->
+      "no connection could be made. Check the address and the credentials, and that the server is PostgreSQL 17 or later and accepts the connection parameter client_connection_check_interval, which it refuses on Windows"
+    _ -> string.inspect(error)
   }
 }
 

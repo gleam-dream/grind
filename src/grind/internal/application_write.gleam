@@ -174,18 +174,38 @@ fn sent(committing: process.Subject(Nil)) -> Bool {
   process.receive(committing, within: 0) == Ok(Nil)
 }
 
-/// A transaction pinned to `READ COMMITTED`, the only kind `call` runs a
-/// function in.
+/// The transaction of a try, the only kind `call` runs a function in.
 pub opaque type Open {
-  Open(transaction: pog.Connection)
+  Open(transaction: pog.Connection, search_path: String)
 }
 
-/// Pins the transaction to `READ COMMITTED`, which the function may rely on
-/// and `grind.submit_in` requires, even where a pooler dropped the startup
-/// parameter that pins the session. Must be the transaction's first call.
-pub fn open(transaction: pog.Connection) -> Result(Open, pog.QueryError) {
-  store.call_safely(transaction, sql.pin_read_committed)
-  |> result.replace(Open(transaction:))
+/// Makes a transaction that is to lock a job's row the transaction of a try.
+/// Must be its first call.
+///
+/// It is pinned to `READ COMMITTED`, which the function may rely on and
+/// `grind.submit_in` requires, even where a pooler dropped the startup
+/// parameter that pins the session. It has Grind's schema, also when an
+/// earlier function changed the session's.
+///
+/// And PostgreSQL ends it, `COMMIT` included, one second after Grind kills a try
+/// with this deadline. The kill closes the connection, which the server sees
+/// within `client_connection_check_interval`; the limit is for a server that
+/// cannot see it. It must not come first: pgo 0.20 crashes the process of a
+/// connection that the server closes, and after six of them in ten seconds it
+/// restarts every connection of the pool, the application's too.
+pub fn open(
+  transaction: pog.Connection,
+  installation: job.Installation,
+  deadline_ms: Int,
+) -> Result(Open, pog.QueryError) {
+  let search_path = resolution_transaction.search_path(installation)
+  use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
+  store.call_safely(transaction, sql.enter_try(
+    _,
+    search_path,
+    deadline_ms + 2000,
+  ))
+  |> result.replace(Open(transaction:, search_path:))
 }
 
 /// Why the transaction of a `call` must roll back.
@@ -201,26 +221,28 @@ pub type CallError(error) {
 }
 
 /// Runs `function` under the application's `search_path`, checks that the
-/// transaction is still the same one, and scopes it to Grind again.
+/// transaction is still the same one, and gives it Grind's schema again.
 /// An error the function returns wins over what it did to the transaction.
 pub fn call(
   open: Open,
-  installation: job.Installation,
-  deadline_ms: Int,
   function: fn(pog.Connection) -> Result(a, error),
 ) -> Result(a, CallError(error)) {
-  let Open(transaction:) = open
+  let Open(transaction:, search_path:) = open
   use id <- result.try(
     transaction_id(transaction)
     |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
   )
   use Nil <- result.try(
-    enter_application(transaction)
+    case application_search_path() {
+      // A pool Grind owns alone: the function sees Grind's schema.
+      None -> Ok(Nil)
+      Some(search_path) -> set_search_path(transaction, search_path)
+    }
     |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) }),
   )
   use value <- result.try(function(transaction) |> result.map_error(Returned))
   use Nil <- result.try(still_open(transaction, id))
-  resolution_transaction.enter(transaction, installation, deadline_ms)
+  set_search_path(transaction, search_path)
   |> result.replace(value)
   |> result.map_error(fn(error) { StorageFailed(string.inspect(error)) })
 }
@@ -239,20 +261,14 @@ fn transaction_id(
   })
 }
 
-/// Sets the application's `search_path`, saved by the managed checkout,
-/// for the rest of the transaction. A pool Grind owns alone has none, and
-/// the function sees Grind's schema.
-fn enter_application(
+fn set_search_path(
   transaction: pog.Connection,
+  search_path: String,
 ) -> Result(Nil, pog.QueryError) {
-  case application_search_path() {
-    None -> Ok(Nil)
-    Some(search_path) ->
-      pog.query("SELECT set_config('search_path', $1, true)")
-      |> pog.parameter(pog.text(search_path))
-      |> store.execute_safely(on: transaction)
-      |> result.replace(Nil)
-  }
+  pog.query("SELECT set_config('search_path', $1, true)")
+  |> pog.parameter(pog.text(search_path))
+  |> store.execute_safely(on: transaction)
+  |> result.replace(Nil)
 }
 
 fn still_open(
@@ -266,5 +282,7 @@ fn still_open(
   }
 }
 
+/// The application's `search_path`, saved by the managed checkout of a pool that
+/// it shares with Grind.
 @external(erlang, "grind_postgres_ffi", "application_search_path")
 fn application_search_path() -> Option(String)

@@ -205,6 +205,54 @@ pub fn cancel_lock(
   |> pog.execute(db)
 }
 
+/// A row you get from running the `enter_try` query
+/// defined in `./src/grind/internal/sql/enter_try.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type EnterTryRow {
+  EnterTryRow(search_path: String, transaction_timeout: String)
+}
+
+/// PostgreSQL starts to count when the limit goes from 0 to a value, and ignores a
+/// change of a limit that already counts: so a longer limit of the host is
+/// first switched off. A shorter one counts since BEGIN and stays.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn enter_try(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Int,
+) -> Result(pog.Returned(EnterTryRow), pog.QueryError) {
+  let decoder = {
+    use search_path <- decode.field(0, decode.string)
+    use transaction_timeout <- decode.field(1, decode.string)
+    decode.success(EnterTryRow(search_path:, transaction_timeout:))
+  }
+
+  "-- PostgreSQL starts to count when the limit goes from 0 to a value, and ignores a
+-- change of a limit that already counts: so a longer limit of the host is
+-- first switched off. A shorter one counts since BEGIN and stays.
+SELECT
+  set_config('search_path', $1, true) AS search_path,
+  CASE WHEN host.limit_ms BETWEEN 1 AND $2::int THEN 'kept'
+  ELSE set_config('transaction_timeout',
+    left(set_config('transaction_timeout', '0', true), 0) || $2::int, true)
+  END AS transaction_timeout
+FROM (
+  SELECT extract(epoch FROM current_setting('transaction_timeout')::interval) * 1000 AS limit_ms
+) AS host;
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `find_receipt` query
 /// defined in `./src/grind/internal/sql/find_receipt.sql`.
 ///

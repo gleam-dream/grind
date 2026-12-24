@@ -289,25 +289,25 @@ fn try_once(
   // `None` rolls back a try whose job is no longer the one it took.
   let failed = fn(error) { Some(StorageFailed(string.inspect(error))) }
   use open <- result.try(
-    application_write.open(transaction) |> result.map_error(failed),
+    application_write.open(
+      transaction,
+      postgres.installation(database),
+      postgres.statement_deadline_ms(database),
+    )
+    |> result.map_error(failed),
   )
   use #(encoded_input, stored) <- result.try(lock(transaction, taken))
   use Nil <- result.try(
-    application_write.call(
-      open,
-      postgres.installation(database),
-      postgres.statement_deadline_ms(database),
-      end(
-        _,
-        Facts(
-          job_id:,
-          encoded_input:,
-          attempt: taken.attempt.attempt,
-          answer: stored,
-          correlation: taken.correlation,
-        ),
+    application_write.call(open, end(
+      _,
+      Facts(
+        job_id:,
+        encoded_input:,
+        attempt: taken.attempt.attempt,
+        answer: stored,
+        correlation: taken.correlation,
       ),
-    )
+    ))
     |> result.map_error(fn(error) { Some(call_failure(error)) }),
   )
   use finished <- result.try(

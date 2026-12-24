@@ -322,6 +322,12 @@ fn schema_is_valid(schema: String) -> Bool {
   && !string.starts_with(schema, "pg_")
 }
 
+/// How often PostgreSQL looks, while a statement runs, whether Grind's
+/// connection is still there. Without it a statement goes on after Grind gave up,
+/// keeps its locks, and may commit (ADR-0026). A check only polls the socket, so the
+/// interval is short: a statement that ends before the next check still commits.
+const client_connection_check_interval_ms = 200
+
 /// The constant transaction-local `lock_timeout` (milliseconds) every
 /// migration step's own transaction sets, right after its advisory lock and
 /// before running that step's statements — never itself configurable
@@ -429,6 +435,10 @@ pub fn validate(settings: Settings) -> Result(ValidatedSettings, ConfigError) {
             |> pog.connection_parameter(
               name: "idle_in_transaction_session_timeout",
               value: int.to_string(2 * settings.statement_deadline_ms),
+            )
+            |> pog.connection_parameter(
+              name: "client_connection_check_interval",
+              value: int.to_string(client_connection_check_interval_ms),
             )
           // A pool Grind owns alone (a URL source) pins every session's
           // `search_path` to exactly the schema. A pool built from the

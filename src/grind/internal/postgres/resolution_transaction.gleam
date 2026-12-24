@@ -45,14 +45,10 @@ pub fn enter(
       False -> Error(WrongDatabase)
     },
   )
-  let schema =
-    "\""
-    <> string.replace(job.installation_schema(installation), "\"", "\"\"")
-    <> "\""
   use _ <- result.try(
     store.call_safely(tx, sql.scope_resolution_transaction(
       _,
-      schema,
+      search_path(installation),
       deadline_ms,
     ))
     |> result.map_error(QueryFailed),
@@ -62,6 +58,13 @@ pub fn enter(
     settings.lock_timeout,
     settings.statement_timeout,
   ))
+}
+
+/// The `search_path` that holds only Grind's schema.
+pub fn search_path(installation: job.Installation) -> String {
+  "\""
+  <> string.replace(job.installation_schema(installation), "\"", "\"\"")
+  <> "\""
 }
 
 pub fn restore(

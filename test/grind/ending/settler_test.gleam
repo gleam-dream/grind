@@ -19,7 +19,7 @@ import grind/ended
 import grind/ending/support.{
   type Claimed, claim, count_rows, drain, finish, id, insert_row, is_repaired,
   make_due, plain, repair, rows_table, state, string_codec, try_ending, unique,
-  update_job, with_database, with_settings, with_short_deadline,
+  update_job, with_database, with_settings, with_short_deadline, with_url,
 }
 import grind/facade/support as facade
 import grind/internal/answer
@@ -791,6 +791,270 @@ pub fn a_drain_ends_the_jobs_it_runs_test() {
   grind.state(jobs, handle) |> should.equal(Ok(public_job.Discarded))
   count_rows(database, table) |> should.equal(1)
   drain(told) |> should.equal(["set aside"])
+}
+
+// -- The end of a try on the server ------------------------------------------------------
+
+type Slow {
+  SlowStatement
+  /// Each statement is short.
+  ManyStatements
+  /// A deferred trigger runs inside `COMMIT`.
+  SlowCommit
+  /// The function takes the server's limit away, against its documentation.
+  LimitRemoved
+  SlowSettlement
+  /// The decision cannot commit, and the write that records it is slow.
+  SlowDecline
+}
+
+/// Killing a try ends only the client. The server sees that the connection is
+/// gone, or it went on and kept the job's row locked for every node.
+pub fn a_killed_try_frees_the_job_test() {
+  use database <- with_one_session
+  use slow <- list.each([ManyStatements, SlowCommit, LimitRemoved])
+
+  use claimed <- try_slow(database, slow, host: [])
+
+  is_free_within(claimed, 600) |> should.be_true
+}
+
+/// The server does not see it when the host vanishes, or when a pooler dropped the
+/// parameter that makes it look. Then its own limit ends the transaction, also
+/// where the host has a longer one, which PostgreSQL already counts.
+pub fn a_try_whose_kill_the_server_does_not_see_frees_the_job_test() {
+  use database <- with_one_session
+  use slow <- list.each([SlowStatement, SlowCommit, SlowSettlement, SlowDecline])
+
+  use claimed <- try_slow(database, slow, host: [
+    "SET client_connection_check_interval = 0",
+    "SET transaction_timeout = '1min'",
+  ])
+
+  is_free(claimed) |> should.be_false
+  is_free_within(claimed, 1600) |> should.be_true
+}
+
+/// Runs one try that is killed at its deadline, on a session that `host` has set,
+/// and then `check`. The try commits nothing.
+fn try_slow(
+  database: postgres.Database,
+  slow: Slow,
+  host host: List(String),
+  check check: fn(Claimed) -> Nil,
+) -> Nil {
+  let connection = postgres.connection(database)
+  let queue = unique("settler-slow")
+  let table = rows_table(database, queue)
+  let _ =
+    trigger.stall_commit(
+      connection,
+      string.replace(queue, "-", "_"),
+      after: "INSERT",
+      on: table,
+      matching: "true",
+    )
+  let run = fn(transaction, statements) {
+    list.try_each(statements, execute(transaction, _))
+  }
+  let ending = fn(write) { plain(queue) |> worker.with_ending(write) }
+  let settling = fn(settle) {
+    plain(queue)
+    |> worker.with_abandonment(worker.HoldUncertain)
+    |> worker.with_settlement(settle)
+  }
+  let sleep = "SELECT pg_sleep(8)"
+  let claimed =
+    claim(
+      database,
+      case slow {
+        SlowStatement -> ending(fn(tx, _) { run(tx, [sleep]) })
+        ManyStatements ->
+          ending(fn(tx, _) {
+            run(tx, list.repeat("SELECT pg_sleep(0.8)::text", 9))
+          })
+        SlowCommit ->
+          ending(fn(tx, ended) { insert_row(tx, table, ended.job_id(ended)) })
+        LimitRemoved ->
+          ending(fn(tx, _) {
+            run(tx, ["SET LOCAL transaction_timeout = 0", sleep])
+          })
+        SlowSettlement ->
+          settling(fn(tx, _) {
+            run(tx, [sleep])
+            |> result.replace(worker.ConfirmFailure("never answered"))
+          })
+        SlowDecline -> settling(fn(_, _) { Ok(worker.AuthorizeReplay) })
+      },
+      "discard",
+    )
+  let job_id = id(claimed)
+  let set_session = fn() {
+    list.try_each(host, execute(connection, _)) |> should.equal(Ok(Nil))
+  }
+  case slow {
+    SlowSettlement | SlowDecline -> {
+      update_job(claimed, "cancel_requested_at = clock_timestamp()")
+      abandon(claimed)
+      use <- slow_update(claimed, "NEW.settle_at IS NULL")
+      set_session()
+      settle(claimed)
+      |> should.equal(settlement.TryFailed(job_id, settlement.FunctionTimedOut))
+      check(claimed)
+    }
+    _ -> {
+      finish(claimed) |> should.equal(Ok(True))
+      set_session()
+      try_ending(claimed)
+      |> should.equal(case slow {
+        SlowCommit -> ending.CommitUnknown(job_id)
+        _ -> ending.TryFailed(job_id, ending.FunctionTimedOut)
+      })
+      check(claimed)
+    }
+  }
+  count_rows(database, table) |> should.equal(0)
+}
+
+/// A shorter limit of the host ends the try first, and closes the connection.
+pub fn a_stricter_limit_of_the_host_stays_test() {
+  use database <- with_one_session
+  let worker =
+    plain(unique("settler-stricter"))
+    |> worker.with_ending(fn(transaction, _) {
+      execute(transaction, "SELECT pg_sleep(8)")
+    })
+  let claimed = claim(database, worker, "discard")
+  finish(claimed) |> should.equal(Ok(True))
+  let connection = postgres.connection(database)
+  execute(connection, "SET transaction_timeout = '700ms'")
+  |> should.equal(Ok(Nil))
+
+  let assert ending.TryFailed(_, ending.StorageFailed(_)) = try_ending(claimed)
+
+  // The pool's only connection is replaced.
+  execute(connection, "SELECT 1") |> should.equal(Ok(Nil))
+  is_free(claimed) |> should.be_true
+}
+
+/// A database of one connection, with the shortest storage deadline.
+fn with_one_session(run: fn(postgres.Database) -> Nil) -> Nil {
+  use url <- with_url
+  postgres.settings(url)
+  |> postgres.with_pool_size(1)
+  |> postgres.with_statement_deadline(1500)
+  |> postgres.with_unique_lock_wait(100)
+  |> with_settings(run)
+}
+
+/// A search or a claim that is slower than its caller waits commits nothing. It
+/// used to commit, and the job then waited a whole lease with nobody running it.
+pub fn a_statement_nobody_waits_for_commits_nothing_test() {
+  use database <- with_short_deadline
+  let worker = fn(name) {
+    plain(unique(name)) |> worker.with_ending(fn(_, _) { Ok(Nil) })
+  }
+
+  let searched = claim(database, worker("settler-late-take"), "discard")
+  finish(searched) |> should.equal(Ok(True))
+  {
+    use <- slow_update(searched, "true")
+    let assert Error(_) =
+      settler.end_one(database, searched.duties, lease_ms, [])
+    is_free_within(searched, 600) |> should.be_true
+  }
+  let assert ending.Ended(..) = try_ending(searched)
+
+  let queued = claim(database, worker("settler-late-claim"), "discard")
+  update_job(
+    queued,
+    "state = 'queued', attempt_id = NULL, attempt_owner = NULL, lease_expires_at = NULL",
+  )
+  {
+    use <- slow_update(queued, "true")
+    let assert Ok(workers) = registry.new(queued.queue)
+    let assert Ok(workers) = registry.register(workers, queued.definition)
+    let assert Error(_) =
+      attempt.claim_one(database, queued.queue, workers, "late", lease_ms)
+    is_free_within(queued, 600) |> should.be_true
+  }
+  state(queued) |> should.equal(job.Queued)
+}
+
+/// Makes each update of the job that fits `condition` take 8 seconds.
+fn slow_update(claimed: Claimed, condition: String, run: fn() -> a) -> a {
+  let remove =
+    trigger.install_trigger(
+      postgres.connection(claimed.database),
+      "settler_slow_update",
+      when: "BEFORE UPDATE",
+      on: "grind_jobs",
+      run: "IF NEW.id = "
+        <> int.to_string(id(claimed))
+        <> " AND "
+        <> condition
+        <> " THEN PERFORM pg_sleep(8); END IF;",
+    )
+  use <- exception.defer(remove)
+  run()
+}
+
+fn execute(connection: pog.Connection, sql: String) -> Result(Nil, String) {
+  pog.query(sql)
+  |> pog.execute(on: connection)
+  |> result.replace(Nil)
+  |> result.map_error(string.inspect)
+}
+
+/// Whether the job's row becomes free in the next `ms` milliseconds.
+fn is_free_within(claimed: Claimed, ms: Int) -> Bool {
+  is_free(claimed)
+  || case ms > 0 {
+    False -> False
+    True -> {
+      process.sleep(50)
+      is_free_within(claimed, ms - 50)
+    }
+  }
+}
+
+/// Whether no transaction holds the job's row, now.
+fn is_free(claimed: Claimed) -> Bool {
+  pog.query("SELECT 1 FROM grind_jobs WHERE id = $1 FOR UPDATE NOWAIT")
+  |> pog.parameter(pog.int(id(claimed)))
+  |> pog.execute(on: postgres.connection(claimed.database))
+  |> result.is_ok
+}
+
+/// A poll that finds nothing uses no transaction ID, or an idle queue would
+/// bring the next freeze of the whole cluster closer.
+pub fn an_empty_poll_uses_no_transaction_id_test() {
+  use database <- with_database
+  let queue = unique("settler-empty")
+  let worker =
+    settled_as_failed(queue) |> worker.with_ending(fn(_, _) { Ok(Nil) })
+  let duties = duties(worker)
+  let polls = 100
+  let before = next_transaction_id(database)
+
+  list.repeat(Nil, polls)
+  |> list.each(fn(_) {
+    settler.end_one(database, duties, lease_ms, [])
+    |> should.equal(Ok(ending.NothingDue))
+    settler.settle_one(database, duties, lease_ms, [])
+    |> should.equal(Ok(settlement.NothingDue))
+  })
+
+  // The server uses a few for itself.
+  { next_transaction_id(database) - before < polls } |> should.be_true
+}
+
+fn next_transaction_id(database: postgres.Database) -> Int {
+  let assert Ok(pog.Returned(rows: [id], ..)) =
+    pog.query("SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint")
+    |> pog.returning(decode.field(0, decode.int, decode.success))
+    |> pog.execute(on: postgres.connection(database))
+  id
 }
 
 // -- Too few connections ---------------------------------------------------------------
