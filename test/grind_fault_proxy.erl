@@ -35,7 +35,10 @@
 %%     statement at all and is left idle-in-transaction holding whatever locks
 %%     the transaction already took; the client never receives a reply either.
 %%
-%% In both cases the relay keeps both sockets open and keeps relaying
+%%   - `{replace, With}`: send the triggering chunk with `With` in place of the
+%%     pattern, and go on.
+%%
+%% In the first two cases the relay keeps both sockets open and keeps relaying
 %% traffic in the unaffected direction — this is a true half-open fault, not
 %% a disguised close.
 -module(grind_fault_proxy).
@@ -159,7 +162,11 @@ trigger_matches({armed, {on_sql, Pattern}, Action}, Data) ->
 match_pattern(Data, Pattern, Action) ->
     case binary:match(Data, Pattern) of
         nomatch -> false;
-        _ -> {true, Action}
+        _ ->
+            case Action of
+                {replace, With} -> {true, {replace, Pattern, With}};
+                _ -> {true, Action}
+            end
     end.
 
 %% ---------------------------------------------------------------------------
@@ -260,6 +267,9 @@ handle_client_data(S, Data) ->
         drop_reply ->
             gen_tcp:send(Srv, Data),
             S#{trailing => NewTrailing, discard_server => true};
+        {replace, Pattern, With} when byte_size(Pattern) =:= byte_size(With) ->
+            gen_tcp:send(Srv, binary:replace(Data, Pattern, With)),
+            S#{trailing => NewTrailing};
         drop_request ->
             S#{trailing => NewTrailing, discard_client => true}
     end.

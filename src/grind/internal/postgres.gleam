@@ -765,7 +765,7 @@ fn read_database_oid(
 
 /// Refuses a server without `transaction_timeout`, given its
 /// `server_version_num`.
-pub fn check_server_version(version: Int) -> Result(Nil, pog.QueryError) {
+fn check_server_version(version: Int) -> Result(Nil, pog.QueryError) {
   case version >= 170_000 {
     True -> Ok(Nil)
     False ->

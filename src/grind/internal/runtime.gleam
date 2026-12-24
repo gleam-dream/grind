@@ -247,6 +247,8 @@ pub fn describe_unavailable(error: pog.QueryError) -> String {
   <> case error {
     pog.ConnectionUnavailable ->
       "no connection could be made. Check the address and the credentials, and that the server is PostgreSQL 17 or later and accepts the connection parameter client_connection_check_interval, which it refuses on Windows"
+    // Grind's own reason has no SQLSTATE.
+    pog.PostgresqlError(code: "", message:, ..) -> message
     _ -> string.inspect(error)
   }
 }

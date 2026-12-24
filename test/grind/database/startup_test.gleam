@@ -7,6 +7,7 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor
 import gleam/otp/supervision
 import gleeunit/should
+import grind
 import grind/internal/pool
 import grind/internal/postgres
 import grind/internal/store
@@ -60,15 +61,34 @@ pub fn postgres_failed_installation_lookup_releases_resources_before_retry_test(
   postgres.migrate(database) |> should.be_ok()
 }
 
-/// PostgreSQL 16 has no `transaction_timeout`, so every try would fail there.
+/// PostgreSQL 16 has no `transaction_timeout`, so every try would fail there. The
+/// proxy makes the start read the version from a setting of this test.
 pub fn a_server_before_17_is_refused_by_its_version_test() {
-  let assert Error(pog.PostgresqlError(message:, ..)) =
-    postgres.check_server_version(160_015)
-  message
-  |> should.equal(
-    "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL 16",
+  use url <- with_url(database_url())
+  let assert Ok(config) = pog.url_config(process.new_name("startup_old"), url)
+  let assert Ok(#(proxy, port)) = fault_proxy.start(config.host, config.port)
+  use <- exception.defer(fn() { fault_proxy.stop(proxy) })
+  fault_proxy.arm(
+    proxy,
+    fault_proxy.Armed(
+      fault_proxy.OnSql("server_version_num"),
+      fault_proxy.Replace(with: "grind.test_version"),
+    ),
+    process.new_subject(),
   )
-  postgres.check_server_version(170_000) |> should.equal(Ok(Nil))
+
+  let assert Error(error) =
+    config
+    |> pog.host("127.0.0.1")
+    |> pog.port(port)
+    |> pog.connection_parameter("grind.test_version", "160015")
+    |> grind.new
+    |> grind.start(process.new_name("startup_old_grind"))
+
+  grind.describe_start_error(error)
+  |> should.equal(
+    "grind: the database is unavailable: Grind requires PostgreSQL 17 or later, and this server is PostgreSQL 16",
+  )
 }
 
 pub fn postgres_duplicate_start_preserves_live_pool_and_deadline_test() {

@@ -12,6 +12,7 @@ pub type Proxy
 
 /// What the proxy does to the first client -> server chunk that matches
 /// `Trigger`, once armed. One-shot: call `arm` again to re-arm.
+/// `Replace` puts text of the same length in place of an `OnSql` pattern.
 pub type DropAction {
   /// Forward the triggering chunk to the real server (it genuinely executes),
   /// then silently discard every server -> client byte afterward.
@@ -19,6 +20,7 @@ pub type DropAction {
   /// Never forward the triggering chunk, or anything the client sends
   /// afterward, to the real server.
   DropRequest
+  Replace(with: String)
 }
 
 /// What byte pattern in a client -> server chunk arms the fault.
