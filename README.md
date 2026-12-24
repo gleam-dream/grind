@@ -50,11 +50,19 @@ The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The s
 
 ### Behind a connection pooler
 
-Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop. Grind does not notice that.
+Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop.
+
+A start looks at one session of the shared pool, and at one opened as for renewing leases. It refuses to start when `client_connection_check_interval` is 0 there, or when the session is in another schema than Grind's. `grind.describe_start_error` says which. A start does not notice:
+
+- other sessions of the pooler that still have old settings
+- missing keepalives, in PostgreSQL or in PgBouncer
+- transaction mode
+
+With PgBouncer:
 
 - **Transaction mode does not work.** Grind's statements then run in the wrong schema, and its `search_path` reaches the application's queries.
-- **Session mode with `ignore_startup_parameters` alone is not safe.** Grind connects, but a claim, take or acknowledgement that nobody waits for keeps its locks until the statement ends, and can commit.
-- **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out a part, you lose a guard without a message.
+- **Session mode with `ignore_startup_parameters` alone is refused at start.** A claim, take or acknowledgement that nobody waits for would keep its locks until the statement ends, and could commit.
+- **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out the keepalives, you lose a guard without a message.
 
 In PgBouncer:
 
@@ -88,7 +96,7 @@ RECONNECT;
 
 `RELOAD` does not replace the sessions. A client that stays connected keeps its old session until it disconnects. A restart of PgBouncer replaces all of them.
 
-Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, a start with another schema used `public` without an error.
+Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, the connection that renews leases uses `public`, so a start with another schema is refused.
 
 ## Quick start
 

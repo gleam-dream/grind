@@ -703,7 +703,7 @@ pub fn attach(
   let pog.Config(pool_name:, ..) = reveal_config()
   let connection = pog.named_connection(pool_name)
   let give_up_at = monotonic_ms() + connect_timeout_ms
-  case read_database_oid_within(connection, give_up_at) {
+  case check_session_within(connection, "the shared pool", schema, give_up_at) {
     Error(error) -> Error(InstallationQueryFailed(error))
     Ok(database_oid) ->
       Ok(Database(
@@ -725,18 +725,52 @@ pub fn attach(
   }
 }
 
-/// Retries `read_database_oid` while no connection can be checked out, until
+/// Opens a connection as a consumer's renewal pool does, checks its session and
+/// closes it. The consumers open theirs later, where a refusal could not reach
+/// the caller of `start`, and a restart would depend on it.
+pub fn check_renewal_session(
+  database: Database,
+  pool_name: process.Name(pog.Message),
+  connect_timeout_ms: Int,
+) -> Result(Nil, pog.QueryError) {
+  let checked =
+    static_supervisor.new(static_supervisor.OneForOne)
+    |> static_supervisor.add(pool.supervised(
+      renewal_pool_config(database, pool_name),
+      database.statement_deadline_ms,
+    ))
+  case pool.start_unlinked(fn() { static_supervisor.start(checked) }) {
+    Error(_) -> Error(pog.ConnectionUnavailable)
+    Ok(started) -> {
+      // It ends with this process, should that be killed.
+      process.link(started.pid)
+      let session =
+        check_session_within(
+          pog.named_connection(pool_name),
+          "the connection that renews leases",
+          database.schema,
+          monotonic_ms() + connect_timeout_ms,
+        )
+      pool.abort_start(started.pid)
+      result.replace(session, Nil)
+    }
+  }
+}
+
+/// Retries `check_session` while no connection can be checked out, until
 /// `give_up_at` (monotonic milliseconds).
-fn read_database_oid_within(
+fn check_session_within(
   connection: pog.Connection,
+  place: String,
+  schema: String,
   give_up_at: Int,
 ) -> Result(Int, pog.QueryError) {
-  case read_database_oid(connection) {
+  case check_session(connection, place, schema) {
     Error(pog.ConnectionUnavailable) ->
       case monotonic_ms() < give_up_at {
         True -> {
           process.sleep(100)
-          read_database_oid_within(connection, give_up_at)
+          check_session_within(connection, place, schema, give_up_at)
         }
         False -> Error(pog.ConnectionUnavailable)
       }
@@ -747,51 +781,62 @@ fn read_database_oid_within(
 @external(erlang, "grind_queue_ffi", "monotonic_ms")
 fn monotonic_ms() -> Int
 
-/// This physical database's own OID (`pg_database.oid`), used only to build
-/// this `Database`'s in-memory `Installation` token — see `grind/internal/job`'s doc
-/// comment for what it is for. Cheap (a single scalar read against a tiny,
-/// always-cached system catalog) and run exactly once, right after the pool
-/// starts.
-fn read_database_oid(
+/// Refuses a session that Grind cannot rely on, and otherwise gives back the
+/// database's OID, for this `Database`'s in-memory `Installation` token (see
+/// `grind/internal/job`).
+///
+/// A pooler can drop connection parameters without a message. Grind would then
+/// run without its guard, or renew leases in another schema. Any interval but 0
+/// is accepted. A schema that does not exist yet is left to the migration.
+fn check_session(
   connection: pog.Connection,
+  place: String,
+  schema: String,
 ) -> Result(Int, pog.QueryError) {
   let query =
     pog.query(
-      "SELECT oid::int4, current_setting('server_version_num')::int4 FROM pg_database WHERE datname = current_database()",
+      "SELECT oid::int4, current_setting('server_version_num')::int4, current_setting('client_connection_check_interval') <> '0', COALESCE(current_schema()::text, ''), COALESCE(current_schema()::text = $1::text, NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname::text = $1::text)) FROM pg_database WHERE datname = current_database()",
     )
+    |> pog.parameter(pog.text(schema))
     |> pog.returning({
       use oid <- decode.field(0, decode.int)
       use version <- decode.field(1, decode.int)
-      decode.success(#(oid, version))
+      use guarded <- decode.field(2, decode.bool)
+      use current <- decode.field(3, decode.string)
+      use placed <- decode.field(4, decode.bool)
+      decode.success(#(oid, version, guarded, current, placed))
     })
-  case store.execute_safely(query, on: connection) {
-    Error(error) -> Error(error)
-    Ok(returned) ->
-      case returned.rows {
-        [#(oid, version)] ->
-          check_server_version(version) |> result.replace(oid)
-        _ ->
-          Error(pog.PostgresqlError(
-            "",
-            "",
-            "current_database() did not resolve to exactly one pg_database row",
-          ))
-      }
+  let refuse = fn(reason) { Error(pog.PostgresqlError("", "", reason)) }
+  let dropped = fn(reason) {
+    refuse(
+      "on "
+      <> place
+      <> ", "
+      <> reason
+      <> ". A connection pooler that drops connection parameters is the probable cause. See \"Behind a connection pooler\" in Grind's README",
+    )
   }
-}
-
-/// Refuses a server without `transaction_timeout`, given its
-/// `server_version_num`.
-fn check_server_version(version: Int) -> Result(Nil, pog.QueryError) {
-  case version >= 170_000 {
-    True -> Ok(Nil)
-    False ->
-      Error(pog.PostgresqlError(
-        "",
-        "",
+  use returned <- result.try(store.execute_safely(query, on: connection))
+  case returned.rows {
+    // Without `transaction_timeout`.
+    [#(_, version, _, _, _)] if version < 170_000 ->
+      refuse(
         "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL "
-          <> int.to_string(version / 10_000),
-      ))
+        <> int.to_string(version / 10_000),
+      )
+    [#(_, _, False, _, _)] ->
+      dropped(
+        "client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up",
+      )
+    [#(_, _, _, current, False)] ->
+      dropped(
+        "the schema is \"" <> current <> "\" and not \"" <> schema <> "\"",
+      )
+    [#(oid, _, _, _, _)] -> Ok(oid)
+    _ ->
+      refuse(
+        "current_database() did not resolve to exactly one pg_database row",
+      )
   }
 }
 

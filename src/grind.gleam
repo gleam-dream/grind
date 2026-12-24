@@ -140,8 +140,9 @@ const default_max_age_ms = 604_800_000
 ///   its own limit, 5 seconds by default, and what finished during the outage may
 ///   have committed.
 ///
-/// A pooler that drops these removes a guard without a message. The README has
-/// the setup for PgBouncer in session mode. Transaction mode does not work.
+/// A pooler that drops these removes a guard. `start` notices some of that and
+/// refuses. The README has the setup for PgBouncer in session mode, and says what
+/// `start` cannot notice. Transaction mode does not work.
 pub fn new(pool: pog.Config) -> Config {
   Config(
     pool: fn() { pool },
@@ -503,6 +504,7 @@ pub type StartError {
   /// No connection could be made within the connect timeout, the first query
   /// failed, or the server is older than PostgreSQL 17. A server or a pooler that
   /// refuses a connection parameter (see `new`) gives `ConnectionUnavailable`.
+  /// A session that `start` refuses is here too. `describe_start_error` says why.
   Unavailable(pog.QueryError)
   /// The runtime would start consumers, but the schema is at `found`
   /// (`None`: not installed), below the `required` version. Configure
@@ -525,6 +527,12 @@ pub fn named(name: process.Name(Message)) -> Grind {
 /// Starts a runtime that no supervisor owns, registered under `name`. Use
 /// `supervised` in an application; `start` suits scripts and tests. Stop it
 /// with `stop`.
+///
+/// Before it migrates or runs anything, Grind looks at one session of the shared
+/// pool and, on a node with consumers, at one opened as for renewing leases. It
+/// answers `Unavailable` when `client_connection_check_interval` is 0 there, or
+/// when the schema is not the one of `with_schema`. A pooler that drops
+/// connection parameters causes both.
 pub fn start(
   config: Config,
   name: process.Name(Message),
@@ -1590,6 +1598,8 @@ pub fn describe_config_error(error: ConfigError) -> String {
   }
 }
 
+/// The reason as a text for a person. For a session that `start` refused, it names
+/// what is wrong, the probable cause and the README section.
 pub fn describe_start_error(error: StartError) -> String {
   case error {
     InvalidConfig(error) -> describe_config_error(error)

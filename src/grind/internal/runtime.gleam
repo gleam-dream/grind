@@ -105,9 +105,9 @@ pub type Failure {
 
 /// The runtime as a supervised child registered under `name`. It reads the
 /// installation identity over the already-running pool, waiting up to the
-/// connect timeout, then settles the schema as `startup` says, before any
-/// consumer (a later child) starts. It sends a failure to `failures` when
-/// given one.
+/// connect timeout, checks the sessions, then settles the schema as `startup`
+/// says, before any consumer (a later child) starts. It sends a failure to
+/// `failures` when given one.
 pub fn child(
   validated: postgres.ValidatedSettings,
   name: process.Name(Message),
@@ -128,6 +128,9 @@ pub fn child(
       * { postgres.latest_schema_version() + 1 }
     RequireCurrentSchema | SkipSchemaCheck -> connect_timeout_ms + 5000
   }
+  // The renewal session is checked after the shared pool's.
+  let init_timeout_ms = init_timeout_ms + connect_timeout_ms + 5000
+  let checked_pool = process.new_name("grind_checked")
   let fail = fn(failure: Failure) {
     case failures {
       Some(failures) -> process.send(failures, failure)
@@ -143,8 +146,20 @@ pub fn child(
           fail(DatabaseUnavailable(error))
         Error(postgres.PoolStartFailed(_)) ->
           Error("grind: the database pool did not start")
-        Ok(database) ->
-          case settle_schema(database, startup) {
+        Ok(database) -> {
+          let checked = case queues {
+            [] -> Ok(Nil)
+            _ ->
+              postgres.check_renewal_session(
+                database,
+                checked_pool,
+                connect_timeout_ms,
+              )
+              |> result.map_error(DatabaseUnavailable)
+          }
+          let ready =
+            result.try(checked, fn(_) { settle_schema(database, startup) })
+          case ready {
             Error(failure) -> fail(failure)
             Ok(Nil) ->
               Ok(
@@ -158,6 +173,7 @@ pub fn child(
                 |> actor.returning(subject),
               )
           }
+        }
       }
     })
     |> actor.named(name)

@@ -8,13 +8,16 @@ import gleam/list
 import gleam/otp/actor
 import gleam/otp/static_supervisor
 import gleam/otp/supervision
+import gleam/result
 import gleam/string
 import gleeunit/should
 import grind
+import grind/facade/support.{int_codec}
 import grind/internal/pool
 import grind/internal/postgres
 import grind/internal/store
-import grind/support/env.{database_url, with_url}
+import grind/support/env.{database_url, unique_test_run_id, with_url}
+import grind/worker
 import pog
 
 @external(erlang, "grind_startup_probe", "resources")
@@ -92,6 +95,115 @@ pub fn a_server_before_17_is_refused_by_its_version_test() {
   |> should.equal(
     "grind: the database is unavailable: Grind requires PostgreSQL 17 or later, and this server is PostgreSQL 16",
   )
+}
+
+/// A pooler can drop Grind's connection parameters without a message. The proxy
+/// changes one in each session that sends it. A session with the guard off,
+/// or in another schema, is refused, and nothing is migrated.
+pub fn a_start_checks_the_sessions_it_gets_test() {
+  use url <- with_url(database_url())
+  let id = int.to_string(unique_test_run_id())
+  // As long as "public", which every session can use.
+  let absent = "s" <> string.slice("00000" <> id, -5, 5)
+  // Quoting changes the case and doubles the quote.
+  let present = "Start\"Up " <> id
+  let interval = "client_connection_check_interval\u{0000}"
+  let schema_of_renewals = fn(schema) {
+    "search_path\u{0000}\"" <> schema <> "\""
+  }
+  let cause =
+    ". A connection pooler that drops connection parameters is the probable cause. See \"Behind a connection pooler\" in Grind's README"
+
+  let start = fn(schema, sent, received) {
+    start_through_proxy(url, schema, sent, received)
+  }
+  // Before the first migration the schema does not exist.
+  start(present, "none", "none") |> should.equal(Ok(Nil))
+  start(present, "none", "none") |> should.equal(Ok(Nil))
+  // Any other value is the owner's choice.
+  start(present, interval <> "200", interval <> "999") |> should.equal(Ok(Nil))
+  start(present, interval <> "200", interval <> "000")
+  |> should.equal(Error(
+    "grind: the database is unavailable: on the shared pool, client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up"
+    <> cause,
+  ))
+  start(absent, schema_of_renewals(absent), schema_of_renewals("public"))
+  |> should.equal(Error(
+    "grind: the database is unavailable: on the connection that renews leases, the schema is \"public\" and not \""
+    <> absent
+    <> "\""
+    <> cause,
+  ))
+  schema_exists(url, absent) |> should.be_false
+  // The schema exists, but the session is in none.
+  let quoted = string.replace(present, "\"", "\"\"")
+  start(
+    present,
+    schema_of_renewals(quoted),
+    schema_of_renewals(string.repeat("x", string.length(quoted))),
+  )
+  |> should.equal(Error(
+    "grind: the database is unavailable: on the connection that renews leases, the schema is \"\" and not \""
+    <> present
+    <> "\""
+    <> cause,
+  ))
+}
+
+/// Starts Grind with a consumer and its startup migration through a proxy that
+/// replaces `sent`, and stops it. Gives back why it did not start.
+fn start_through_proxy(
+  url: String,
+  schema: String,
+  sent: String,
+  received: String,
+) -> Result(Nil, String) {
+  let assert Ok(config) = pog.url_config(process.new_name("startup_drop"), url)
+  let assert Ok(#(proxy, port)) = fault_proxy.start(config.host, config.port)
+  use <- exception.defer(fn() { fault_proxy.stop(proxy) })
+  fault_proxy.arm(
+    proxy,
+    fault_proxy.Armed(
+      fault_proxy.OnSql(sent),
+      fault_proxy.Replace(with: received),
+    ),
+    process.new_subject(),
+  )
+  config
+  |> pog.host("127.0.0.1")
+  |> pog.port(port)
+  |> pog.pool_size(1)
+  |> grind.new
+  |> grind.with_schema(schema)
+  |> grind.with_startup_migration
+  |> grind.with_worker(
+    worker.new(
+      "startup.checked",
+      input: int_codec(),
+      output: int_codec(),
+      perform: fn(n) { Ok(n) },
+    ),
+  )
+  |> grind.start(process.new_name("startup_drop_grind"))
+  |> result.map_error(grind.describe_start_error)
+  |> result.map(fn(started) {
+    let assert Ok(_) = grind.stop(started)
+    Nil
+  })
+}
+
+fn schema_exists(url: String, schema: String) -> Bool {
+  let assert Ok(config) = pog.url_config(process.new_name("startup_look"), url)
+  let assert Ok(started) = pog.start(config)
+  use <- exception.defer(fn() {
+    process.unlink(started.pid)
+    process.kill(started.pid)
+  })
+  let assert Ok(returned) =
+    pog.query("SELECT 1 FROM pg_namespace WHERE nspname = $1")
+    |> pog.parameter(pog.text(schema))
+    |> pog.execute(on: started.data)
+  returned.count == 1
 }
 
 /// Grind's connection parameters reach the server, on the pool that it shares
