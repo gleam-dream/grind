@@ -46,7 +46,57 @@ exception = ">= 2.1.1 and < 3.0.0"
 pog = ">= 4.1.0 and < 4.2.0"
 ```
 
-The Erlang target requires Gleam 1.18 or later and PostgreSQL. The repository's development shell uses OTP 29 and PostgreSQL 16.
+The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The server must accept the connection parameter `client_connection_check_interval`, which it refuses on systems that do not support it, such as Windows. A pool whose connection parameters set `default_transaction_isolation` to another level than `read committed` is refused at start, because Grind needs that level and your own transactions would lose theirs. Ask for the level in each transaction that needs it, or use a separate pool. The repository's development shell uses OTP 29 and PostgreSQL 17.
+
+### Behind a connection pooler
+
+Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop.
+
+A start looks at one session of the shared pool, and at one opened as for renewing leases. It refuses to start when `client_connection_check_interval` is 0 there, or when the session's current schema is not Grind's. The second also happens without a pooler, when the role lacks `USAGE` on the schema. `grind.describe_start_error` says which. A start does not notice:
+
+- other sessions of the pooler that still have old settings
+- missing keepalives, in PostgreSQL or in PgBouncer
+- transaction mode
+
+With PgBouncer:
+
+- **Transaction mode does not work.** Grind's statements then run in the wrong schema, and its `search_path` reaches the application's queries.
+- **Session mode with `ignore_startup_parameters` alone is refused at start.** A claim, take or acknowledgement that nobody waits for would keep its locks until the statement ends, and could commit.
+- **Session mode with all of the following works.** We ran Grind's tests of claims, renewal, recovery, settlements and endings through PgBouncer 1.25.2, and cut the network in front of it. If you leave out the keepalives, you lose a guard without a message.
+
+In PgBouncer:
+
+```ini
+pool_mode = session
+ignore_startup_parameters = client_connection_check_interval, default_transaction_isolation, idle_in_transaction_session_timeout, tcp_keepalives_idle, tcp_keepalives_interval, tcp_keepalives_count, tcp_user_timeout, search_path
+tcp_keepidle = 5
+tcp_keepintvl = 2
+tcp_keepcnt = 3
+tcp_user_timeout = 10000
+```
+
+In PostgreSQL, for the role that the pooler connects with. The settings hold for every application that uses this role, and the second one lowers a stricter default isolation level of the role. So give Grind a role of its own when another application relies on such a default:
+
+```sql
+ALTER ROLE app SET client_connection_check_interval = 200;
+ALTER ROLE app SET default_transaction_isolation = 'read committed';
+-- Twice the statement deadline, which is 4 seconds by default.
+ALTER ROLE app SET idle_in_transaction_session_timeout = 8000;
+ALTER ROLE app SET tcp_keepalives_idle = 5;
+ALTER ROLE app SET tcp_keepalives_interval = 2;
+ALTER ROLE app SET tcp_keepalives_count = 3;
+ALTER ROLE app SET tcp_user_timeout = 10000;
+```
+
+PostgreSQL applies these settings when a session starts, and PgBouncer keeps its server sessions open. After the change, and before you start Grind, stop the clients that already use this role and send this on PgBouncer's admin console:
+
+```sql
+RECONNECT;
+```
+
+`RELOAD` does not replace the sessions. A client that stays connected keeps its old session until it disconnects. A restart of PgBouncer replaces all of them.
+
+Use this only with Grind in its default schema, `public`, and keep `public` on the role's `search_path`. With `search_path` ignored, the connection that renews leases uses `public`, so a start with another schema is refused.
 
 ## Quick start
 

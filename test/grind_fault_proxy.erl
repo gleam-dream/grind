@@ -25,7 +25,7 @@
 %% assumption a hard requirement.
 %%
 %% Fault actions, applied at most once per `arm/3` call (one-shot; call `arm/3`
-%% again to re-arm):
+%% again to re-arm), but for the last:
 %%   - `drop_reply`: forward the triggering chunk to the real server (so the
 %%     statement actually executes and PostgreSQL genuinely processes it), but
 %%     silently discard every subsequent server -> client byte for the rest of
@@ -35,7 +35,12 @@
 %%     statement at all and is left idle-in-transaction holding whatever locks
 %%     the transaction already took; the client never receives a reply either.
 %%
-%% In both cases the relay keeps both sockets open and keeps relaying
+%%   - `{replace, With}`: send `With` in place of the pattern, on every
+%%     connection until the next `arm/3`. The relay keeps back the end of a chunk
+%%     that can be the start of the pattern, until the next chunk decides it.
+%%     After each chunk the subject of `arm/3` gets `{relayed, Kept}`.
+%%
+%% In the first two cases the relay keeps both sockets open and keeps relaying
 %% traffic in the unaffected direction — this is a true half-open fault, not
 %% a disguised close.
 -module(grind_fault_proxy).
@@ -79,7 +84,7 @@ stop(Controller) ->
 %% arm(Controller, Mode, NotifySubject) -> nil
 %%   Mode: `pass` | `{armed, on_commit | on_begin | {on_sql, Pattern}, drop_reply | drop_request}`
 %%     (the shape `grind/fault_proxy.gleam`'s `FaultMode` compiles to).
-%%   NotifySubject: a `gleam/erlang/process.Subject` (or `undefined`) sent
+%%   NotifySubject: a `gleam/erlang/process.Subject` sent
 %%     `{commit_seen, ConnId, UpstreamLocalPort}` the moment the fault fires.
 %%     `UpstreamLocalPort` is this relay's own local port on its connection to
 %%     the real PostgreSQL server — exactly the value that shows up as
@@ -124,9 +129,12 @@ controller_loop(State) ->
         {check, RelayPid, ConnId, LocalPort, Data} ->
             #{mode := Mode, notify := Notify, used := Used} = State,
             case (not Used) andalso trigger_matches(Mode, Data) of
+                {replace, Pattern, With} ->
+                    RelayPid ! {verdict, {replace, Pattern, With, Notify}},
+                    controller_loop(State);
                 {true, Action} ->
                     RelayPid ! {verdict, Action},
-                    notify(Notify, ConnId, LocalPort),
+                    notify(Notify, {commit_seen, ConnId, LocalPort}),
                     controller_loop(State#{used => true});
                 false ->
                     RelayPid ! {verdict, pass},
@@ -141,14 +149,24 @@ controller_loop(State) ->
             exit(normal)
     end.
 
-notify(undefined, _ConnId, _LocalPort) ->
-    ok;
-notify({subject, Pid, Tag}, ConnId, LocalPort) ->
-    Pid ! {Tag, {commit_seen, ConnId, LocalPort}},
+notify({subject, Pid, Tag}, Event) ->
+    Pid ! {Tag, Event},
     ok.
+
+%% How many bytes at the end of `Data` are the start of `Pattern`.
+begun(_Data, _Pattern, 0) ->
+    0;
+begun(Data, Pattern, Bytes) ->
+    Start = binary:part(Pattern, 0, Bytes),
+    case binary:longest_common_suffix([Data, Start]) of
+        Bytes -> Bytes;
+        _ -> begun(Data, Pattern, Bytes - 1)
+    end.
 
 trigger_matches(pass, _Data) ->
     false;
+trigger_matches({armed, {on_sql, Pattern}, {replace, With}}, _Data) ->
+    {replace, Pattern, With};
 trigger_matches({armed, on_commit, Action}, Data) ->
     match_pattern(Data, <<0, "commit", 0>>, Action);
 trigger_matches({armed, on_begin, Action}, Data) ->
@@ -203,6 +221,7 @@ init_conn(ClientSock, Controller, UpstreamHost, UpstreamPort) ->
                 conn_id => ConnId,
                 local_port => LocalPort,
                 trailing => <<>>,
+                held => <<>>,
                 discard_client => false,
                 discard_server => false
             });
@@ -237,14 +256,17 @@ handle_client_data(S = #{discard_client := true}, _Data) ->
     %% True half-open: bytes are neither forwarded nor acknowledged, and the
     %% socket is never closed.
     S;
-handle_client_data(S, Data) ->
+handle_client_data(S0, Received) ->
     #{
         controller := Controller,
         conn_id := ConnId,
         local_port := LocalPort,
         trailing := Trailing,
+        held := Held,
         server := Srv
-    } = S,
+    } = S0,
+    S = S0#{held => <<>>},
+    Data = <<Held/binary, Received/binary>>,
     Combined = <<Trailing/binary, Data/binary>>,
     Controller ! {check, self(), ConnId, LocalPort, Combined},
     Verdict =
@@ -260,6 +282,14 @@ handle_client_data(S, Data) ->
         drop_reply ->
             gen_tcp:send(Srv, Data),
             S#{trailing => NewTrailing, discard_server => true};
+        {replace, Pattern, With, Notify} ->
+            Parts = binary:split(Data, Pattern, [global]),
+            Bytes = begun(lists:last(Parts), Pattern, byte_size(Pattern) - 1),
+            Replaced = iolist_to_binary(lists:join(With, Parts)),
+            {Send, Hold} = split_binary(Replaced, byte_size(Replaced) - Bytes),
+            gen_tcp:send(Srv, Send),
+            notify(Notify, {relayed, Hold}),
+            S#{trailing => trailing_tail(<<Trailing/binary, Send/binary>>), held => Hold};
         drop_request ->
             S#{trailing => NewTrailing, discard_client => true}
     end.

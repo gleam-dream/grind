@@ -186,8 +186,11 @@ drain_wait(State) ->
     end.
 
 stop_process(Pid) ->
+    stop_process(Pid, shutdown).
+
+stop_process(Pid, Reason) ->
     Ref = monitor(process, Pid),
-    try gen_server:stop(Pid, shutdown, infinity)
+    try gen_server:stop(Pid, Reason, infinity)
     catch exit:_ -> ok end,
     receive {'DOWN', Ref, process, Pid, _} -> ok end.
 
@@ -210,7 +213,8 @@ start_unlinked(Start) ->
             {error, {init_exited, {abnormal, Reason}}}
     end.
 
+%% A caller that is linked to `Pid` stays linked until it has ended, so `Pid` also
+%% ends when the caller is killed meanwhile. A normal end does not end the caller.
 abort_start(Pid) ->
-    unlink(Pid),
-    stop_process(Pid),
+    stop_process(Pid, normal),
     nil.

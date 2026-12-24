@@ -66,6 +66,12 @@ pub fn with_poll_interval(queue: Queue, interval: Duration) -> Queue {
 }
 
 /// How long a claimed attempt's lease lasts between renewals.
+///
+/// When a node's host vanishes while one of its statements holds a job's row,
+/// PostgreSQL frees the row after about 11 seconds. A lease shorter than that
+/// does not recover such a job sooner, because recovery skips a locked row. The
+/// worker's abandonment policy (`worker.with_abandonment`) then decides whether
+/// the handler runs again.
 pub fn with_lease(queue: Queue, lease: Duration) -> Queue {
   queue_config.Queue(..queue, lease_ms: duration.to_milliseconds(lease))
 }

@@ -105,9 +105,9 @@ pub type Failure {
 
 /// The runtime as a supervised child registered under `name`. It reads the
 /// installation identity over the already-running pool, waiting up to the
-/// connect timeout, then settles the schema as `startup` says, before any
-/// consumer (a later child) starts. It sends a failure to `failures` when
-/// given one.
+/// connect timeout, checks the sessions, then settles the schema as `startup`
+/// says, before any consumer (a later child) starts. It sends a failure to
+/// `failures` when given one.
 pub fn child(
   validated: postgres.ValidatedSettings,
   name: process.Name(Message),
@@ -128,6 +128,9 @@ pub fn child(
       * { postgres.latest_schema_version() + 1 }
     RequireCurrentSchema | SkipSchemaCheck -> connect_timeout_ms + 5000
   }
+  // The renewal session is checked after the shared pool's.
+  let init_timeout_ms = init_timeout_ms + connect_timeout_ms + 5000
+  let checked_pool = process.new_name("grind_checked")
   let fail = fn(failure: Failure) {
     case failures {
       Some(failures) -> process.send(failures, failure)
@@ -143,8 +146,20 @@ pub fn child(
           fail(DatabaseUnavailable(error))
         Error(postgres.PoolStartFailed(_)) ->
           Error("grind: the database pool did not start")
-        Ok(database) ->
-          case settle_schema(database, startup) {
+        Ok(database) -> {
+          let checked = case queues {
+            [] -> Ok(Nil)
+            _ ->
+              postgres.check_renewal_session(
+                database,
+                checked_pool,
+                connect_timeout_ms,
+              )
+              |> result.map_error(DatabaseUnavailable)
+          }
+          let ready =
+            result.try(checked, fn(_) { settle_schema(database, startup) })
+          case ready {
             Error(failure) -> fail(failure)
             Ok(Nil) ->
               Ok(
@@ -158,6 +173,7 @@ pub fn child(
                 |> actor.returning(subject),
               )
           }
+        }
       }
     })
     |> actor.named(name)
@@ -233,11 +249,23 @@ fn settle_schema(
 /// The failure as the child's start error, which a supervisor reports.
 fn describe_failure(failure: Failure) -> String {
   case failure {
-    DatabaseUnavailable(error) ->
-      "grind: the database is unavailable: " <> string.inspect(error)
+    DatabaseUnavailable(error) -> describe_unavailable(error)
     SchemaBehind(found:, required:) -> describe_schema_behind(found, required)
     StartupMigrationFailed(error) ->
       "grind: the startup migration failed: " <> string.inspect(error)
+  }
+}
+
+/// The driver only logs why a server refused a connection, so the text names what
+/// Grind itself asks of the server.
+pub fn describe_unavailable(error: pog.QueryError) -> String {
+  "grind: the database is unavailable: "
+  <> case error {
+    pog.ConnectionUnavailable ->
+      "no connection could be made. Check the address and the credentials, and that the server accepts the connection parameters that Grind adds (see grind.new). It must be PostgreSQL 17 or later. On Windows it refuses client_connection_check_interval, and a pooler can refuse each one that it does not know"
+    // Grind's own reason has no SQLSTATE.
+    pog.PostgresqlError(code: "", message:, ..) -> message
+    _ -> string.inspect(error)
   }
 }
 

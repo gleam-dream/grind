@@ -206,8 +206,8 @@ fn end_one(
       take: take(queue, endings, lease_ms, candidates),
       choose: fn(taken: Taken) {
         let assert Ok(end) = due.for_contract(endings, taken.contract)
-        fn(session, committing) {
-          try_once(database, session, taken, end, committing)
+        fn(session, cutoff, committing) {
+          try_once(database, session, cutoff, taken, end, committing)
         }
       },
     ),
@@ -280,6 +280,7 @@ const is_due =
 fn try_once(
   database: Database,
   session: pog.Connection,
+  cutoff: application_write.Cutoff,
   taken: Taken,
   end: End,
   committing: process.Subject(Nil),
@@ -289,25 +290,21 @@ fn try_once(
   // `None` rolls back a try whose job is no longer the one it took.
   let failed = fn(error) { Some(StorageFailed(string.inspect(error))) }
   use open <- result.try(
-    application_write.open(transaction) |> result.map_error(failed),
+    application_write.open(transaction, postgres.installation(database), cutoff)
+    |> result.map_error(failed),
   )
   use #(encoded_input, stored) <- result.try(lock(transaction, taken))
   use Nil <- result.try(
-    application_write.call(
-      open,
-      postgres.installation(database),
-      postgres.statement_deadline_ms(database),
-      end(
-        _,
-        Facts(
-          job_id:,
-          encoded_input:,
-          attempt: taken.attempt.attempt,
-          answer: stored,
-          correlation: taken.correlation,
-        ),
+    application_write.call(open, end(
+      _,
+      Facts(
+        job_id:,
+        encoded_input:,
+        attempt: taken.attempt.attempt,
+        answer: stored,
+        correlation: taken.correlation,
       ),
-    )
+    ))
     |> result.map_error(fn(error) { Some(call_failure(error)) }),
   )
   use finished <- result.try(
