@@ -129,9 +129,11 @@ const default_max_age_ms = 604_800_000
 /// except for the first:
 ///
 /// - `default_transaction_isolation`: `read committed`. When `pool` has another
-///   value, also in its `options` parameter, `start` answers `StartFailed` before
-///   it opens the pool: your own transactions would lose that level. Ask for it at
-///   the start of each transaction that needs it, or use a separate pool. A
+///   value, `start` answers `StartFailed` before it opens the pool: your own
+///   transactions would lose that level. Ask for it at the start of each
+///   transaction that needs it, or use a separate pool. The `options` parameter
+///   of `pool` may not contain this name at all, whatever the value and also
+///   inside another value, because Grind sets the parameter itself. A
 ///   default of the role or the database (`ALTER ROLE ... SET`) is replaced and
 ///   not refused.
 /// - `idle_in_transaction_session_timeout`: twice the statement deadline.
@@ -522,7 +524,7 @@ pub type StartError {
   StartupMigrationFailed(MigrateError)
   /// The runtime's processes could not start, for example because another
   /// runtime already uses this name or pool name. Or the pool sets an isolation
-  /// level other than `read committed` (see `new`). The description never
+  /// level that Grind refuses (see `new`). The description never
   /// includes an exit reason, which could carry the pool configuration.
   StartFailed(description: String)
 }

@@ -290,8 +290,9 @@ fn schema_exists(url: String, schema: String) -> Bool {
 
 /// Grind's `read committed` would silently replace the level that the application
 /// chose for its own transactions. So the start is refused before a pool opens.
-/// PostgreSQL takes the last of several values, and the parameter before
-/// `options`. pog sends the parameter that was set last first.
+/// PostgreSQL takes the last of several values, and pog sends the one that was set
+/// last first. `options` may not name the setting, whatever its value and wherever
+/// the name stands.
 pub fn another_isolation_level_of_the_pool_is_refused_test() {
   use url <- with_url(database_url())
   let name = "default_transaction_isolation"
@@ -305,35 +306,47 @@ pub fn another_isolation_level_of_the_pool_is_refused_test() {
     |> start_checked("public")
   }
 
+  let set = fn(level) { "set " <> name <> " to \"" <> level <> "\"" }
+  let named = "name " <> name <> " in \"options\""
   list.each(
     [
-      #([#(name, "serializable")], "serializable"),
+      #([#(name, "serializable")], set("serializable")),
       #(
         [#(" Default_Transaction_Isolation ", " Repeatable Read ")],
-        "Repeatable Read",
+        set("Repeatable Read"),
       ),
-      #([#(name, "serializable"), #(name, "read committed")], "serializable"),
+      #(
+        [#(name, "serializable"), #(name, "read committed")],
+        set("serializable"),
+      ),
+      #([#("options", "-c work_mem=8MB -c " <> name <> "=serializable")], named),
+      #(
+        [#("options", "--Default-Transaction\\-Isolation=repeatable\\ read")],
+        named,
+      ),
+      #(
+        [#("options", "-c " <> name <> "=read\\ committed\t-c work_mem=8MB")],
+        named,
+      ),
+      #(
+        [#("options", "-c application_name=" <> name <> "=serializable")],
+        named,
+      ),
       #(
         [
-          #(
-            "options",
-            "-c work_mem=8MB -c " <> name <> "=serializable -c a.b=c",
-          ),
+          #("options", "-c " <> name <> "=serializable"),
+          #(name, "read committed"),
         ],
-        "serializable",
-      ),
-      #(
-        [#("options", "--default-transaction-isolation=repeatable\\ read")],
-        "repeatable read",
+        named,
       ),
     ],
     fn(refused) {
       // Nothing listens on this host, so an attempt to connect has another error.
       start("grind.invalid", refused.0)
       |> should.equal(Error(
-        "grind: the runtime did not start: the connection parameters of the pool set default_transaction_isolation to \""
+        "grind: the runtime did not start: the connection parameters of the pool "
         <> refused.1
-        <> "\", and Grind needs \"read committed\" on this pool. Ask for the level at the start of each of your transactions that needs it, with SET TRANSACTION ISOLATION LEVEL, or use a separate pool for them",
+        <> ", and Grind needs \"read committed\" on this pool. Ask for another level at the start of each of your transactions that needs it, with SET TRANSACTION ISOLATION LEVEL, or use a separate pool for them",
       ))
     },
   )
@@ -350,8 +363,6 @@ pub fn another_isolation_level_of_the_pool_is_refused_test() {
   use accepted <- list.each([
     [#(name, "Read Committed")],
     [#(name, "read committed"), #(name, "serializable")],
-    [#("options", "-c " <> name <> "=read\\ committed -c work_mem=8MB")],
-    [#("options", "-c " <> name <> "=serializable"), #(name, "read committed")],
     [#("options", "-c work_mem=8MB")],
   ])
   start(host, accepted) |> should.equal(Ok(Nil))
