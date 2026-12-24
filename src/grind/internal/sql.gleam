@@ -205,6 +205,68 @@ pub fn cancel_lock(
   |> pog.execute(db)
 }
 
+/// A row you get from running the `check_session` query
+/// defined in `./src/grind/internal/sql/check_session.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type CheckSessionRow {
+  CheckSessionRow(
+    database_oid: Int,
+    version: Int,
+    guarded: Bool,
+    current: String,
+    placed: Bool,
+  )
+}
+
+/// What the session of a new connection is: its database, the server's version,
+/// whether the server ends what Grind gives up, and whether the current schema is
+/// Grind's or Grind's does not exist yet.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn check_session(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(CheckSessionRow), pog.QueryError) {
+  let decoder = {
+    use database_oid <- decode.field(0, decode.int)
+    use version <- decode.field(1, decode.int)
+    use guarded <- decode.field(2, decode.bool)
+    use current <- decode.field(3, decode.string)
+    use placed <- decode.field(4, decode.bool)
+    decode.success(CheckSessionRow(
+      database_oid:,
+      version:,
+      guarded:,
+      current:,
+      placed:,
+    ))
+  }
+
+  "-- What the session of a new connection is: its database, the server's version,
+-- whether the server ends what Grind gives up, and whether the current schema is
+-- Grind's or Grind's does not exist yet.
+SELECT
+  oid::int4 AS database_oid,
+  current_setting('server_version_num')::int4 AS version,
+  current_setting('client_connection_check_interval') <> '0' AS guarded,
+  COALESCE(current_schema()::text, '') AS current,
+  COALESCE(
+    current_schema()::text = $1::text,
+    NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname::text = $1::text)
+  ) AS placed
+FROM pg_database WHERE datname = current_database()
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `enter_try` query
 /// defined in `./src/grind/internal/sql/enter_try.sql`.
 ///

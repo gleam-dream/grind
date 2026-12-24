@@ -793,19 +793,6 @@ fn check_session(
   place: String,
   schema: String,
 ) -> Result(Int, pog.QueryError) {
-  let query =
-    pog.query(
-      "SELECT oid::int4, current_setting('server_version_num')::int4, current_setting('client_connection_check_interval') <> '0', COALESCE(current_schema()::text, ''), COALESCE(current_schema()::text = $1::text, NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname::text = $1::text)) FROM pg_database WHERE datname = current_database()",
-    )
-    |> pog.parameter(pog.text(schema))
-    |> pog.returning({
-      use oid <- decode.field(0, decode.int)
-      use version <- decode.field(1, decode.int)
-      use guarded <- decode.field(2, decode.bool)
-      use current <- decode.field(3, decode.string)
-      use placed <- decode.field(4, decode.bool)
-      decode.success(#(oid, version, guarded, current, placed))
-    })
   let refuse = fn(reason) { Error(pog.PostgresqlError("", "", reason)) }
   let refuse_session = fn(reason) {
     refuse(
@@ -818,26 +805,28 @@ fn check_session(
   }
   let dropped =
     ". A connection pooler that drops connection parameters is the probable cause"
-  use returned <- result.try(store.execute_safely(query, on: connection))
+  use returned <- result.try(
+    store.call_safely(connection, sql.check_session(_, schema)),
+  )
   case returned.rows {
     // Without `transaction_timeout`.
-    [#(_, version, _, _, _)] if version < 170_000 ->
+    [sql.CheckSessionRow(version:, ..)] if version < 170_000 ->
       refuse(
         "Grind requires PostgreSQL 17 or later, and this server is PostgreSQL "
         <> int.to_string(version / 10_000),
       )
-    [#(_, _, False, _, _)] ->
+    [sql.CheckSessionRow(guarded: False, ..)] ->
       refuse_session(
         "client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up"
         <> dropped,
       )
-    [#(_, _, _, "", False)] ->
+    [sql.CheckSessionRow(current: "", placed: False, ..)] ->
       refuse_session(
         "there is no current schema, although \""
         <> schema
         <> "\" exists. The role probably lacks USAGE on it, or a connection pooler dropped search_path",
       )
-    [#(_, _, _, current, False)] ->
+    [sql.CheckSessionRow(current:, placed: False, ..)] ->
       refuse_session(
         "the schema is \""
         <> current
@@ -846,7 +835,7 @@ fn check_session(
         <> "\""
         <> dropped,
       )
-    [#(oid, _, _, _, _)] -> Ok(oid)
+    [sql.CheckSessionRow(database_oid:, ..)] -> Ok(database_oid)
     _ ->
       refuse(
         "current_database() did not resolve to exactly one pg_database row",
