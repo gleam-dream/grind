@@ -150,6 +150,52 @@ pub fn a_start_checks_the_sessions_it_gets_test() {
   ))
 }
 
+@external(erlang, "grind_startup_probe", "linked")
+fn linked(pid: process.Pid) -> List(process.Pid)
+
+/// A start can be killed while it checks the renewal session. The pool of that
+/// check has no other owner, so it must end too.
+pub fn a_killed_start_leaves_no_renewal_pool_test() {
+  use url <- with_url(database_url())
+  let assert Ok(config) = pog.url_config(process.new_name("startup_kill"), url)
+  let assert Ok(#(proxy, port)) = fault_proxy.start(config.host, config.port)
+  use <- exception.defer(fn() { fault_proxy.stop(proxy) })
+  let assert Ok(validated) =
+    config
+    |> pog.host("127.0.0.1")
+    |> pog.port(port)
+    |> postgres.settings_from_config
+    |> postgres.validate
+  let assert Ok(database) = postgres.start(validated)
+  use <- exception.defer(fn() { postgres.close(database) })
+  // The check waits for a reply that does not come.
+  let events = process.new_subject()
+  fault_proxy.arm(
+    proxy,
+    fault_proxy.Armed(
+      fault_proxy.OnSql("FROM pg_database WHERE datname = current_database()"),
+      fault_proxy.DropRequest,
+    ),
+    events,
+  )
+  let name = process.new_name("startup_killed")
+  let start =
+    process.spawn_unlinked(fn() {
+      postgres.check_renewal_session(database, name, 5000)
+    })
+  let assert Ok(_) = process.receive(events, 5000)
+  let assert [supervisor] = linked(start)
+  let monitor = process.monitor(supervisor)
+
+  process.kill(start)
+
+  process.new_selector()
+  |> process.select_specific_monitor(monitor, fn(_) { Nil })
+  |> process.selector_receive(3000)
+  |> should.equal(Ok(Nil))
+  process.named(name) |> should.equal(Error(Nil))
+}
+
 const no_schema_cause =
   ". The role probably lacks USAGE on it, or a connection pooler dropped search_path. See \"Behind a connection pooler\" in Grind's README"
 

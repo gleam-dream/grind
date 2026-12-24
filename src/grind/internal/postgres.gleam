@@ -739,11 +739,11 @@ pub fn check_renewal_session(
       renewal_pool_config(database, pool_name),
       database.statement_deadline_ms,
     ))
-  case pool.start_unlinked(fn() { static_supervisor.start(checked) }) {
+  // A supervisor ends with the process that started it. So this process starts it
+  // itself: no way to end it leaves the pool.
+  case static_supervisor.start(checked) {
     Error(_) -> Error(pog.ConnectionUnavailable)
     Ok(started) -> {
-      // It ends with this process, should that be killed.
-      process.link(started.pid)
       let session =
         check_session_within(
           pog.named_connection(pool_name),

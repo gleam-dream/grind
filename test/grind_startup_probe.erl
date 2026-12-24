@@ -1,5 +1,5 @@
 -module(grind_startup_probe).
--export([resources/0, pool_cache_counts/1, late_type_writer_drain/2, late_query_writer_drain/3]).
+-export([resources/0, linked/1, pool_cache_counts/1, late_type_writer_drain/2, late_query_writer_drain/3]).
 
 pool_cache_counts({pool, Name}) ->
     {length(ets:match_object(pg_types_table, {{Name, '_'}, '_'})),
@@ -13,6 +13,11 @@ resources() ->
     Deadlines = lists:sort([{Name, Value} ||
         {{grind_pg_deadline, Name}, Value} <- persistent_term:get()]),
     {Names, Deadlines, cache_keys(pg_types_table), cache_keys(pgo_query_cache)}.
+
+%% The processes that end with this one.
+linked(Pid) ->
+    {links, Links} = process_info(Pid, links),
+    [Link || Link <- Links, is_pid(Link)].
 
 cache_keys(Table) ->
     case ets:info(Table) of
