@@ -93,6 +93,22 @@ pub fn facade_stop_reports_a_process_that_still_runs_test() {
   stopped |> should.equal(Error(grind.StopTimedOut))
 }
 
+/// A queue that does not answer does not hide a process that still runs.
+pub fn facade_stop_reports_a_process_that_still_runs_beside_a_silent_queue_test() {
+  use url <- with_url(queue_database_url())
+  let #(jobs, coordinators) = start_with_running_jobs(url, [100])
+  let assert [coordinator] = coordinators
+  let assert Ok(pid) = process.named(coordinator)
+  let assert Ok(runtime.StopPlan(root:, ..)) = runtime.stop_plan(jobs)
+  suspend(pid)
+  suspend(root)
+  let stopped = grind.stop(jobs)
+  process.is_alive(root) |> should.be_true
+  resume(pid)
+  resume(root)
+  stopped |> should.equal(Error(grind.StopTimedOut))
+}
+
 /// Starts a runtime with one queue per grace, each running one job that
 /// outlives every grace here, and returns the queues' coordinators.
 fn start_with_running_jobs(

@@ -713,15 +713,17 @@ pub fn connection(grind: Grind) -> pog.Connection {
 /// How a `stop` ended.
 pub type StopOutcome {
   /// Every queue reported that it had no running job left within its grace.
-  /// A job lost earlier, when its queue's process crashed, is not counted;
-  /// its claim is recovered when its lease expires.
+  /// When a queue's process crashes, a job that it ran then, or that its
+  /// replacement started during the stop, is not counted; its claim is
+  /// recovered when its lease expires.
   StoppedCleanly
   /// These attempts were still running when their grace expired. Their
   /// claims are recovered when their leases expire.
   StoppedWithActiveWork(active_attempts: Int)
-  /// Every process stopped, but a queue did not say what it was running. At
-  /// least this many attempts were still running; there may have been more.
-  /// Their claims are recovered when their leases expire.
+  /// The runtime stopped, but a queue did not say what it was running, for
+  /// example because its process had crashed. At least this many attempts were
+  /// still running; there may have been more. Their claims are recovered when
+  /// their leases expire.
   StoppedUnconfirmed(active_attempts: Int)
 }
 
@@ -730,8 +732,9 @@ pub type StopError {
   NotStarted
   /// The runtime belongs to an application supervisor; stop it there.
   OwnedBySupervisor
-  /// The runtime's processes did not all stop in time, so some may still run,
-  /// and a new runtime under this name may be refused. Jobs may have been
+  /// The runtime did not stop in time, so its processes may still run, and a
+  /// new runtime under this name may be refused. A queue's process that stays
+  /// blocked for longer than its grace can cause this. Jobs may have been
   /// running; their claims are recovered when their leases expire.
   StopTimedOut
 }

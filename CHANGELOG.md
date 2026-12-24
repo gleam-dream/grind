@@ -20,7 +20,7 @@
 
   The compiler finds every Gleam use of an old label. A pattern without labels, such as `CodecMismatch(kind, a, b)`, still means the same, because the order is unchanged. Nothing finds a log query, dashboard or Erlang handler that reads the metadata of `[grind, job, contract_mismatch_recorded]` by key: change those by hand.
 
-- `grind.StopOutcome` has a new case, `StoppedUnconfirmed(active_attempts:)`: every process stopped, but a queue did not say what it was running. At least that many attempts were still running. Add it to a full match. `Error(StopTimedOut)` now means one thing: a process may still be running, so a new runtime under the same name may be refused. After `StoppedUnconfirmed` a deploy script can go on.
+- `grind.StopOutcome` has a new case, `StoppedUnconfirmed(active_attempts:)`: the runtime stopped, but a queue did not say what it was running. At least that many attempts were still running. Add it to a full match. `Error(StopTimedOut)` now means one thing: a process may still be running, so a new runtime under the same name may be refused. After `StoppedUnconfirmed` a deploy script can go on.
 
 ### Added
 
@@ -46,7 +46,7 @@
 - A settlement that finds no free connection stays due. It used to count as a try, wait a whole lease and report `SettlementCommitUnknown`, although nothing had been sent. A settlement function whose process died is reported as `SettlementFunctionCrashed` and no longer as `SettlementFunctionTimedOut`.
 - A settlement function whose linked process crashes no longer stops the queue's settler. Several such crashes in a few seconds stopped it for good, and no job of the queue was settled until the consumer restarted.
 - `grind.stop` waits one shutdown grace for a job that outlives it, then returns `StoppedWithActiveWork`. It used to wait a second grace, and with the default grace it returned `StopTimedOut` after 21 seconds.
-- `grind.stop` no longer returns `StoppedCleanly` while a job is still running, when a queue cannot report because its process is blocked or absent. Such a queue used to count as having no running jobs. The result is now `StoppedUnconfirmed`.
+- `grind.stop` no longer returns `StoppedCleanly` while a job is still running, when a queue cannot report because its process is blocked or absent. Such a queue used to count as having no running jobs. The result is now `StoppedUnconfirmed`, or `StopTimedOut` when the process stays blocked and the runtime does not stop in time.
 - `grind.stop` counts the running jobs of every queue when queues have different graces. It could miss a queue with a long grace when one with a short grace answered first.
 
 ## 0.4.0
