@@ -807,15 +807,17 @@ fn check_session(
       decode.success(#(oid, version, guarded, current, placed))
     })
   let refuse = fn(reason) { Error(pog.PostgresqlError("", "", reason)) }
-  let dropped = fn(reason) {
+  let refuse_session = fn(reason) {
     refuse(
       "on "
       <> place
       <> ", "
       <> reason
-      <> ". A connection pooler that drops connection parameters is the probable cause. See \"Behind a connection pooler\" in Grind's README",
+      <> ". See \"Behind a connection pooler\" in Grind's README",
     )
   }
+  let dropped =
+    ". A connection pooler that drops connection parameters is the probable cause"
   use returned <- result.try(store.execute_safely(query, on: connection))
   case returned.rows {
     // Without `transaction_timeout`.
@@ -825,12 +827,24 @@ fn check_session(
         <> int.to_string(version / 10_000),
       )
     [#(_, _, False, _, _)] ->
-      dropped(
-        "client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up",
+      refuse_session(
+        "client_connection_check_interval is 0, so PostgreSQL would not end what Grind gives up"
+        <> dropped,
+      )
+    [#(_, _, _, "", False)] ->
+      refuse_session(
+        "there is no current schema, although \""
+        <> schema
+        <> "\" exists. The role probably lacks USAGE on it, or a connection pooler dropped search_path",
       )
     [#(_, _, _, current, False)] ->
-      dropped(
-        "the schema is \"" <> current <> "\" and not \"" <> schema <> "\"",
+      refuse_session(
+        "the schema is \""
+        <> current
+        <> "\" and not \""
+        <> schema
+        <> "\""
+        <> dropped,
       )
     [#(oid, _, _, _, _)] -> Ok(oid)
     _ ->

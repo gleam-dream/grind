@@ -143,15 +143,47 @@ pub fn a_start_checks_the_sessions_it_gets_test() {
     schema_of_renewals(string.repeat("x", string.length(quoted))),
   )
   |> should.equal(Error(
-    "grind: the database is unavailable: on the connection that renews leases, the schema is \"\" and not \""
+    "grind: the database is unavailable: on the connection that renews leases, there is no current schema, although \""
     <> present
-    <> "\""
-    <> cause,
+    <> "\" exists"
+    <> no_schema_cause,
   ))
 }
 
-/// Starts Grind with a consumer and its startup migration through a proxy that
-/// replaces `sent`, and stops it. Gives back why it did not start.
+const no_schema_cause =
+  ". The role probably lacks USAGE on it, or a connection pooler dropped search_path. See \"Behind a connection pooler\" in Grind's README"
+
+/// PostgreSQL leaves out a schema that the role may not use, also on a direct
+/// connection.
+pub fn a_role_that_cannot_use_the_schema_is_told_so_test() {
+  use url <- with_url(database_url())
+  let role = "startup_role_" <> int.to_string(unique_test_run_id())
+  let assert Ok(config) = pog.url_config(process.new_name("startup_role"), url)
+  let assert Ok(owner) = pog.start(config)
+  use <- exception.defer(fn() {
+    process.unlink(owner.pid)
+    process.kill(owner.pid)
+  })
+  let run = fn(sql) {
+    let assert Ok(_) = pog.query(sql) |> pog.execute(on: owner.data)
+    Nil
+  }
+  run("CREATE ROLE " <> role <> " LOGIN")
+  use <- exception.defer(fn() { run("DROP ROLE " <> role) })
+  run("CREATE SCHEMA " <> role)
+  use <- exception.defer(fn() { run("DROP SCHEMA " <> role) })
+
+  let assert Ok(config) = pog.url_config(process.new_name("startup_drop"), url)
+  start_checked(config |> pog.user(role), role)
+  |> should.equal(Error(
+    "grind: the database is unavailable: on the shared pool, there is no current schema, although \""
+    <> role
+    <> "\" exists"
+    <> no_schema_cause,
+  ))
+}
+
+/// `start_checked` through a proxy that replaces `sent`.
 fn start_through_proxy(
   url: String,
   schema: String,
@@ -169,9 +201,13 @@ fn start_through_proxy(
     ),
     process.new_subject(),
   )
+  start_checked(config |> pog.host("127.0.0.1") |> pog.port(port), schema)
+}
+
+/// Starts Grind with a consumer and its startup migration, and stops it. Gives
+/// back why it did not start.
+fn start_checked(config: pog.Config, schema: String) -> Result(Nil, String) {
   config
-  |> pog.host("127.0.0.1")
-  |> pog.port(port)
   |> pog.pool_size(1)
   |> grind.new
   |> grind.with_schema(schema)

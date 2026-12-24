@@ -531,8 +531,9 @@ pub fn named(name: process.Name(Message)) -> Grind {
 /// Before it migrates or runs anything, Grind looks at one session of the shared
 /// pool and, on a node with consumers, at one opened as for renewing leases. It
 /// answers `Unavailable` when `client_connection_check_interval` is 0 there, or
-/// when the schema is not the one of `with_schema`. A pooler that drops
-/// connection parameters causes both.
+/// when the current schema is not the one of `with_schema`. A pooler that drops
+/// connection parameters can cause both. A role without USAGE on the schema
+/// causes the second, also on a direct connection.
 pub fn start(
   config: Config,
   name: process.Name(Message),

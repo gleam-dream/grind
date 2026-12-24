@@ -52,7 +52,7 @@ The Erlang target requires Gleam 1.18 or later and PostgreSQL 17 or later. The s
 
 Connect Grind directly to PostgreSQL where you can. Grind asks PostgreSQL to end what it has given up, with connection parameters that a pooler can drop.
 
-A start looks at one session of the shared pool, and at one opened as for renewing leases. It refuses to start when `client_connection_check_interval` is 0 there, or when the session is in another schema than Grind's. `grind.describe_start_error` says which. A start does not notice:
+A start looks at one session of the shared pool, and at one opened as for renewing leases. It refuses to start when `client_connection_check_interval` is 0 there, or when the session's current schema is not Grind's. The second also happens without a pooler, when the role lacks `USAGE` on the schema. `grind.describe_start_error` says which. A start does not notice:
 
 - other sessions of the pooler that still have old settings
 - missing keepalives, in PostgreSQL or in PgBouncer
