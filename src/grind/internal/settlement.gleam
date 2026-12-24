@@ -118,8 +118,16 @@ pub fn settle_next(
           choose: fn(taken: Taken) {
             let assert Ok(settle) = due.for_contract(settling, taken.contract)
             let has_ending = has_ending(taken.contract)
-            fn(session, committing) {
-              try_once(database, session, taken, settle, has_ending, committing)
+            fn(session, cutoff, committing) {
+              try_once(
+                database,
+                session,
+                cutoff,
+                taken,
+                settle,
+                has_ending,
+                committing,
+              )
             }
           },
         ),
@@ -335,6 +343,7 @@ type Abort {
 fn try_once(
   database: Database,
   session: pog.Connection,
+  cutoff: application_write.Cutoff,
   taken: Taken,
   settle: declared.Settle,
   has_ending: Bool,
@@ -342,11 +351,10 @@ fn try_once(
 ) -> Attempted {
   let Taken(job_id:, attempt_id:, ..) = taken
   let installation = postgres.installation(database)
-  let deadline_ms = postgres.statement_deadline_ms(database)
   let committed =
     store.transaction_safely(session, fn(transaction) {
       use open <- result.try(
-        application_write.open(transaction, installation, deadline_ms)
+        application_write.open(transaction, installation, cutoff)
         |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
       )
       use locked <- result.try(lock(transaction, job_id, attempt_id))
@@ -407,7 +415,7 @@ fn try_once(
       resolved
     }
     Refusal(Declines(reason)) ->
-      decline(database, session, job_id, attempt_id, reason, committing)
+      decline(database, session, cutoff, job_id, attempt_id, reason, committing)
     other -> other
   }
 }
@@ -463,6 +471,7 @@ fn abort(error: application_write.CallError(declared.Failure)) -> Abort {
 fn decline(
   database: Database,
   session: pog.Connection,
+  cutoff: application_write.Cutoff,
   job_id: Int,
   attempt_id: Int,
   reason: String,
@@ -474,7 +483,7 @@ fn decline(
       application_write.open(
         transaction,
         postgres.installation(database),
-        postgres.statement_deadline_ms(database),
+        cutoff,
       )
       |> result.map_error(fn(error) { Failed(storage_failed(error)) }),
     )

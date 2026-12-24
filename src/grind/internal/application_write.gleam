@@ -7,6 +7,7 @@
 
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
@@ -39,9 +40,15 @@ type Step(taken, a) {
 }
 
 /// A try: it runs on the connection of its take, and sends on the subject once
-/// COMMIT may be sent.
+/// COMMIT may be sent. It opens each of its transactions with its cutoff.
 pub type Try(a) =
-  fn(pog.Connection, process.Subject(Nil)) -> a
+  fn(pog.Connection, Cutoff, process.Subject(Nil)) -> a
+
+/// When Grind kills a try. Only `take_and_try` makes one, so a second transaction
+/// of a try cannot start a new budget.
+pub opaque type Cutoff {
+  Cutoff(at_ms: Int)
+}
 
 /// Runs `take`, a committed statement that returns at most one row, and then
 /// the try that `choose` gives for that row, on one connection. Without a
@@ -82,7 +89,7 @@ pub fn take_and_try(
   let outcome = case process.selector_receive(next, within: 2 * within) {
     Ok(Took(Ok(Some(#(taken, waiting))))) -> {
       process.send(waiting, choose(taken))
-      let result = case process.selector_receive(next, within: within + 1000) {
+      let result = case process.selector_receive(next, within: try_ms(within)) {
         Ok(Finished(result)) -> Ok(result)
         Ok(Gone) | Ok(Took(_)) -> Error(Died)
         Error(Nil) -> {
@@ -131,7 +138,8 @@ fn serve(
           let waiting = process.new_subject()
           process.send(steps, Took(Ok(Some(#(taken, waiting)))))
           let try = process.receive_forever(waiting)
-          Some(try(session, committing))
+          let cutoff = Cutoff(at_ms: monotonic_ms() + try_ms(within))
+          Some(try(session, cutoff, committing))
         }
         [] -> None
       }
@@ -143,6 +151,11 @@ fn serve(
     Ok(None) -> Took(Ok(None))
     Error(error) -> Took(Error(error))
   })
+}
+
+/// How long a try runs before it is killed: its deadline, and a second to end.
+fn try_ms(within: Int) -> Int {
+  within + 1000
 }
 
 @external(erlang, "grind_queue_ffi", "monotonic_ms")
@@ -187,7 +200,7 @@ pub opaque type Open {
 /// parameter that pins the session. It has Grind's schema, also when an
 /// earlier function changed the session's.
 ///
-/// And PostgreSQL ends it one second after Grind kills a try with this deadline.
+/// And PostgreSQL ends it one second after the try's cutoff, when Grind kills it.
 /// The kill closes the connection, which the server sees within
 /// `client_connection_check_interval`; the limit is for a server that cannot see
 /// it. The limit covers the deferred triggers of `COMMIT`. PostgreSQL then
@@ -201,15 +214,12 @@ pub opaque type Open {
 pub fn open(
   transaction: pog.Connection,
   installation: job.Installation,
-  deadline_ms: Int,
+  cutoff: Cutoff,
 ) -> Result(Open, pog.QueryError) {
   let search_path = resolution_transaction.search_path(installation)
   use _ <- result.try(store.call_safely(transaction, sql.pin_read_committed))
-  store.call_safely(transaction, sql.enter_try(
-    _,
-    search_path,
-    deadline_ms + 2000,
-  ))
+  let left_ms = int.max(cutoff.at_ms - monotonic_ms(), 0)
+  store.call_safely(transaction, sql.enter_try(_, search_path, left_ms + 1000))
   |> result.replace(Open(transaction:, search_path:))
 }
 

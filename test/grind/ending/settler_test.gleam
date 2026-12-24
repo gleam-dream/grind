@@ -680,7 +680,7 @@ pub fn a_try_ends_with_its_settler_test() {
           take: pog.query("SELECT 1")
             |> pog.returning(decode.at([0], decode.int)),
           choose: fn(_) {
-            fn(_, _) {
+            fn(_, _, _) {
               process.trap_exits(True)
               process.send(started, process.self())
               process.sleep(60_000)
@@ -804,7 +804,8 @@ type Slow {
   /// The function takes the server's limit away, against its documentation.
   LimitRemoved
   SlowSettlement
-  /// The decision cannot commit, and the write that records it is slow.
+  /// The decision takes most of the try's time and cannot commit, and the write
+  /// that records it is slow.
   SlowDecline
 }
 
@@ -884,7 +885,11 @@ fn try_slow(
             run(tx, [sleep])
             |> result.replace(worker.ConfirmFailure("never answered"))
           })
-        SlowDecline -> settling(fn(_, _) { Ok(worker.AuthorizeReplay) })
+        SlowDecline ->
+          settling(fn(_, _) {
+            process.sleep(1200)
+            Ok(worker.AuthorizeReplay)
+          })
       },
       "discard",
     )
