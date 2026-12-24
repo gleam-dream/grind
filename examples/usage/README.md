@@ -13,7 +13,7 @@ Compiled, runnable public API examples, one module under `src/grind_usage/` per 
 | `handler_testing` | `testing.perform` without a database and `testing.drain` on demand.                      |
 | `copy_cost`       | A worker that captures nothing large, and a test that bounds its size.                   |
 | `isolation`       | One installation per schema, and one pool shared with the application.                   |
-| `observations`    | Sinal events for acknowledgements and capacity.                                          |
+| `observations`    | Sinal events for acknowledgements and capacity; cancelling a job that no worker takes.   |
 | `uniqueness`      | Finding an existing job and rescheduling one across queues.                              |
 | `uncertain`       | Resolving an uncertain job, alone and in a transaction; declaring a worker's settlement. |
 | `endings`         | Writing the application's rows in the transaction that ends a job without success.       |

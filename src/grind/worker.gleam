@@ -202,7 +202,8 @@ pub fn infallible(
 /// run old and new jobs side by side, register the old codecs with the old
 /// worker version, and give the worker with the new codecs a new version
 /// (`with_version`). To give a waiting job up, cancel it with the handle of its
-/// submission: `grind.cancel` does not compare codec versions.
+/// submission: `grind.cancel` does not compare codec versions. Without the
+/// handle, see `telemetry.unrunnable_jobs`.
 ///
 /// **A unique job that waits blocks the next one.** When the key does not change
 /// with the codec, `grind.submit` answers `Existing` with the waiting job, and

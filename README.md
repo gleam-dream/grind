@@ -319,7 +319,7 @@ The write and the end of the job commit together or not at all.
 - It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
 - `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.
-- Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued, and `telemetry.unrunnable_jobs` reports them.
+- Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued. See [Cancel a job that no worker takes](#cancel-a-job-that-no-worker-takes).
 - Give the worker a new version when you add an ending to one that is already deployed, or accept that jobs which older nodes end during the deploy have no row.
 - Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
@@ -380,6 +380,55 @@ A handler that performs an outside effect returns `Failed` (or `Snoozed`) only w
 - Cancellation is cooperative intent. It cannot retract an effect or promise that the handler did no work. A running handler that returns `Succeeded` anyway, or whose result Grind refuses, keeps that outcome; one that fails, snoozes, discards or stops ends `Cancelled`, with no retry.
 - `await` may return `Pending`; it does not cancel the job. Its final storage read can exceed the requested wait, and queued database checkout can exceed the storage-call deadline.
 - Receipts are pruned with finished jobs. For deduplication or audit history that must outlive job retention, keep an application-owned business record.
+
+## Cancel a job that no worker takes
+
+A server takes only jobs whose worker, version and codec versions it registers. When you remove an old version too early, its jobs stay queued for ever. Deploy the version again, or cancel the jobs.
+
+`telemetry.unrunnable_jobs` with the work `Unclaimed` names such a job. Make sure first that no server or service still has these versions: the job may only be waiting for one. `grind.cancel` needs a handle. If you do not have the one of the submission, bind the job to a stand-in worker with the versions of the event:
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/grind_usage/observations.gleam#cancel-unclaimed -->
+```gleam
+fn cancel_unclaimed(
+  jobs: grind.Grind,
+  waiting: telemetry.UnrunnableJobsMetadata,
+) -> Result(grind.CancelResult, String) {
+  let codec = fn(version) {
+    worker.codec(fn(_) { Error("never written") }, decode.dynamic)
+    |> worker.with_codec_version(version)
+  }
+  // It never runs. It only says which contract the job has.
+  let stand_in =
+    worker.new(
+      waiting.example.worker_id,
+      input: codec(waiting.input_version),
+      output: codec(waiting.output_version),
+      perform: Ok,
+    )
+    |> worker.with_version(waiting.example.worker_version)
+  let stand_in = case waiting.error_version {
+    Some(version) -> worker.with_error_codec(stand_in, codec(version))
+    None -> stand_in
+  }
+  use handle <- result.try(
+    grind.bind(jobs, stand_in, waiting.example.job_id)
+    |> result.map_error(grind.describe_read_error),
+  )
+  grind.cancel(jobs, handle) |> result.map_error(grind.describe_cancel_error)
+}
+```
+
+<!-- prettier-ignore-end -->
+
+The event does not find every such job:
+
+- Each server with a consumer looks at the first 1,000 due jobs of its own queues, once a minute, and names one job for each queue. Jobs that stand behind 1,000 others are not found.
+- A queue without a consumer has no event.
+- A server also reports jobs that another service on the same queue runs, and every server repeats the report. Give each service its own queue.
+
+So no event does not mean that no job waits. `admin.statistics` reads how many jobs of any queue are due and how old the oldest is. It does not say which versions they need, and it reads all stored jobs of the queue.
 
 ## Learn more
 
