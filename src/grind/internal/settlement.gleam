@@ -209,16 +209,7 @@ fn take(
   lease_ms: Int,
   already: List(Int),
 ) -> pog.Query(Taken) {
-  pog.query(
-    "UPDATE grind_jobs AS job SET settle_at = "
-    <> due.postponed_sql("job.settle_tries", "$3")
-    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
-    <> is_due
-    <> " AND "
-    <> due.fits_sql("$2")
-    <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
-    <> due.contract_columns,
-  )
+  pog.query(take_sql())
   |> pog.parameter(pog.text(queue))
   |> pog.parameter(contracts(settling))
   |> pog.parameter(pog.int(lease_ms))
@@ -239,6 +230,19 @@ fn take(
       correlation:,
     ))
   })
+}
+
+/// Takes the next due job. Its parameters are the queue, the contracts, the
+/// lease in milliseconds and the jobs to leave out.
+pub fn take_sql() -> String {
+  "UPDATE grind_jobs AS job SET settle_at = "
+  <> due.postponed_sql("job.settle_tries", "$3")
+  <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
+  <> is_due
+  <> " AND "
+  <> due.unestimated_sql(due.fits_sql("$2"))
+  <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
+  <> due.contract_columns
 }
 
 /// `[grind, diagnostic, settlement]` for a try that applied no decision; an
