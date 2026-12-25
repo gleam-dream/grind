@@ -570,19 +570,40 @@ pub fn with_settlement(
 /// It runs for every `ended.Cause`: the last attempt, a declined retry, the
 /// snooze limit, a result Grind refuses, a discard, a cancellation of a job
 /// that ran, and a settlement's `ConfirmFailure`. It does not run for a success,
-/// a retry or a snooze, nor in these cases:
+/// a retry or a snooze.
 ///
-/// - **A person ends the job,** by cancelling one that waits or through
-///   `grind/admin`. Your row then still says what it said before, usually that
-///   the work is pending, although no job will do it. Whoever ends the job must
-///   write the row, or something of yours must look for such rows.
-/// - **The stored input does not decode.** The function needs it.
-/// - **A node whose worker has no ending runs or settles the job.** Adding an
-///   ending to a worker that is already deployed: keep its version, and until
-///   the last old node stops, a job that fails on an old node, or that an old
-///   node settles, ends without your row. Or give it a new version, and jobs
-///   queued under the old version wait until a node registers that version.
-///   Grind does not check this.
+/// **These six paths end a job without it.** Your row then still says what it
+/// said before, usually that the work is pending, although no job will do it:
+///
+/// 1. A person cancels a job that waits: one that never ran, or one that waits
+///    for its next try. `grind.cancel` then returns `CancelledBeforeRun`. The
+///    caller must write the row.
+/// 2. An operator confirms a failure with `admin.resolve_uncertain`, or ends a
+///    stored answer with `admin.end_answered_in`. The operator must write the
+///    row; `admin.resolve_uncertain_in` and `admin.end_answered_in` take the
+///    transaction for it.
+/// 3. The stored input does not decode. The function needs the input.
+/// 4. A node that registers the same worker without the ending runs the job.
+/// 5. Such a node settles the job, also when a node with the ending ran it.
+/// 6. A node of Grind 0.4.0 or earlier ends the job as `ContractMismatch`,
+///    because it registers other codec versions.
+///
+/// The last three need an old node, so they happen in a rolling deploy or after
+/// a rollback. Grind does not check for any of the six. If such a row matters,
+/// something of yours must look for rows whose job is over.
+///
+/// **There are two ways to add an ending to a worker that is already live:**
+///
+/// - **Keep the worker's version and accept the gap.** Until the last old node
+///   stops, a job that ends on an old node has no row. No job waits. This way
+///   needs a worker that already has its error codec: the first error codec
+///   changes what a node must register to take the job, as a new version does.
+/// - **Give the worker a new version and let jobs wait.** Old nodes do not touch
+///   the jobs of the new version, so each of them has its row; they wait until a
+///   new node runs. Jobs of the old version still end on old nodes without a
+///   row. Those that are left when the last old node stops wait, and keep their
+///   unique keys, until a node registers the old version: register it beside the
+///   new one until its jobs are finished.
 ///
 /// `write` runs under the application's `search_path` (on a runtime built
 /// from a database URL, Grind's own schema, so qualify your tables) and
