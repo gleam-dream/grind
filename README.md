@@ -385,7 +385,15 @@ A handler that performs an outside effect returns `Failed` (or `Snoozed`) only w
 
 A server takes only jobs whose worker, version and codec versions it registers. When you remove an old version too early, its jobs stay queued for ever. Deploy the version again, or cancel the jobs.
 
-`telemetry.unrunnable_jobs` with the work `Unclaimed` names such a job. Make sure first that no server or service still has these versions: the job may only be waiting for one. `grind.cancel` needs a handle. If you do not have the one of the submission, bind the job to a stand-in worker with the versions of the event:
+`telemetry.unrunnable_jobs` with the work `Unclaimed` names each queue and contract with such jobs, how many are due, and how long the oldest one is due. Every server sends it once a minute for all queues, so alert on the age:
+
+- The event names what one server cannot run. Another server or service may run it, as in a rolling deploy. Then the age stays low while that server keeps up.
+- The age of a job that no server runs grows with every event. Alert above the longest wait that you accept.
+- An event is sent for at most 100 contracts, those whose oldest jobs wait longest. `contracts` says how many there are.
+- A report that fails, for example because the database is away, sends nothing until the next minute.
+- The report reads all due jobs: about 20 ms with 100,000 of them and 140 ms with 1,000,000, on a local PostgreSQL 17.
+
+Before you cancel, make sure that no server or service still has these versions. `grind.cancel` needs a handle. If you do not have the one of the submission, take the ids of the queue's jobs from `admin.list` and bind each one to a stand-in worker with the contract of the event. A job of another contract is refused:
 
 <!-- prettier-ignore-start -->
 
@@ -393,27 +401,28 @@ A server takes only jobs whose worker, version and codec versions it registers. 
 ```gleam
 fn cancel_unclaimed(
   jobs: grind.Grind,
-  waiting: telemetry.UnrunnableJobsMetadata,
+  contract: telemetry.UnrunnableJobsMetadata,
+  job_id: Int,
 ) -> Result(grind.CancelResult, String) {
   let codec = fn(version) {
     worker.codec(fn(_) { Error("never written") }, decode.dynamic)
     |> worker.with_codec_version(version)
   }
-  // It never runs. It only says which contract the job has.
+  // It never runs. `bind` refuses a job of another contract.
   let stand_in =
     worker.new(
-      waiting.example.worker_id,
-      input: codec(waiting.input_version),
-      output: codec(waiting.output_version),
+      contract.worker_id,
+      input: codec(contract.input_version),
+      output: codec(contract.output_version),
       perform: Ok,
     )
-    |> worker.with_version(waiting.example.worker_version)
-  let stand_in = case waiting.error_version {
+    |> worker.with_version(contract.worker_version)
+  let stand_in = case contract.error_version {
     Some(version) -> worker.with_error_codec(stand_in, codec(version))
     None -> stand_in
   }
   use handle <- result.try(
-    grind.bind(jobs, stand_in, waiting.example.job_id)
+    grind.bind(jobs, stand_in, job_id)
     |> result.map_error(grind.describe_read_error),
   )
   grind.cancel(jobs, handle) |> result.map_error(grind.describe_cancel_error)
@@ -421,14 +430,6 @@ fn cancel_unclaimed(
 ```
 
 <!-- prettier-ignore-end -->
-
-The event does not find every such job:
-
-- Each server with a consumer looks at the first 1,000 due jobs of its own queues, once a minute, and names one job for each queue. Jobs that stand behind 1,000 others are not found.
-- A queue without a consumer has no event.
-- A server also reports jobs that another service on the same queue runs, and every server repeats the report. Give each service its own queue.
-
-So no event does not mean that no job waits. `admin.statistics` reads how many jobs of any queue are due and how old the oldest is. It does not say which versions they need, and it reads all stored jobs of the queue.
 
 ## Learn more
 

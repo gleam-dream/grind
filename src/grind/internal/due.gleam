@@ -20,7 +20,7 @@ pub type Contract {
 }
 
 /// Whether the row `job` was admitted under one of the contracts in the
-/// parameter `index`, which `contracts` encodes.
+/// parameter `index`, which `contracts` encodes, and is in its queue.
 pub fn fits_sql(index: String) -> String {
   registered_sql(
     index,
@@ -37,7 +37,7 @@ pub fn other_codecs_sql(index: String) -> String {
 fn registered_sql(index: String, codecs: String) -> String {
   "EXISTS (SELECT 1 FROM jsonb_to_recordset("
   <> index
-  <> "::jsonb) AS contract(worker_id text, worker_version text, input_version text, output_version text, error_version text) WHERE contract.worker_id = job.worker_id AND contract.worker_version = job.worker_version"
+  <> "::jsonb) AS contract(queue text, worker_id text, worker_version text, input_version text, output_version text, error_version text) WHERE contract.queue = job.queue AND contract.worker_id = job.worker_id AND contract.worker_version = job.worker_version"
   <> codecs
   <> ")"
 }
@@ -51,10 +51,12 @@ pub fn unestimated_sql(condition: String) -> String {
   "CASE WHEN " <> condition <> " THEN true ELSE false END"
 }
 
-/// The parameter for `fits_sql`.
-pub fn contracts(contracts: List(Contract)) -> pog.Value {
-  json.array(contracts, fn(contract) {
+/// The parameter for `fits_sql`: each contract with its queue.
+pub fn contracts(contracts: List(#(String, Contract))) -> pog.Value {
+  json.array(contracts, fn(entry) {
+    let #(queue, contract) = entry
     json.object([
+      #("queue", json.string(queue)),
       #("worker_id", json.string(contract.worker_id)),
       #("worker_version", json.string(contract.worker_version)),
       #("input_version", json.string(contract.input_version)),

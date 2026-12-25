@@ -26,7 +26,6 @@ import grind/internal/postgres/resolution
 import grind/internal/postgres/resolution_queries.{type ResolutionCommand}
 import grind/internal/settlement/declared
 import grind/internal/store
-import grind/internal/unrunnable
 import grind/internal/worker
 import grind/telemetry
 import pog
@@ -164,39 +163,22 @@ pub fn recognise_unmarked(
         <> " AND NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) RETURNING job.id",
       )
       |> pog.parameter(pog.text(queue))
-      |> pog.parameter(contracts(settling))
+      |> pog.parameter(contracts(queue, settling))
       |> pog.returning(decode.field(0, decode.int, decode.success))
       |> store.execute_safely(on: postgres.connection(database))
       |> result.map(fn(returned) { list.length(returned.rows) })
   }
 }
 
-/// Reports the jobs of `queue` that are due and whose worker and version are in
-/// `settling`, but under other codec versions. A job of a worker that declares
-/// no settlement here waits for an operator, and is not reported.
-pub fn report_unsettled(
-  database: Database,
-  queue: String,
-  settling: List(#(Contract, declared.Settle)),
-) -> Nil {
-  case settling {
-    [] -> Nil
-    _ ->
-      unrunnable.report(
-        database,
-        queue,
-        telemetry.Unsettled,
-        is_due <> " AND " <> due.other_codecs_sql("$2"),
-        [contracts(settling)],
-      )
-  }
-}
-
-const is_due =
+/// Which uncertain jobs are due for their worker's settlement.
+pub const is_due =
   "state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp()"
 
-fn contracts(settling: List(#(Contract, declared.Settle))) -> pog.Value {
-  due.contracts(list.map(settling, fn(entry) { entry.0 }))
+fn contracts(
+  queue: String,
+  settling: List(#(Contract, declared.Settle)),
+) -> pog.Value {
+  due.contracts(list.map(settling, fn(entry) { #(queue, entry.0) }))
 }
 
 /// Takes the earliest due job of a declared worker version. A job is due
@@ -211,7 +193,7 @@ fn take(
 ) -> pog.Query(Taken) {
   pog.query(take_sql())
   |> pog.parameter(pog.text(queue))
-  |> pog.parameter(contracts(settling))
+  |> pog.parameter(contracts(queue, settling))
   |> pog.parameter(pog.int(lease_ms))
   |> pog.parameter(pog.array(pog.int, already))
   |> pog.returning({

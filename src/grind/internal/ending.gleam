@@ -25,7 +25,6 @@ import grind/internal/due.{type Contract}
 import grind/internal/events
 import grind/internal/postgres.{type Database}
 import grind/internal/store
-import grind/internal/unrunnable
 import grind/internal/worker.{type Worker}
 import grind/telemetry
 import pog
@@ -250,7 +249,9 @@ fn take(
     <> due.contract_columns,
   )
   |> pog.parameter(pog.text(queue))
-  |> pog.parameter(due.contracts(list.map(endings, fn(entry) { entry.0 })))
+  |> pog.parameter(
+    due.contracts(list.map(endings, fn(entry) { #(queue, entry.0) })),
+  )
   |> pog.parameter(pog.int(lease_ms))
   |> pog.parameter(pog.array(pog.int, ids))
   |> pog.parameter(pog.array(pog.text, answer.known_causes()))
@@ -274,7 +275,7 @@ fn take(
   })
 }
 
-const is_due =
+pub const is_due =
   "state = 'executing' AND attempt_owner IS NULL AND COALESCE(settle_at, '-infinity') <= statement_timestamp()"
 
 fn try_once(
@@ -474,26 +475,4 @@ fn ended_cause(cause: answer.StoredCause) -> telemetry.JobEndedCause {
     answer.StoredCancelled | answer.StoredCancelledByCaller ->
       telemetry.JobCancelled
   }
-}
-
-/// Reports the answers of `queue` that are due and that no entry of `endings`
-/// can end.
-pub fn report_unended(
-  database: Database,
-  queue: String,
-  endings: List(#(Contract, End)),
-) -> Nil {
-  unrunnable.report(
-    database,
-    queue,
-    telemetry.Unended,
-    is_due
-      <> " AND NOT (failure_cause = ANY($3::text[]) AND "
-      <> due.fits_sql("$2")
-      <> ")",
-    [
-      due.contracts(list.map(endings, fn(entry) { entry.0 })),
-      pog.array(pog.text, answer.known_causes()),
-    ],
-  )
 }

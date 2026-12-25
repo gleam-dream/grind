@@ -18,7 +18,7 @@ import grind/internal/attempt/acknowledgement.{
 } as attempt_acknowledgement
 import grind/internal/convert
 import grind/internal/diagnostics
-import grind/internal/due.{type Contract, Contract}
+import grind/internal/due.{Contract}
 import grind/internal/ending
 import grind/internal/events
 import grind/internal/job.{type State}
@@ -27,7 +27,6 @@ import grind/internal/postgres.{type Database}
 import grind/internal/registry.{type Registry}
 import grind/internal/sql
 import grind/internal/store
-import grind/internal/unrunnable
 import grind/internal/worker
 import grind/telemetry
 import pog
@@ -754,7 +753,7 @@ pub fn claim_sql(contracts: Int) -> String {
 }
 
 /// Which waiting jobs are due to run.
-const is_due =
+pub const is_due =
   "state IN ('queued', 'scheduled', 'retryable') AND available_at <= statement_timestamp() AND cancel_requested_at IS NULL"
 
 /// Whether a row was admitted under the contract in the five parameters from
@@ -773,26 +772,6 @@ fn matches_sql(first: Int) -> String {
   <> " AND error_version IS NOT DISTINCT FROM "
   <> parameter(4)
   <> ")"
-}
-
-/// Reports the due jobs of `queue` that match none of `contracts`, the ones this
-/// node registers. Such jobs collect at the front of the queue, so it looks at
-/// the first 1,000 due jobs only and never reads a whole backlog.
-pub fn report_unclaimed(
-  database: Database,
-  queue: String,
-  contracts: List(Contract),
-) -> Nil {
-  unrunnable.report(
-    database,
-    queue,
-    telemetry.Unclaimed,
-    "id = ANY(ARRAY(SELECT id FROM grind_jobs WHERE queue = $1 AND "
-      <> is_due
-      <> " ORDER BY available_at, id LIMIT 1000)) AND NOT "
-      <> due.fits_sql("$2"),
-    [due.contracts(contracts)],
-  )
 }
 
 /// Binds one claimed row to its registered worker.

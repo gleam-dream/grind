@@ -3,7 +3,6 @@
 
 import exception
 import gleam/dynamic/decode
-import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
@@ -18,10 +17,6 @@ import grind/internal/worker
 import grind/support/consumer.{manual_policy}
 import grind/support/database.{with_database}
 import grind/support/env.{queue_database_url, unique_test_run_id, with_url}
-import grind/support/job_state.{wait_for_job_state}
-import grind/telemetry
-import pog
-import sinal
 
 /// A rolling deploy that changes a codec version. The node of the old release
 /// used to end the job of the new one, which could have run it.
@@ -67,59 +62,6 @@ pub fn postgres_a_claim_compares_the_whole_contract_test() {
   let assert Ok(claim) =
     attempt.claim_one(database, name, registered(name, node), "owner", 30_000)
   option.is_some(claim) |> should.equal(claimed)
-}
-
-/// The jobs that wait are reported with their contract, and the queue goes on
-/// with the others. A job that is not due yet, or that this node runs, is not
-/// reported.
-pub fn postgres_jobs_that_no_contract_matches_are_reported_test() {
-  use database_url <- with_url(queue_database_url())
-  use database <- with_database(database_url)
-  let name = unique("unclaimed")
-  let node = define(input: "1", output: "1", error: None)
-  let other = define(input: "1", output: "2", error: Some("3"))
-  let assert Ok(later) = postgres.submit(database, name, other, 1)
-  let assert Ok(_) =
-    pog.query(
-      "UPDATE grind_jobs SET available_at = clock_timestamp() + interval '1 hour' WHERE id = $1",
-    )
-    |> pog.parameter(pog.int(job.id_value(later)))
-    |> pog.execute(on: postgres.connection(database))
-  let assert Ok(first) = postgres.submit(database, name, other, 2)
-  let assert Ok(second) = postgres.submit(database, name, other, 3)
-  let assert Ok(runnable) = postgres.submit(database, name, node, 4)
-
-  let reports = process.new_subject()
-  let attachment =
-    sinal.observe(telemetry.unrunnable_jobs(), fn(measurements, metadata) {
-      case metadata.example.queue == name {
-        True -> process.send(reports, #(measurements, metadata))
-        False -> Nil
-      }
-    })
-  use <- exception.defer(fn() {
-    let _ = sinal.detach(attachment)
-    Nil
-  })
-  let assert Ok(policy) = queue.default_policy() |> queue.validate_policy
-  let assert Ok(consumer) =
-    queue.start(database, registered(name, node), policy)
-  use <- exception.defer(fn() { queue.stop(consumer) })
-
-  let assert Ok(#(measurements, metadata)) =
-    process.receive(reports, within: 5000)
-  measurements |> should.equal(telemetry.UnrunnableJobsMeasurements(count: 2))
-  metadata.work |> should.equal(telemetry.Unclaimed)
-  metadata.example.job_id |> should.equal(job.id_value(first))
-  metadata.example.worker_id |> should.equal("contract.worker")
-  metadata.example.worker_version |> should.equal("v1")
-  #(metadata.input_version, metadata.output_version, metadata.error_version)
-  |> should.equal(#("1", "2", Some("3")))
-  wait_for_job_state(database, runnable, job.Succeeded, 250)
-  |> should.equal(True)
-  list.each([later, first, second], fn(handle) {
-    postgres.state(database, handle) |> should.equal(Ok(job.Queued))
-  })
 }
 
 fn define(
