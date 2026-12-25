@@ -400,12 +400,37 @@ pub fn the_end_is_announced_once_after_the_row_can_be_read_test() {
 
   let assert Ok(#(_, event)) = process.receive(announced, within: 2000)
   event.final_state |> should.equal(public_job.Discarded)
-  event.cause |> should.equal(telemetry.JobDiscarded)
+  event.failure_cause |> should.equal(None)
   event.ending_try |> should.equal(2)
   event.attempt.attempt |> should.equal(1)
   process.receive(rows, within: 0) |> should.equal(Ok(#(1, job.Discarded)))
   try_ending(claimed) |> should.equal(ending.NothingDue)
   process.receive(announced, within: 200) |> should.equal(Error(Nil))
+}
+
+/// The event has the cause of `acknowledged`: why a failure was the last one.
+pub fn the_end_says_why_a_failure_was_the_last_one_test() {
+  use database <- with_database
+  let queue = unique("settler-cause")
+  let table = rows_table(database, queue)
+  let claimed =
+    claim(
+      database,
+      plain(queue) |> writing(table) |> worker.with_max_attempts(1),
+      "fail",
+    )
+  let #(announced, attachment) =
+    diagnostics.capture(telemetry.ended(), fn(metadata) {
+      metadata.ref.job_id == id(claimed)
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+
+  finish(claimed) |> should.equal(Ok(True))
+  let assert ending.Ended(..) = try_ending(claimed)
+
+  let assert Ok(#(_, event)) = process.receive(announced, within: 2000)
+  event.final_state |> should.equal(public_job.BusinessFailed)
+  event.failure_cause |> should.equal(Some(public_job.BudgetExhausted))
 }
 
 /// A node reports the answers it cannot end, and nothing when it can.
