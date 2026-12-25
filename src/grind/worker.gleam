@@ -582,7 +582,9 @@ pub fn with_settlement(
 ///    stored answer with `admin.end_answered_in`. The operator must write the
 ///    row; `admin.resolve_uncertain_in` and `admin.end_answered_in` take the
 ///    transaction for it.
-/// 3. The stored input does not decode. The function needs the input.
+/// 3. The stored input does not decode when an attempt starts. The function needs
+///    the input. If it stops decoding after the answer is stored, the job does
+///    not end: it stays `Executing`, and Grind tries the ending again.
 /// 4. A node that registers the same worker without the ending runs the job.
 /// 5. Such a node settles the job, also when a node with the ending ran it.
 /// 6. A node of Grind 0.4.0 or earlier ends the job as `ContractMismatch`,
