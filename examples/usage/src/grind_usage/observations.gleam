@@ -10,6 +10,7 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/time/duration
 import grind
+import grind/admin
 import grind/job
 import grind/telemetry
 import grind/worker
@@ -91,7 +92,7 @@ fn unclaimed(url: String) -> Nil {
   let reports = process.new_subject()
   let handler =
     sinal.observe(telemetry.unrunnable_jobs(), fn(_measurements, waiting) {
-      case waiting.example.queue == queue {
+      case waiting.queue == queue {
         True -> process.send(reports, waiting)
         False -> Nil
       }
@@ -101,10 +102,13 @@ fn unclaimed(url: String) -> Nil {
       _,
       job.new(work("1"), 4),
     ))
-  // A consumer reports when it starts, and then once a minute.
+  // A runtime reports when it starts, and then once a minute.
   use jobs <- support.with_grind(url, grind.with_worker(_, work("2")))
   let assert Ok(waiting) = process.receive(reports, 5000)
-  let assert Ok(grind.CancelledBeforeRun) = cancel_unclaimed(jobs, waiting)
+  let assert Ok([summary]) =
+    admin.list(jobs, admin.query(limit: 100) |> admin.in_queue(waiting.queue))
+  let assert Ok(grind.CancelledBeforeRun) =
+    cancel_unclaimed(jobs, waiting, summary.id)
   let assert Ok(job.Cancelled) = grind.state(jobs, grind.handle(admission))
   let _ = sinal.detach(handler)
   Nil
@@ -113,27 +117,28 @@ fn unclaimed(url: String) -> Nil {
 // snips-start: cancel-unclaimed
 fn cancel_unclaimed(
   jobs: grind.Grind,
-  waiting: telemetry.UnrunnableJobsMetadata,
+  contract: telemetry.UnrunnableJobsMetadata,
+  job_id: Int,
 ) -> Result(grind.CancelResult, String) {
   let codec = fn(version) {
     worker.codec(fn(_) { Error("never written") }, decode.dynamic)
     |> worker.with_codec_version(version)
   }
-  // It never runs. It only says which contract the job has.
+  // It never runs. `bind` refuses a job of another contract.
   let stand_in =
     worker.new(
-      waiting.example.worker_id,
-      input: codec(waiting.input_version),
-      output: codec(waiting.output_version),
+      contract.worker_id,
+      input: codec(contract.input_version),
+      output: codec(contract.output_version),
       perform: Ok,
     )
-    |> worker.with_version(waiting.example.worker_version)
-  let stand_in = case waiting.error_version {
+    |> worker.with_version(contract.worker_version)
+  let stand_in = case contract.error_version {
     Some(version) -> worker.with_error_codec(stand_in, codec(version))
     None -> stand_in
   }
   use handle <- result.try(
-    grind.bind(jobs, stand_in, waiting.example.job_id)
+    grind.bind(jobs, stand_in, job_id)
     |> result.map_error(grind.describe_read_error),
   )
   grind.cancel(jobs, handle) |> result.map_error(grind.describe_cancel_error)

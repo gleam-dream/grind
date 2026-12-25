@@ -1053,37 +1053,42 @@ pub type EndingFailedMetadata {
   )
 }
 
-/// Why this node leaves jobs of a queue alone.
+/// What waits for a step that this runtime cannot do.
 pub type UnrunnableWork {
-  /// The jobs are due to run, and this node registers no worker with their id,
-  /// version and codec versions. They stay queued. Only the first 1,000 due
-  /// jobs of the queue are looked at.
+  /// The jobs are due to run, and no consumer of this runtime accepts their
+  /// contract in their queue. They stay queued.
   Unclaimed
-  /// The jobs are answered and due to end, and no worker this node registers
-  /// for the queue has an ending for them: it lacks the worker, its version,
+  /// The jobs are answered and due to end, and no worker that this runtime
+  /// consumes has an ending for them: it lacks the queue, the worker, its version,
   /// its codec versions or the ending, or a newer Grind stored the answer.
   Unended
   /// The jobs are uncertain and due for their worker's declared settlement, and
-  /// this node registers that worker and version under other codec versions. A
-  /// job whose worker declares no settlement on this node is not reported: it
+  /// this runtime consumes that worker and version under other codec versions. A
+  /// job whose worker declares no settlement in this runtime is not reported: it
   /// waits for an operator. Nor is a job that a node before schema 14 held
   /// uncertain without a mark, until a node that can settle it starts.
   Unsettled
 }
 
-/// How many jobs were found. The count stops at 1,000, so 1,000 means "at
-/// least".
+/// The due jobs of one contract. `count` is how many, and `oldest_due_age_ms` how
+/// long the oldest is due.
+///
+/// `contracts` is how many contracts wait for the same work, this one included. A
+/// report names the 100 whose oldest jobs wait longest, so more than 100 means
+/// that the others are left out.
 pub type UnrunnableJobsMeasurements {
-  UnrunnableJobsMeasurements(count: Int)
+  UnrunnableJobsMeasurements(count: Int, oldest_due_age_ms: Int, contracts: Int)
 }
 
-/// `[grind, diagnostic, unrunnable_jobs]` metadata: why the jobs of one
-/// queue wait, and the one of them with the lowest id, with the codec versions
-/// it was admitted under.
+/// `[grind, diagnostic, unrunnable_jobs]` metadata: the work that waits, and the
+/// queue and the contract that its jobs were admitted under. `error_version` is
+/// `None` for a worker without an error codec.
 pub type UnrunnableJobsMetadata {
   UnrunnableJobsMetadata(
     work: UnrunnableWork,
-    example: JobRef,
+    queue: String,
+    worker_id: String,
+    worker_version: String,
     input_version: String,
     output_version: String,
     error_version: Option(String),
@@ -1265,27 +1270,44 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
   )
 }
 
-/// `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own
-/// sends it at most once a minute, and only when it finds such jobs. During a
-/// rolling deploy it is normal. It means a problem when it does not stop after
-/// the deploy. Two services that register different workers on one queue report
-/// each other's jobs at all times: give each its own queue. For `Unclaimed`,
-/// deploy a worker with the versions of the event, or cancel the jobs. For
-/// `Unended`, deploy the worker with its ending again, or end
-/// the jobs with `admin.end_answered_in`. For `Unsettled`, deploy the worker with
-/// the codec versions of the event again, or decide the jobs with
-/// `admin.resolve_uncertain`.
+/// `[grind, diagnostic, unrunnable_jobs]`: due jobs that this runtime cannot run,
+/// end or settle. It says nothing about other servers, which may run them. Every
+/// runtime sends one event for each queue and contract that has such jobs, when
+/// it starts and then once a minute. It looks at every due job of the schema, in
+/// every queue. A runtime without consumers can run no job, so it reports all
+/// that wait.
 ///
-/// **Cancel without the handle.** Give `grind.bind` the job's id and a stand-in
-/// worker, one with the worker id, the version and the codec versions of the
-/// event. `grind.cancel` takes the handle that it returns. The README has the
-/// code ("Cancel a job that no worker takes").
+/// **Alert on the age.** During a rolling deploy, or when another service uses the
+/// same schema, the event is normal, and `oldest_due_age_ms` stays low while the
+/// others keep up. A job that no server runs grows older with every report. So
+/// does one in a long queue of another server: alert above the longest wait that
+/// you accept.
 ///
-/// **What `Unclaimed` misses.** A consumer looks at the first 1,000 due jobs of
-/// its own queue and names one. Jobs behind 1,000 others, for example those of
-/// another service, are not found. A queue without a consumer has no event. No
-/// event therefore does not mean that no job waits. `admin.statistics` reads the
-/// number of due jobs of any queue and the age of the oldest.
+/// ```gleam
+/// sinal.observe(telemetry.unrunnable_jobs(), fn(waiting, contract) {
+///   case waiting.oldest_due_age_ms > 600_000 {
+///     True -> alert(contract)
+///     False -> Nil
+///   }
+/// })
+/// ```
+///
+/// For `Unclaimed`, deploy a worker with the versions of the event, or cancel the
+/// jobs. For `Unended`, deploy the worker with its ending again, or end the jobs
+/// with `admin.end_answered_in`. For `Unsettled`, deploy the worker with the codec
+/// versions of the event again, or decide the jobs with `admin.resolve_uncertain`.
+///
+/// **Cancel without the handle.** `admin.list` gives the ids of the queue's jobs.
+/// Give `grind.bind` an id and a stand-in worker, one with the worker id, the
+/// version and the codec versions of the event. `grind.cancel` takes the handle
+/// that it returns. The README has the code ("Cancel a job that no worker
+/// takes").
+///
+/// **Limits.** Every server repeats the report. Its cost grows with the backlog:
+/// about 20 ms with 100,000 due jobs and 140 ms with 1,000,000, on a local
+/// PostgreSQL 17 with all rows in memory. It uses one connection of the pool, and
+/// each of its three reads ends at the statement deadline. A read that fails sends
+/// no event for that minute, so no event does not prove that nothing waits.
 pub fn unrunnable_jobs() -> Event(
   UnrunnableJobsMeasurements,
   UnrunnableJobsMetadata,
@@ -1301,7 +1323,18 @@ fn unrunnable_jobs_measurements_fields() -> fields.Fields(
   UnrunnableJobsMeasurements,
 ) {
   use count <- fields.include(fields.int("count"), get: fn(m) { m.count })
-  fields.success(UnrunnableJobsMeasurements(count:))
+  use oldest_due_age_ms <- fields.include(
+    fields.int("oldest_due_age_ms"),
+    get: fn(m) { m.oldest_due_age_ms },
+  )
+  use contracts <- fields.include(fields.int("contracts"), get: fn(m) {
+    m.contracts
+  })
+  fields.success(UnrunnableJobsMeasurements(
+    count:,
+    oldest_due_age_ms:,
+    contracts:,
+  ))
 }
 
 fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
@@ -1315,7 +1348,14 @@ fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
     }),
     get: fn(m) { m.work },
   )
-  use example <- fields.include(job_ref_fields(), get: fn(m) { m.example })
+  use queue <- fields.include(fields.string("queue"), get: fn(m) { m.queue })
+  use worker_id <- fields.include(fields.string("worker_id"), get: fn(m) {
+    m.worker_id
+  })
+  use worker_version <- fields.include(
+    fields.string("worker_version"),
+    get: fn(m) { m.worker_version },
+  )
   use input_version <- fields.include(
     fields.string("input_version"),
     get: fn(m) { m.input_version },
@@ -1330,7 +1370,9 @@ fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
   )
   fields.success(UnrunnableJobsMetadata(
     work:,
-    example:,
+    queue:,
+    worker_id:,
+    worker_version:,
     input_version:,
     output_version:,
     error_version:,

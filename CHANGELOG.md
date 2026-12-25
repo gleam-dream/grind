@@ -34,7 +34,7 @@
   `grind.describe_read_error` now says `missing` where it said `none`. A match on `grind.CodecMismatch(..)` still compiles.
 
 - A server takes only jobs whose worker, version **and codec versions** it registers. It used to take a job with other codec versions and end it as `contract_mismatch`, although another server could have run it, for example during a rolling deploy. Such a job now stays queued, spends no attempt and keeps its unique key. See ADR-0027.
-  - Let the jobs of an old codec version finish before you remove it from your code. To give one up, cancel it with the handle of its submission. Without the handle, get one from `grind.bind` with a stand-in worker that has the job's worker ID, version and codec versions. `telemetry.unrunnable_jobs` carries them, and the README has the code.
+  - Let the jobs of an old codec version finish before you remove it from your code. To give one up, cancel it with the handle of its submission. Without the handle, get one from `grind.bind` with the job's id from `admin.list` and a stand-in worker that has the job's worker ID, version and codec versions. `telemetry.unrunnable_jobs` carries these, and the README has the code.
   - **A unique job can stop without an error.** The waiting job keeps its unique key. After a change of the output or error codec, a new submission with the same `unique.full_input` key gets `Existing` with the waiting job, and nothing runs until the period of the policy ends. With `unique.while_retained` it never ends. With a `unique.selected` key this also happens after a change of the input codec. The old job used to end and free its key. Cancel it with `grind.cancel` and the handle in `Existing`, then submit again.
   - A caller that waits for the result of such a job now keeps waiting. It used to get `Failed(ContractMismatch, ..)`.
   - `job.ContractMismatch` and `grind.ContractMismatch` stay, for the jobs that already ended so. During the deploy of 0.5.0 itself, servers on 0.4 still end jobs that way. So do not change a codec in the deploy that brings 0.5.0: a server on 0.4 can take a job of the new codec and end it. Change the codec in a later deploy, when no server runs 0.4 any more.
@@ -49,12 +49,13 @@
 - `testing.ended` builds the value an ending function receives, for a test. `testing.drain` runs the endings of the jobs it runs, and `admin.settle_due` runs due endings after due settlements.
 - `telemetry.ended` is a new lifecycle event, `[grind, job, ended]`. For a worker with an ending it says that the job is over; the `acknowledged` and `resolved` events of such a job say `Executing`. A count of failures for such a worker reads this event.
 - `telemetry.ending_failed` is a new diagnostic event, `[grind, diagnostic, ending_failed]`, with the job, the attempt, the try and the kind of failure of an ending function.
-- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own sends it at most once a minute, when its queue holds due jobs that this node leaves alone: `Unclaimed` for jobs whose worker, version or codec versions it does not register, among the first 1,000 due jobs only, `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. During a rolling deploy it is normal.
+- `telemetry.unrunnable_jobs` is a new diagnostic event, `[grind, diagnostic, unrunnable_jobs]`. Every runtime sends it when it starts and then once a minute, one event for each queue and contract with due jobs that this runtime cannot handle: `Unclaimed` for jobs that no consumer of the runtime accepts, `Unended` for answers it cannot end, `Unsettled` for settlements that it has only under other codec versions. It covers all queues and the whole backlog, and gives the number of jobs and the age of the oldest. Other servers may handle these jobs, so alert on the age. A report names at most 100 contracts for each kind of work, and `contracts` says how many there are.
 
 ### Changed
 
 - The description of a job that snoozed too often reads "snooze limit reached after 7 snoozes: ...". It used to name the worker's limit, which a deploy may have changed since. Review anything that searches for "snooze limit of".
-- Every consumer that polls on its own runs a settler process, also when no worker declares a settlement or an ending. It then runs two short queries a minute, for `telemetry.unrunnable_jobs`, and a third one when a worker declares a settlement.
+- Every consumer that polls on its own runs a settler process, also when no worker declares a settlement or an ending.
+- Every runtime, also one without consumers, runs three queries a minute for `telemetry.unrunnable_jobs`. They read all due jobs of the schema: about 20 ms with 100,000 of them and 140 ms with 1,000,000, on a local PostgreSQL 17.
 
 ### Fixed
 

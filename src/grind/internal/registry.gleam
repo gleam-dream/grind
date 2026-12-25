@@ -105,6 +105,10 @@ pub fn queue(registry: Registry) -> String {
   queue
 }
 
+pub fn selections(registry: Registry) -> List(Selection) {
+  registry.workers
+}
+
 /// The contracts of the jobs this node can run.
 pub fn contracts(registry: Registry) -> List(Contract) {
   list.map(registry.workers, fn(selection) { selection.contract })
@@ -112,12 +116,10 @@ pub fn contracts(registry: Registry) -> List(Contract) {
 
 /// What a queue's settler does (docs/design/design.typ, "Settler"): the erased
 /// settlement and the erased ending of each worker that declares one, under
-/// the contract its jobs were admitted with. `runs` are the contracts of all
-/// workers, for the report of the jobs that none of them matches.
+/// the contract its jobs were admitted with.
 pub type Duties {
   Duties(
     queue: String,
-    runs: List(Contract),
     settlements: List(#(Contract, declared.Settle)),
     endings: List(#(Contract, ending.End)),
   )
@@ -134,7 +136,6 @@ pub fn duties(registry: Registry) -> Duties {
   }
   Duties(
     queue:,
-    runs: contracts(registry),
     settlements: declaring(fn(selection) { selection.settle }),
     endings: declaring(fn(selection) { selection.end }),
   )

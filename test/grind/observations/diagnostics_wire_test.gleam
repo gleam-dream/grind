@@ -454,28 +454,40 @@ pub fn ending_failed_native_contract_test() {
 
 pub fn unrunnable_jobs_native_contract_test() {
   let event = telemetry.unrunnable_jobs()
-  let measurements = native_map([#("count", dynamic.int(7))])
+  let measurements =
+    native_map([
+      #("count", dynamic.int(7)),
+      #("oldest_due_age_ms", dynamic.int(90_000)),
+      #("contracts", dynamic.int(2)),
+    ])
   use #(work, name) <- list.each([
     #(telemetry.Unclaimed, "unclaimed"),
     #(telemetry.Unended, "unended"),
     #(telemetry.Unsettled, "unsettled"),
   ])
   let base =
-    native_map(
-      list.append(ref_entries(), [
-        #("work", dynamic.string(name)),
-        #("input_version", dynamic.string("in-v1")),
-        #("output_version", dynamic.string("out-v1")),
-        #("error_version", dynamic.string("err-v1")),
-      ]),
-    )
+    native_map([
+      #("work", dynamic.string(name)),
+      #("queue", dynamic.string("emails")),
+      #("worker_id", dynamic.string("send")),
+      #("worker_version", dynamic.string("2")),
+      #("input_version", dynamic.string("in-v1")),
+      #("output_version", dynamic.string("out-v1")),
+      #("error_version", dynamic.string("err-v1")),
+    ])
   round_trip(
     event,
     "unrunnable_jobs",
-    telemetry.UnrunnableJobsMeasurements(7),
+    telemetry.UnrunnableJobsMeasurements(
+      count: 7,
+      oldest_due_age_ms: 90_000,
+      contracts: 2,
+    ),
     telemetry.UnrunnableJobsMetadata(
       work:,
-      example: context().ref,
+      queue: "emails",
+      worker_id: "send",
+      worker_version: "2",
       input_version: "in-v1",
       output_version: "out-v1",
       error_version: Some("err-v1"),
