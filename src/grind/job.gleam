@@ -24,7 +24,7 @@
 //// `State` may gain variants; branch on `is_finished` or `state_name`
 //// where a new state should not break your code.
 
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import grind/internal/admission
@@ -81,11 +81,13 @@ pub type TerminalCause {
   SnoozeLimitReached
 }
 
-/// Which of a worker's codecs a contract check concerns.
-pub type CodecKind {
-  InputCodec
-  OutputCodec
-  ErrorCodec
+/// A stored codec version that differs from the worker's. `registered` is what
+/// the worker declares, `stored` what the job holds. `None` means no error
+/// codec, which only `worker.with_error_codec` adds.
+pub type CodecMismatch {
+  InputCodecMismatch(registered: String, stored: String)
+  OutputCodecMismatch(registered: String, stored: String)
+  ErrorCodecMismatch(registered: Option(String), stored: Option(String))
 }
 
 /// A job for `worker` with `input`, to run now in the worker's queue.

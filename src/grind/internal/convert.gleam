@@ -46,10 +46,13 @@ pub fn terminal_cause(
   }
 }
 
-pub fn codec_kind(kind: definition.CodecKind) -> job.CodecKind {
-  case kind {
-    definition.InputCodec -> job.InputCodec
-    definition.OutputCodec -> job.OutputCodec
-    definition.ErrorCodec -> job.ErrorCodec
+pub fn codec_mismatch(mismatch: definition.CodecMismatch) -> job.CodecMismatch {
+  case mismatch {
+    definition.InputCodecMismatch(registered:, stored:) ->
+      job.InputCodecMismatch(registered:, stored:)
+    definition.OutputCodecMismatch(registered:, stored:) ->
+      job.OutputCodecMismatch(registered:, stored:)
+    definition.ErrorCodecMismatch(registered:, stored:) ->
+      job.ErrorCodecMismatch(registered:, stored:)
   }
 }

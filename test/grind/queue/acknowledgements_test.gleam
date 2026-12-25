@@ -331,11 +331,12 @@ pub fn postgres_acknowledgement_persists_a_receipt_test() {
     worker.ExecutedSuccess("ack-output-v2", "\"wrong-codec\""),
   )
   |> should.equal(
-    Error(postgres.QueueAckProposalCodecMismatch(
-      kind: worker.OutputCodec,
-      stored: "ack-output-v1",
-      registered: "ack-output-v2",
-    )),
+    Error(
+      postgres.QueueAckProposalCodecMismatch(worker.OutputCodecMismatch(
+        registered: "ack-output-v2",
+        stored: "ack-output-v1",
+      )),
+    ),
   )
   let #(claimed_id, attempt_id, epoch) = attempt.claim_identity(claimed)
   let command_id =
