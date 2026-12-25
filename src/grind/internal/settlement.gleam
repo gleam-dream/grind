@@ -26,7 +26,6 @@ import grind/internal/postgres/resolution
 import grind/internal/postgres/resolution_queries.{type ResolutionCommand}
 import grind/internal/settlement/declared
 import grind/internal/store
-import grind/internal/unrunnable
 import grind/internal/worker
 import grind/telemetry
 import pog
@@ -164,39 +163,22 @@ pub fn recognise_unmarked(
         <> " AND NOT EXISTS (SELECT 1 FROM grind_job_acknowledgements AS receipt WHERE receipt.job_id = job.id AND receipt.attempt_id = job.attempt_id AND receipt.attempt_epoch = job.attempt_epoch) RETURNING job.id",
       )
       |> pog.parameter(pog.text(queue))
-      |> pog.parameter(contracts(settling))
+      |> pog.parameter(contracts(queue, settling))
       |> pog.returning(decode.field(0, decode.int, decode.success))
       |> store.execute_safely(on: postgres.connection(database))
       |> result.map(fn(returned) { list.length(returned.rows) })
   }
 }
 
-/// Reports the jobs of `queue` that are due and whose worker and version are in
-/// `settling`, but under other codec versions. A job of a worker that declares
-/// no settlement here waits for an operator, and is not reported.
-pub fn report_unsettled(
-  database: Database,
-  queue: String,
-  settling: List(#(Contract, declared.Settle)),
-) -> Nil {
-  case settling {
-    [] -> Nil
-    _ ->
-      unrunnable.report(
-        database,
-        queue,
-        telemetry.Unsettled,
-        is_due <> " AND " <> due.other_codecs_sql("$2"),
-        [contracts(settling)],
-      )
-  }
-}
-
-const is_due =
+/// Which uncertain jobs are due for their worker's settlement.
+pub const is_due =
   "state = 'uncertain' AND settle_at IS NOT NULL AND settle_attempt_id = attempt_id AND settle_at <= statement_timestamp()"
 
-fn contracts(settling: List(#(Contract, declared.Settle))) -> pog.Value {
-  due.contracts(list.map(settling, fn(entry) { entry.0 }))
+fn contracts(
+  queue: String,
+  settling: List(#(Contract, declared.Settle)),
+) -> pog.Value {
+  due.contracts(list.map(settling, fn(entry) { #(queue, entry.0) }))
 }
 
 /// Takes the earliest due job of a declared worker version. A job is due
@@ -209,18 +191,9 @@ fn take(
   lease_ms: Int,
   already: List(Int),
 ) -> pog.Query(Taken) {
-  pog.query(
-    "UPDATE grind_jobs AS job SET settle_at = "
-    <> due.postponed_sql("job.settle_tries", "$3")
-    <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
-    <> is_due
-    <> " AND "
-    <> due.fits_sql("$2")
-    <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
-    <> due.contract_columns,
-  )
+  pog.query(take_sql())
   |> pog.parameter(pog.text(queue))
-  |> pog.parameter(contracts(settling))
+  |> pog.parameter(contracts(queue, settling))
   |> pog.parameter(pog.int(lease_ms))
   |> pog.parameter(pog.array(pog.int, already))
   |> pog.returning({
@@ -239,6 +212,19 @@ fn take(
       correlation:,
     ))
   })
+}
+
+/// Takes the next due job. Its parameters are the queue, the contracts, the
+/// lease in milliseconds and the jobs to leave out.
+pub fn take_sql() -> String {
+  "UPDATE grind_jobs AS job SET settle_at = "
+  <> due.postponed_sql("job.settle_tries", "$3")
+  <> ", settle_tries = job.settle_tries + 1 FROM (SELECT id FROM grind_jobs AS job WHERE queue = $1 AND "
+  <> is_due
+  <> " AND "
+  <> due.unestimated_sql(due.fits_sql("$2"))
+  <> " AND NOT (id = ANY($4::bigint[])) ORDER BY settle_at, id FOR NO KEY UPDATE SKIP LOCKED LIMIT 1) AS candidate WHERE job.id = candidate.id RETURNING job.id, job.queue, job.settle_attempt_id, job.settle_tries, job.correlation, "
+  <> due.contract_columns
 }
 
 /// `[grind, diagnostic, settlement]` for a try that applied no decision; an

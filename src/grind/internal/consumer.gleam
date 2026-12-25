@@ -377,7 +377,7 @@ pub fn start_with_hooks(
   let ValidatedPolicy(lease_duration_ms:, ..) = policy
   let minimum_lease_ms =
     minimum_lease_for_deadline(postgres.statement_deadline_ms(database))
-  case registry.identities(workers), lease_duration_ms < minimum_lease_ms {
+  case registry.contracts(workers), lease_duration_ms < minimum_lease_ms {
     [], _ -> Error(NoRegisteredWorkers)
     _, True ->
       Error(LeaseTooShortForDeadline(lease_duration_ms, minimum_lease_ms))
@@ -1191,15 +1191,14 @@ fn finish_completion(
 }
 
 /// Claims into every free slot with one claim statement, unless shutdown has
-/// started, and starts the claimed attempts in selection order, then parks
-/// the rows whose codec contract no longer matches. The claim and the starts
-/// run inside one mailbox message, so a shutdown request cannot fall between
-/// a claim and its start. Renewal storage work runs in an
-/// independent actor and reserved pool.
+/// started, and starts the claimed attempts in selection order. The claim and
+/// the starts run inside one mailbox message, so a shutdown request cannot fall
+/// between a claim and its start. Renewal storage work runs in an independent
+/// actor and reserved pool.
 ///
 /// Every claim statement follows one bounded quarantine scan. A claimed row
-/// that cannot run here, or whose attempt actor does not start, is parked or
-/// released on its own and does not stop the other rows of its batch. After
+/// whose attempt actor does not start is released on its own and does not stop
+/// the other rows of its batch. After
 /// the batch the coordinator waits for the polling interval while a slot is
 /// free: fewer rows than free slots means the queue has no more due work.
 /// This avoids a hot loop while draining a backlog at available capacity.
@@ -1222,34 +1221,11 @@ fn fill_automatic_slots(
         )
       {
         Error(_) -> continue_if_idle(state)
-        Ok(rows) -> {
-          // Start every runnable row before any parking write, so parking
-          // time never sits between a runnable row's claim and its start.
+        Ok(claims) -> {
           let state =
-            list.fold(rows, state, fn(state, row) {
-              case row {
-                attempt.Runnable(claimed) ->
-                  activate_claim(state, Automatic, claimed).0
-                attempt.Mismatched(_) | attempt.Unrunnable(_) -> state
-              }
+            list.fold(claims, state, fn(state, claimed) {
+              activate_claim(state, Automatic, claimed).0
             })
-          // Then park every mismatched row of the batch in one statement.
-          let mismatches =
-            list.filter_map(rows, fn(row) {
-              case row {
-                attempt.Mismatched(mismatch) -> Ok(mismatch)
-                attempt.Runnable(_) | attempt.Unrunnable(_) -> Error(Nil)
-              }
-            })
-          // A failed write is reported by its own event; its rows then stay
-          // executing until their leases expire.
-          let _ =
-            attempt.park(
-              state.database,
-              state.queue,
-              state.attempt_owner,
-              mismatches,
-            )
           continue_if_idle(state)
         }
       }

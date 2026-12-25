@@ -319,6 +319,7 @@ The write and the end of the job commit together or not at all.
 - It runs when the handler or a settlement ends the job without success. It does not run for a success, nor when a person ends the job: by cancelling one that waits, or through `grind/admin`. Whoever does that must write the row.
 - It may run more than once, so it must write only on its transaction and must not end it. Anything else is a follow-up job submitted there with `grind.submit_in`.
 - `telemetry.ending_failed` reports each failed try, and `telemetry.ended` the end of the job. If no node can run the function any more, `admin.end_answered_in` ends the job in your transaction.
+- Let the jobs of an old worker or codec version finish before you remove it. A server takes only jobs whose worker, version and codec versions it registers; the others stay queued. See [Cancel a job that no worker takes](#cancel-a-job-that-no-worker-takes).
 - Give the worker a new version when you add an ending to one that is already deployed, or accept that jobs which older nodes end during the deploy have no row.
 - Grind locks the job's row first and the function locks yours after it. A transaction that takes them in the opposite order can deadlock with it.
 
@@ -364,7 +365,7 @@ A durable runtime, or any caller that records attempts at an outside effect, nee
 | `Succeeded(output)`, `ConfirmSuccess(output)`                                                      | done           | The handler or an operator reports the effect performed; only a committed `Succeeded` outcome proves the output is stored. An output its encoder refuses commits `RuntimeFailed` instead, and a `ConfirmSuccess` staged with `admin.resolve_uncertain_in` commits only with the caller's transaction. |
 | `Failed(error)`, `ConfirmFailure(error)`, `Failed` outcome with `Business` or `BusinessUnrecorded` | failed         | Only under the rule below; Grind retries `Failed` and records no claim about the effect.                                                                                                                                                                                                              |
 | `AuthorizeReplay`                                                                                  | failed         | Under the rule below; the job runs again.                                                                                                                                                                                                                                                             |
-| `Failed` outcome with `ContractMismatch`                                                           | failed         | The handler did not run.                                                                                                                                                                                                                                                                              |
+| `Failed` outcome with `ContractMismatch`                                                           | failed         | The handler did not run. Only a node before 0.5.0 writes it.                                                                                                                                                                                                                                          |
 | `Uncertain(evidence)`, `LeaveUncertain(reason)`, an abandoned attempt under `HoldUncertain`        | uncertain      | Held until an operator or a declared settlement decides.                                                                                                                                                                                                                                              |
 | `Failed` outcome with `RuntimeFailure`                                                             | uncertain      | The handler's result was refused after it ran, or its stored input did not decode; the outcome does not say which.                                                                                                                                                                                    |
 | `Snoozed`, `Discarded`, `Cancelled`                                                                | none           | Decisions about running again; a cancellation replaces only an attempt that failed, snoozed or stopped.                                                                                                                                                                                               |
@@ -379,6 +380,56 @@ A handler that performs an outside effect returns `Failed` (or `Snoozed`) only w
 - Cancellation is cooperative intent. It cannot retract an effect or promise that the handler did no work. A running handler that returns `Succeeded` anyway, or whose result Grind refuses, keeps that outcome; one that fails, snoozes, discards or stops ends `Cancelled`, with no retry.
 - `await` may return `Pending`; it does not cancel the job. Its final storage read can exceed the requested wait, and queued database checkout can exceed the storage-call deadline.
 - Receipts are pruned with finished jobs. For deduplication or audit history that must outlive job retention, keep an application-owned business record.
+
+## Cancel a job that no worker takes
+
+A server takes only jobs whose worker, version and codec versions it registers. When you remove an old version too early, its jobs stay queued for ever. Deploy the version again, or cancel the jobs.
+
+`telemetry.unrunnable_jobs` with the work `Unclaimed` names each queue and contract with such jobs, how many are due, and how long the oldest one is due. Every server sends it once a minute for all queues, so alert on the age:
+
+- The event names what one server cannot run. Another server or service may run it, as in a rolling deploy. Then the age stays low while that server keeps up.
+- The age of a job that no server runs grows with every event. Alert above the longest wait that you accept.
+- An event is sent for at most 100 contracts, those whose oldest jobs wait longest. `contracts` says how many there are.
+- A report that fails, for example because the database is away, sends nothing until the next minute.
+- The report reads all due jobs: about 20 ms with 100,000 of them and 140 ms with 1,000,000, on a local PostgreSQL 17.
+
+Before you cancel, make sure that no server or service still has these versions. `grind.cancel` needs a handle. If you do not have the one of the submission, take the ids of the queue's jobs from `admin.list` and bind each one to a stand-in worker with the contract of the event. A job of another contract is refused:
+
+<!-- prettier-ignore-start -->
+
+<!-- snips: examples/usage/src/grind_usage/observations.gleam#cancel-unclaimed -->
+```gleam
+fn cancel_unclaimed(
+  jobs: grind.Grind,
+  contract: telemetry.UnrunnableJobsMetadata,
+  job_id: Int,
+) -> Result(grind.CancelResult, String) {
+  let codec = fn(version) {
+    worker.codec(fn(_) { Error("never written") }, decode.dynamic)
+    |> worker.with_codec_version(version)
+  }
+  // It never runs. `bind` refuses a job of another contract.
+  let stand_in =
+    worker.new(
+      contract.worker_id,
+      input: codec(contract.input_version),
+      output: codec(contract.output_version),
+      perform: Ok,
+    )
+    |> worker.with_version(contract.worker_version)
+  let stand_in = case contract.error_version {
+    Some(version) -> worker.with_error_codec(stand_in, codec(version))
+    None -> stand_in
+  }
+  use handle <- result.try(
+    grind.bind(jobs, stand_in, job_id)
+    |> result.map_error(grind.describe_read_error),
+  )
+  grind.cancel(jobs, handle) |> result.map_error(grind.describe_cancel_error)
+}
+```
+
+<!-- prettier-ignore-end -->
 
 ## Learn more
 

@@ -1903,9 +1903,7 @@ pub fn data_exception_code(error: pog.QueryError) -> Option(String) {
   }
 }
 
-/// Failures returned while running one claimed job. `QueueCodecMismatch` is
-/// returned after the row is durably marked `ContractMismatch`; it is an error
-/// to the batch caller but a committed job disposition.
+/// Failures returned while running one claimed job.
 pub type QueueRunError {
   QueueClaimFailed(pog.QueryError)
   QueueClaimReleaseFailed(pog.QueryError)
@@ -1925,14 +1923,9 @@ pub type QueueRunError {
   /// owned a live, executing row. The attached reason is a database snapshot.
   QueueAckStale(proposed: worker.Execution, reason: AckRejection)
   /// A fenced query returned a row count this module does not treat as
-  /// ordinary contention: an unregistered worker at claim time (candidate
-  /// selection should have excluded it) or more than one row matched by a
-  /// primary-key-fenced update (impossible, since `id` is a primary key) —
-  /// both a storage-layer contract this module itself relies on being
-  /// violated. `mark_contract_mismatch` also reports this for zero rows:
-  /// the claim's own fence no longer matched between claiming the row and
-  /// recording the mismatch — a lost-fence race, not an impossible state,
-  /// just one this path has no more specific recovery for today.
+  /// ordinary contention, such as more than one row matched by a
+  /// primary-key-fenced update (impossible, since `id` is a primary key): a
+  /// storage-layer contract this module itself relies on being violated.
   QueueStorageInvariantViolated
   QueueAckCommandConflict
   QueueAckProposalCodecMismatch(
@@ -1940,7 +1933,6 @@ pub type QueueRunError {
     stored: String,
     registered: String,
   )
-  QueueCodecMismatch(kind: worker.CodecKind, stored: String, registered: String)
 }
 
 pub type AckRejection {

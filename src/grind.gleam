@@ -75,6 +75,7 @@ import grind/internal/runtime
 import grind/internal/submission
 import grind/internal/unique as internal_unique
 import grind/internal/unique_admission
+import grind/internal/unrunnable
 import grind/internal/worker as definition
 import grind/job.{type JobHandle, type State}
 import grind/queue.{type Queue}
@@ -668,9 +669,9 @@ fn start_unlinked(
   start: fn() -> Result(actor.Started(a), actor.StartError),
 ) -> Result(actor.Started(a), actor.StartError)
 
-/// The pool, the forwarder, the runtime, one consumer per queue and the
-/// pruner, in start order. A child that restarts restarts every child after
-/// it, so consumers always run against the current runtime.
+/// The pool, the forwarder, the runtime, one consumer per queue, the pruner and
+/// the report of unrunnable jobs, in start order. A child that restarts restarts
+/// every child after it, so consumers always run against the current runtime.
 fn root_supervisor(
   config: Config,
   validated: postgres.ValidatedSettings,
@@ -722,7 +723,7 @@ fn root_supervisor(
         ),
       )
     })
-  case config.pruner {
+  let root = case config.pruner {
     Some(max_age_ms) -> {
       // The age was checked by `settings`; the other values are defaults.
       let assert Ok(policy) =
@@ -740,6 +741,12 @@ fn root_supervisor(
     }
     None -> root
   }
+  root
+  |> static_supervisor.add(unrunnable.supervised(
+    database,
+    unrunnable.accepted(list.map(queues, fn(entry) { { entry.0 }.workers })),
+    unrunnable.interval_ms,
+  ))
 }
 
 /// The runtime's pool, shared with the application: run your own queries
@@ -1227,7 +1234,8 @@ pub type Failure(error) {
   /// The input could not be decoded, or the output or error was rejected
   /// by its codec or exceeded the payload limit.
   RuntimeFailure
-  /// The stored codec versions no longer match the registered worker.
+  /// A node before 0.5.0 refused the job, because its stored codec versions did
+  /// not match the registered worker. Such a job now waits.
   ContractMismatch
 }
 

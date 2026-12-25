@@ -19,7 +19,8 @@ import grind/ended
 import grind/ending/support.{
   type Claimed, claim, count_rows, drain, finish, id, insert_row, is_repaired,
   make_due, plain, repair, rows_table, state, string_codec, try_ending, unique,
-  update_job, with_database, with_settings, with_short_deadline, with_url,
+  update_job, with_database, with_own_schema, with_settings, with_short_deadline,
+  with_url,
 }
 import grind/facade/support as facade
 import grind/internal/answer
@@ -32,6 +33,7 @@ import grind/internal/queue/settler
 import grind/internal/registry
 import grind/internal/settlement
 import grind/internal/store
+import grind/internal/unrunnable
 import grind/job as public_job
 import grind/support/diagnostics
 import grind/support/env.{queue_database_url}
@@ -234,27 +236,27 @@ pub fn a_node_without_the_ending_ends_its_own_jobs_test() {
 /// A node whose codec has another version could not read the job. It neither
 /// settles it nor ends it, and a node that has the version still can.
 pub fn a_node_with_another_codec_version_leaves_the_job_alone_test() {
-  use database <- with_database
+  use database <- with_own_schema
   let queue = unique("settler-contract")
   let table = rows_table(database, queue)
   let worker = settled_as_failed(queue) |> writing(table)
-  let other =
-    duties(worker |> worker.with_error_codec(versioned_codec("other")))
+  let recoded = worker |> worker.with_error_codec(versioned_codec("other"))
+  let other = duties(recoded)
   let claimed = claim(database, worker, "discard")
   abandon(claimed)
   let #(reported, attachment) =
     diagnostics.capture(telemetry.unrunnable_jobs(), fn(metadata) {
-      metadata.example.job_id == id(claimed)
+      metadata.queue == queue
     })
   use <- exception.defer(fn() { detach(attachment) })
 
   settler.settle_one(database, other, lease_ms, [])
   |> should.equal(Ok(settlement.NothingDue))
-  settler.report_unrunnable(database, claimed.duties)
+  report(database, worker)
   // Without a settlement the job waits for an operator, as designed.
-  settler.report_unrunnable(database, duties(plain(queue)))
+  report(database, plain(queue))
   process.receive(reported, within: 200) |> should.equal(Error(Nil))
-  settler.report_unrunnable(database, other)
+  report(database, recoded)
   let assert Ok(#(measurements, metadata)) =
     process.receive(reported, within: 2000)
   measurements.count |> should.equal(1)
@@ -262,7 +264,7 @@ pub fn a_node_with_another_codec_version_leaves_the_job_alone_test() {
   metadata.error_version |> should.equal(Some("1"))
   // The same for a worker that this node does not have at all.
   update_job(claimed, "worker_version = 'unknown'")
-  settler.report_unrunnable(database, other)
+  report(database, recoded)
   process.receive(reported, within: 200) |> should.equal(Error(Nil))
   update_job(claimed, "worker_version = '1'")
   settle(claimed)
@@ -408,39 +410,44 @@ pub fn the_end_is_announced_once_after_the_row_can_be_read_test() {
 
 /// A node reports the answers it cannot end, and nothing when it can.
 pub fn a_node_reports_the_answers_it_cannot_end_test() {
-  use database <- with_database
+  use database <- with_own_schema
   let queue = unique("settler-report")
   let table = rows_table(database, queue)
   let worker = plain(queue) |> writing(table)
   let #(reported, attachment) =
     diagnostics.capture(telemetry.unrunnable_jobs(), fn(metadata) {
-      metadata.example.queue == queue
+      metadata.queue == queue
     })
   use <- exception.defer(fn() { detach(attachment) })
   let first = claim(database, worker, "discard")
   finish(first) |> should.equal(Ok(True))
   let second = claim(database, worker, "discard")
   finish(second) |> should.equal(Ok(True))
-  let report = fn(worker) {
-    settler.report_unrunnable(database, duties(worker))
-  }
+  // The oldest answer is stored ten seconds ago.
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE grind_job_acknowledgements SET committed_at = committed_at - interval '10 seconds' WHERE job_id = $1",
+    )
+    |> pog.parameter(pog.int(id(first)))
+    |> pog.execute(on: postgres.connection(database))
 
-  report(worker)
+  report(database, worker)
   process.receive(reported, within: 200) |> should.equal(Error(Nil))
-  report(plain(queue))
+  report(database, plain(queue))
   let assert Ok(#(measurements, metadata)) =
     process.receive(reported, within: 2000)
   measurements.count |> should.equal(2)
   metadata.work |> should.equal(telemetry.Unended)
-  metadata.example.job_id |> should.equal(id(first))
+  metadata.worker_id |> should.equal(worker.id)
+  { measurements.oldest_due_age_ms >= 10_000 } |> should.be_true
+  { measurements.oldest_due_age_ms < 60_000 } |> should.be_true
 
   // An answer of a newer Grind is reported by a node that has the ending.
   update_job(second, "failure_cause = 'from_a_newer_grind'")
-  report(worker)
-  let assert Ok(#(measurements, metadata)) =
-    process.receive(reported, within: 2000)
+  report(database, worker)
+  let assert Ok(#(measurements, _)) = process.receive(reported, within: 2000)
   measurements.count |> should.equal(1)
-  metadata.example.job_id |> should.equal(id(second))
+  { measurements.oldest_due_age_ms < 10_000 } |> should.be_true
   let assert ending.Ended(job_id:, ..) = try_ending(second)
   job_id |> should.equal(id(first))
   try_ending(second) |> should.equal(ending.NothingDue)
@@ -1223,9 +1230,23 @@ fn settled_as_failed(queue: String) -> worker.Worker(String, String, String) {
 }
 
 fn duties(worker: worker.Worker(String, String, String)) -> registry.Duties {
+  registry.duties(registered(worker))
+}
+
+fn registered(
+  worker: worker.Worker(String, String, String),
+) -> registry.Registry {
   let assert Ok(workers) = registry.new(worker.queue)
   let assert Ok(workers) = registry.register(workers, worker)
-  registry.duties(workers)
+  workers
+}
+
+/// Reports as a node that runs only `worker`.
+fn report(
+  database: postgres.Database,
+  worker: worker.Worker(String, String, String),
+) -> Nil {
+  unrunnable.report(database, unrunnable.accepted([registered(worker)]))
 }
 
 /// Expires the job's lease and lets the cross-queue scan hold it uncertain.

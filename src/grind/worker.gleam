@@ -22,9 +22,11 @@
 //// and setters are total: an empty id, version or queue, or an
 //// out-of-range limit, is a programming error and panics with the
 //// worker's id. The worker id and version, and each codec version, are
-//// stored with every job, so a consumer runs a job only with the exact
-//// definition it was submitted under. Versions default to `"1"`; change one
-//// with `with_version` or `with_codec_version` when a stored shape changes.
+//// stored with every job, so a consumer takes a job only with the exact
+//// definition it was submitted under. Any other job waits for a node that has
+//// it. Versions default to `"1"`; change one with `with_version` or
+//// `with_codec_version` when a stored shape changes, and let the old jobs
+//// finish before you remove the old one.
 ////
 //// Each job carries a closure over the whole worker definition: the handler,
 //// the codecs, the retry policy and the settlement, with everything they
@@ -193,6 +195,24 @@ pub fn infallible(
 /// Sets the codec's stored version. Change it when the encoded shape
 /// changes, so jobs stored under the old shape are not decoded with the new
 /// decoder. Panics on an empty version.
+///
+/// **Let the old jobs finish before you remove the old version.** A job that no
+/// node can run stays queued, keeps its unique key, and a caller that waits for
+/// its result keeps waiting. `telemetry.unrunnable_jobs` reports such jobs. To
+/// run old and new jobs side by side, register the old codecs with the old
+/// worker version, and give the worker with the new codecs a new version
+/// (`with_version`). To give a waiting job up, cancel it with the handle of its
+/// submission: `grind.cancel` does not compare codec versions. Without the
+/// handle, see `telemetry.unrunnable_jobs`.
+///
+/// **A unique job that waits blocks the next one.** When the key does not change
+/// with the codec, `grind.submit` answers `Existing` with the waiting job, and
+/// nothing runs until the period of the policy ends: never, with
+/// `unique.while_retained`. A job that you submit again and again with such a
+/// policy stops without an error. The key of `unique.full_input` contains the
+/// version of the input codec only, and that of `unique.selected` none of the
+/// worker's three. Cancel the job with the handle in `Existing`, then submit
+/// again. Under the states `unique.AllRetained` a cancelled job keeps its key too.
 pub fn with_codec_version(
   codec: Codec(value),
   version: String,
@@ -556,8 +576,7 @@ pub fn with_settlement(
 ///   `grind/admin`. Your row then still says what it said before, usually that
 ///   the work is pending, although no job will do it. Whoever ends the job must
 ///   write the row, or something of yours must look for such rows.
-/// - **The stored input does not decode,** or the job ends
-///   `ContractMismatch`. The function needs the decoded input.
+/// - **The stored input does not decode.** The function needs it.
 /// - **A node whose worker has no ending runs or settles the job.** Adding an
 ///   ending to a worker that is already deployed: keep its version, and until
 ///   the last old node stops, a job that fails on an old node, or that an old

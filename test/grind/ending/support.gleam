@@ -37,6 +37,14 @@ pub fn with_database(run: fn(postgres.Database) -> Nil) -> Nil {
   with_settings(postgres.settings(url), run)
 }
 
+/// A database with a schema of its own, for what covers a whole schema.
+pub fn with_own_schema(run: fn(postgres.Database) -> Nil) -> Nil {
+  use url <- with_url
+  postgres.settings(url)
+  |> postgres.with_schema("ending_" <> int.to_string(unique_test_run_id()))
+  |> with_settings(run)
+}
+
 /// A database with the shortest storage deadline.
 pub fn with_short_deadline(run: fn(postgres.Database) -> Nil) -> Nil {
   use url <- with_url

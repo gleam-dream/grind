@@ -5,10 +5,9 @@
 //// without a mark. Once per poll interval it then settles the jobs that wait
 //// for a declared settlement, and ends the jobs whose stored answer waits for
 //// its worker's ending, one try at a time, while one is due. Each try runs in
-//// a process that ends with the settler. Once a minute it reports due jobs that
-//// this node can neither settle nor end. The settler runs under a supervisor of its own, so its
-//// crash restarts only it and never the consumer's coordinator or renewal
-//// pool.
+//// a process that ends with the settler. The settler runs under a
+//// supervisor of its own, so its crash restarts only it and never the
+//// consumer's coordinator or renewal pool.
 
 import gleam/erlang/process
 import gleam/list
@@ -28,15 +27,11 @@ import pog
 pub opaque type Message {
   /// Look for due jobs now.
   Look
-  /// Report the answers this node cannot end.
-  Report
 }
 
 /// The most tries one look runs before yielding to its mailbox, so a
 /// backlog cannot hold the settler past a shutdown request for long.
 const tries_per_look = 100
-
-const report_interval_ms = 60_000
 
 /// The settler under its own one-for-one supervisor, as a transient child
 /// of the consumer's supervisor: a settler whose restarts are exhausted
@@ -64,7 +59,6 @@ fn start(
 ) -> Result(actor.Started(process.Subject(Message)), actor.StartError) {
   actor.new_with_initialiser(1000, fn(self) {
     process.send(self, Look)
-    process.send(self, Report)
     actor.initialised(#(self, False))
     |> actor.returning(self)
     |> Ok
@@ -81,20 +75,9 @@ fn start(
         process.send_after(self, interval_ms, Look)
         actor.continue(#(self, recognised))
       }
-      Report -> {
-        report_unrunnable(database, duties)
-        process.send_after(self, report_interval_ms, Report)
-        actor.continue(state)
-      }
     }
   })
   |> actor.start
-}
-
-/// Reports the due jobs that this node can neither settle nor end.
-pub fn report_unrunnable(database: Database, duties: Duties) -> Nil {
-  settlement.report_unsettled(database, duties.queue, duties.settlements)
-  ending.report_unended(database, duties.queue, duties.endings)
 }
 
 /// `settlement.recognise_unmarked` for the workers that settle.

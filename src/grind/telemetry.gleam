@@ -10,14 +10,14 @@
 ////
 //// Lifecycle events, named `[grind, job, <event>]`, are emitted once a
 //// commit is proven: `admitted`, `claimed`, `acknowledged`, `quarantined`,
-//// `resolved`, `ended`, `cancellation_decided`, `released` and
-//// `contract_mismatch_recorded`. Each carries a `JobRef` with the job's
+//// `resolved`, `ended`, `cancellation_decided` and `released`. Each carries a `JobRef` with the job's
 //// correlation (the one given with `job.with_correlation`, or one Grind
 //// generated), and `JobMeasurements` with the node's monotonic time.
 //// `[grind, prune, completed]` and `[grind, prune, failed]` report one
 //// pruner batch. Diagnostic events, named `[grind, diagnostic, <event>]`,
 //// report renewal, acknowledgement, retry, checkout, claim-failure,
-//// parking-failure, capacity and settlement details; they do not imply a committed state.
+//// capacity, settlement, ending and unrunnable-job details; they do not imply a
+//// committed state.
 ////
 //// Events go through the runtime's bounded forwarder (1,024 in flight by
 //// default), so a slow handler never stalls a consumer. Delivery is
@@ -85,7 +85,7 @@ pub type JobRef {
 
 /// Shared attempt fencing fields carried by every event that is about one
 /// claimed attempt rather than the job as a whole (`acknowledged`, `claimed`,
-/// `quarantined`, `released`, `contract_mismatch_recorded`). `attempt` is the attempt
+/// `quarantined`, `released`). `attempt` is the attempt
 /// number (`grind_jobs.attempt_count` at the time of the event), distinct
 /// from `attempt_id` (the durable per-attempt identity) and `epoch` (this
 /// job's own attempt-fencing counter).
@@ -282,24 +282,6 @@ pub type ReleasedMetadata {
   ReleasedMetadata(ref: JobRef, attempt: AttemptRef, restored_state: job.State)
 }
 
-/// `[grind, job, contract_mismatch_recorded]` metadata: a claimed attempt parked in
-/// the terminal, nonclaimable `contract_mismatch` state (not returned to
-/// `queued` — contrast `released` above) because the registered worker's
-/// codec contract no longer matches what was persisted when the job was
-/// admitted (a deploy changed a codec version without a matching
-/// worker/version bump). `stored_version` is what the job holds;
-/// `registered_version` is what the registered worker declares. `grind.ReadError`
-/// uses the same two words.
-pub type ContractMismatchMetadata {
-  ContractMismatchMetadata(
-    ref: JobRef,
-    attempt: AttemptRef,
-    kind: job.CodecKind,
-    stored_version: String,
-    registered_version: String,
-  )
-}
-
 /// `[grind, prune, completed]` measurements: how many rows one
 /// `admin.prune_finished` call actually deleted from `grind_jobs` (each deleted job's own
 /// acknowledgement/uniqueness-submission/resolution receipts cascade with
@@ -422,20 +404,6 @@ fn cancellation_outcome_field() -> fields.Fields(CancellationOutcome) {
       case outcome {
         CancellationDecidedBeforeRun -> "cancelled_before_run"
         CancellationDecidedWhileRunning -> "cancellation_requested"
-      }
-    },
-  )
-}
-
-fn codec_kind_field() -> fields.Fields(job.CodecKind) {
-  fields.enum(
-    "kind",
-    [job.InputCodec, job.OutputCodec, job.ErrorCodec],
-    fn(kind) {
-      case kind {
-        job.InputCodec -> "input"
-        job.OutputCodec -> "output"
-        job.ErrorCodec -> "error"
       }
     },
   )
@@ -646,29 +614,6 @@ fn released_metadata_fields() -> fields.Fields(ReleasedMetadata) {
   fields.success(ReleasedMetadata(ref:, attempt:, restored_state:))
 }
 
-fn contract_mismatch_metadata_fields() -> fields.Fields(
-  ContractMismatchMetadata,
-) {
-  use ref <- fields.include(job_ref_fields(), get: fn(m) { m.ref })
-  use attempt <- fields.include(attempt_ref_fields(), get: fn(m) { m.attempt })
-  use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use stored_version <- fields.include(
-    fields.string("stored_version"),
-    get: fn(m) { m.stored_version },
-  )
-  use registered_version <- fields.include(
-    fields.string("registered_version"),
-    get: fn(m) { m.registered_version },
-  )
-  fields.success(ContractMismatchMetadata(
-    ref:,
-    attempt:,
-    kind:,
-    stored_version:,
-    registered_version:,
-  ))
-}
-
 fn prune_completed_measurements_fields() -> fields.Fields(
   PruneCompletedMeasurements,
 ) {
@@ -868,22 +813,6 @@ pub fn released() -> Event(JobMeasurements, ReleasedMetadata) {
   )
 }
 
-/// The `[grind, job, contract_mismatch_recorded]` event descriptor: a claimed attempt
-/// parked in the terminal, nonclaimable `contract_mismatch` state because a
-/// registered worker's codec contract no longer matches what was persisted
-/// at admission. Emitted strictly after the mismatch's own fenced
-/// `UPDATE ... RETURNING` returns a row.
-pub fn contract_mismatch_recorded() -> Event(
-  JobMeasurements,
-  ContractMismatchMetadata,
-) {
-  sinal.event(
-    job_event_name("contract_mismatch_recorded"),
-    job_measurement_fields(),
-    contract_mismatch_metadata_fields(),
-  )
-}
-
 /// The `[grind, prune, completed]` event descriptor: one aggregate per
 /// `admin.prune_finished` call, emitted strictly after that call's own
 /// autocommitted delete has already returned its counts — never one event
@@ -1019,7 +948,7 @@ pub type RenewalMetadata {
 }
 
 /// One returned ACK transaction/reconciliation path; duration includes reconciliation.
-/// Proposal validation before storage and contract-mismatch parking are excluded.
+/// Proposal validation before storage is excluded.
 pub type AcknowledgementMeasurements {
   AcknowledgementMeasurements(count: Int, duration_us: Int)
 }
@@ -1089,24 +1018,6 @@ pub type ClaimFailedMetadata {
   ClaimFailedMetadata(queue: QueueRef, stage: Operation, failure: FailureKind)
 }
 
-/// `[grind, diagnostic, parking_failed]` metadata: a claimed attempt whose
-/// stored codec version no longer matches the registered worker, and that
-/// could not be confirmed parked as `contract_mismatch`. Its handler never
-/// ran. Unless the write committed and only its reply was lost, the job stays
-/// executing until its lease expires, and is then recovered as an abandoned
-/// attempt: held uncertain, or replayed if its worker allows that.
-/// `stored_version` is what the job holds; `registered_version` is what the
-/// registered worker declares.
-pub type ParkingFailedMetadata {
-  ParkingFailedMetadata(
-    context: AttemptContext,
-    kind: job.CodecKind,
-    stored_version: String,
-    registered_version: String,
-    failure: FailureKind,
-  )
-}
-
 /// Why a try of the function a worker declares with `worker.with_ending`
 /// did not end its job.
 pub type EndingFailure {
@@ -1142,33 +1053,43 @@ pub type EndingFailedMetadata {
   )
 }
 
-/// Why this node leaves jobs of a queue alone.
+/// What waits for a step that this runtime cannot do.
 pub type UnrunnableWork {
-  /// The jobs are answered and due to end, and no worker this node registers
-  /// for the queue has an ending for them: it lacks the worker, its version,
+  /// The jobs are due to run, and no consumer of this runtime accepts their
+  /// contract in their queue. They stay queued.
+  Unclaimed
+  /// The jobs are answered and due to end, and no worker that this runtime
+  /// consumes has an ending for them: it lacks the queue, the worker, its version,
   /// its codec versions or the ending, or a newer Grind stored the answer.
   Unended
   /// The jobs are uncertain and due for their worker's declared settlement, and
-  /// this node registers that worker and version under other codec versions. A
-  /// job whose worker declares no settlement on this node is not reported: it
-  /// waits for an operator. Nor is a job that a node before schema 14 held
-  /// uncertain without a mark, until a node that can settle it starts.
+  /// this runtime consumes that worker and version in the same queue under other
+  /// codec versions. A job whose worker declares no settlement in this runtime for
+  /// the same queue is not reported: it waits for an operator. Nor is a job that
+  /// a node before schema 14 held uncertain without a mark, until a node that can
+  /// settle it starts.
   Unsettled
 }
 
-/// How many jobs were found. The count stops at 1,000, so 1,000 means "at
-/// least".
+/// The due jobs of one contract. `count` is how many, and `oldest_due_age_ms` how
+/// long the oldest is due.
+///
+/// `contracts` is how many contracts wait for the same work, this one included. A
+/// report names the 100 whose oldest jobs wait longest, so more than 100 means
+/// that the others are left out.
 pub type UnrunnableJobsMeasurements {
-  UnrunnableJobsMeasurements(count: Int)
+  UnrunnableJobsMeasurements(count: Int, oldest_due_age_ms: Int, contracts: Int)
 }
 
-/// `[grind, diagnostic, unrunnable_jobs]` metadata: why the jobs of one
-/// queue wait, and the one of them with the lowest id, with the codec versions
-/// it was admitted under.
+/// `[grind, diagnostic, unrunnable_jobs]` metadata: the work that waits, and the
+/// queue and the contract that its jobs were admitted under. `error_version` is
+/// `None` for a worker without an error codec.
 pub type UnrunnableJobsMetadata {
   UnrunnableJobsMetadata(
     work: UnrunnableWork,
-    example: JobRef,
+    queue: String,
+    worker_id: String,
+    worker_version: String,
     input_version: String,
     output_version: String,
     error_version: Option(String),
@@ -1350,22 +1271,47 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
   )
 }
 
-/// `[grind, diagnostic, parking_failed]`, one per job of the failed write.
-pub fn parking_failed() -> Event(JobMeasurements, ParkingFailedMetadata) {
-  sinal.event(
-    ["grind", "diagnostic", "parking_failed"],
-    job_measurement_fields(),
-    parking_failed_metadata_fields(),
-  )
-}
-
-/// `[grind, diagnostic, unrunnable_jobs]`. A consumer that polls on its own
-/// sends it at most once a minute, and only when it finds such jobs. During a
-/// rolling deploy it is normal. It means a problem when it does not stop after
-/// the deploy. For `Unended`, deploy the worker with its ending again, or end
-/// the jobs with `admin.end_answered_in`. For `Unsettled`, deploy the worker with
-/// the codec versions of the event again, or decide the jobs with
-/// `admin.resolve_uncertain`.
+/// `[grind, diagnostic, unrunnable_jobs]`: due jobs that this runtime cannot run,
+/// end or settle. It says nothing about other servers, which may run them. Every
+/// runtime sends one event for each queue and contract that has such jobs, when
+/// it starts and then once a minute. It looks at every due job of the schema, in
+/// every queue. A runtime without consumers can run no job, so it reports all
+/// that wait.
+///
+/// **Alert on the age.** During a rolling deploy, or when another service uses the
+/// same schema, the event is normal, and `oldest_due_age_ms` stays low while the
+/// others keep up. A job that no server runs grows older with every report. So
+/// does one in a long queue of another server: alert above the longest wait that
+/// you accept.
+///
+/// ```gleam
+/// sinal.observe(telemetry.unrunnable_jobs(), fn(waiting, contract) {
+///   case waiting.oldest_due_age_ms > 600_000 {
+///     True -> alert(contract)
+///     False -> Nil
+///   }
+/// })
+/// ```
+///
+/// For `Unclaimed`, deploy a worker with the versions of the event, or cancel the
+/// jobs. For `Unended`, deploy the worker with its ending again, or end the jobs
+/// with `admin.end_answered_in`. For `Unsettled`, deploy the worker with the codec
+/// versions of the event again, or decide the jobs with `admin.resolve_uncertain`.
+///
+/// **Cancel without the handle.** `admin.list` gives the ids of the queue's jobs.
+/// Give `grind.bind` an id and a stand-in worker, one with the worker id, the
+/// version and the codec versions of the event. `grind.cancel` takes the handle
+/// that it returns. The README has the code ("Cancel a job that no worker
+/// takes").
+///
+/// **Limits.** Every server repeats the report. Its cost grows with the backlog:
+/// about 20 ms with 100,000 due jobs and 140 ms with 1,000,000, on a local
+/// PostgreSQL 17 with all rows in memory. It makes three reads, one after the
+/// other. Each uses one connection of the pool and ends at the statement deadline,
+/// so with a database that hangs a report can hold a connection for up to three
+/// deadlines. That matters for a pool of one. A read that fails sends no event for
+/// that minute, so no event does not prove that nothing waits. A handler that
+/// crashes is removed by the Erlang `telemetry` library and gets no further event.
 pub fn unrunnable_jobs() -> Event(
   UnrunnableJobsMeasurements,
   UnrunnableJobsMetadata,
@@ -1381,20 +1327,39 @@ fn unrunnable_jobs_measurements_fields() -> fields.Fields(
   UnrunnableJobsMeasurements,
 ) {
   use count <- fields.include(fields.int("count"), get: fn(m) { m.count })
-  fields.success(UnrunnableJobsMeasurements(count:))
+  use oldest_due_age_ms <- fields.include(
+    fields.int("oldest_due_age_ms"),
+    get: fn(m) { m.oldest_due_age_ms },
+  )
+  use contracts <- fields.include(fields.int("contracts"), get: fn(m) {
+    m.contracts
+  })
+  fields.success(UnrunnableJobsMeasurements(
+    count:,
+    oldest_due_age_ms:,
+    contracts:,
+  ))
 }
 
 fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
   use work <- fields.include(
-    fields.enum("work", [Unended, Unsettled], fn(work) {
+    fields.enum("work", [Unclaimed, Unended, Unsettled], fn(work) {
       case work {
+        Unclaimed -> "unclaimed"
         Unended -> "unended"
         Unsettled -> "unsettled"
       }
     }),
     get: fn(m) { m.work },
   )
-  use example <- fields.include(job_ref_fields(), get: fn(m) { m.example })
+  use queue <- fields.include(fields.string("queue"), get: fn(m) { m.queue })
+  use worker_id <- fields.include(fields.string("worker_id"), get: fn(m) {
+    m.worker_id
+  })
+  use worker_version <- fields.include(
+    fields.string("worker_version"),
+    get: fn(m) { m.worker_version },
+  )
   use input_version <- fields.include(
     fields.string("input_version"),
     get: fn(m) { m.input_version },
@@ -1409,7 +1374,9 @@ fn unrunnable_jobs_metadata_fields() -> fields.Fields(UnrunnableJobsMetadata) {
   )
   fields.success(UnrunnableJobsMetadata(
     work:,
-    example:,
+    queue:,
+    worker_id:,
+    worker_version:,
     input_version:,
     output_version:,
     error_version:,
@@ -1645,29 +1612,6 @@ fn failure_field() -> fields.Fields(FailureKind) {
     [TimedOut, ConnectionUnavailable, Rejected, UnexpectedResult],
     failure_kind_to_string,
   )
-}
-
-fn parking_failed_metadata_fields() -> fields.Fields(ParkingFailedMetadata) {
-  use context <- fields.include(attempt_context_fields(), get: fn(m) {
-    m.context
-  })
-  use kind <- fields.include(codec_kind_field(), get: fn(m) { m.kind })
-  use stored_version <- fields.include(
-    fields.string("stored_version"),
-    get: fn(m) { m.stored_version },
-  )
-  use registered_version <- fields.include(
-    fields.string("registered_version"),
-    get: fn(m) { m.registered_version },
-  )
-  use failure <- fields.include(failure_field(), get: fn(m) { m.failure })
-  fields.success(ParkingFailedMetadata(
-    context:,
-    kind:,
-    stored_version:,
-    registered_version:,
-    failure:,
-  ))
 }
 
 fn ending_failed_metadata_fields() -> fields.Fields(EndingFailedMetadata) {
