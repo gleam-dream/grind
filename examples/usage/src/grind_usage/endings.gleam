@@ -98,7 +98,6 @@ pub fn run(url: String) -> Nil {
     testing.ended(
       job_id: 1,
       input: 8,
-      attempt: 20,
       cause: ended.BudgetExhausted("the provider refused the file"),
     )
   let assert Ok(Nil) = pog.transaction(db, set_aside(imports)(_, job))

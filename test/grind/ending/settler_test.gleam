@@ -211,8 +211,8 @@ pub fn two_endings_commit_together_test() {
 // -- A node without the ending ----------------------------------------------------------
 
 /// A node that runs or settles the job with an older worker ends it itself,
-/// and the row is never written. That is why adding an ending needs a new
-/// worker version (`worker.with_ending`).
+/// and the row is never written. `worker.with_ending` gives the two ways to add
+/// an ending to a live worker.
 pub fn a_node_without_the_ending_ends_its_own_jobs_test() {
   use database <- with_database
   let queue = unique("settler-old-node")
@@ -400,12 +400,38 @@ pub fn the_end_is_announced_once_after_the_row_can_be_read_test() {
 
   let assert Ok(#(_, event)) = process.receive(announced, within: 2000)
   event.final_state |> should.equal(public_job.Discarded)
-  event.cause |> should.equal(telemetry.JobDiscarded)
+  event.failure_cause |> should.equal(None)
   event.ending_try |> should.equal(2)
   event.attempt.attempt |> should.equal(1)
   process.receive(rows, within: 0) |> should.equal(Ok(#(1, job.Discarded)))
   try_ending(claimed) |> should.equal(ending.NothingDue)
   process.receive(announced, within: 200) |> should.equal(Error(Nil))
+}
+
+/// The event has the cause of `acknowledged`: why a failure was the last one.
+pub fn the_end_says_why_a_failure_was_the_last_one_test() {
+  use database <- with_database
+  let queue = unique("settler-cause")
+  let table = rows_table(database, queue)
+  let worker = plain(queue) |> writing(table) |> worker.with_max_attempts(1)
+  let #(announced, attachment) =
+    diagnostics.capture(telemetry.ended(), fn(metadata) {
+      metadata.ref.queue == queue
+    })
+  use <- exception.defer(fn() { detach(attachment) })
+  let assert Ok(url) = queue_database_url()
+  use jobs <- facade.with_runtime(url, fn(config) {
+    config |> facade.fast |> grind.with_worker(worker)
+  })
+
+  let assert Ok(grind.Inserted(handle)) =
+    grind.submit(jobs, job_of(worker, "fail"))
+
+  let assert Ok(grind.Failed(..)) =
+    grind.await(jobs, handle, within: duration.seconds(10))
+  let assert Ok(#(_, event)) = process.receive(announced, within: 2000)
+  event.final_state |> should.equal(public_job.BusinessFailed)
+  event.failure_cause |> should.equal(Some(public_job.BudgetExhausted))
 }
 
 /// A node reports the answers it cannot end, and nothing when it can.

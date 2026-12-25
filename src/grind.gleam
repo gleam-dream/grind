@@ -776,8 +776,8 @@ pub type StopOutcome {
   StoppedWithActiveWork(active_attempts: Int)
   /// The runtime stopped, but a queue did not say what it was running, for
   /// example because its process had crashed. At least this many attempts were
-  /// still running; there may have been more. Their claims are recovered when
-  /// their leases expire.
+  /// still running when their grace expired; there may have been more. Their
+  /// claims are recovered when their leases expire.
   StoppedUnconfirmed(active_attempts: Int)
 }
 
@@ -796,7 +796,10 @@ pub type StopError {
 
 /// Stops a runtime started with `start`, from any process: each queue
 /// stops claiming and waits up to its grace for running jobs, then every
-/// process stops, the pool last.
+/// process stops, the pool last. Each queue counts its running jobs when its own
+/// grace ends. A job that was counted can still finish while another queue waits
+/// longer, so `active_attempts` can be higher than the number of jobs that the
+/// stop cut off.
 pub fn stop(grind: Grind) -> Result(StopOutcome, StopError) {
   case runtime.stop_plan(grind) {
     Error(Nil) -> Error(NotStarted)
