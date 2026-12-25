@@ -1063,10 +1063,11 @@ pub type UnrunnableWork {
   /// its codec versions or the ending, or a newer Grind stored the answer.
   Unended
   /// The jobs are uncertain and due for their worker's declared settlement, and
-  /// this runtime consumes that worker and version under other codec versions. A
-  /// job whose worker declares no settlement in this runtime is not reported: it
-  /// waits for an operator. Nor is a job that a node before schema 14 held
-  /// uncertain without a mark, until a node that can settle it starts.
+  /// this runtime consumes that worker and version in the same queue under other
+  /// codec versions. A job whose worker declares no settlement in this runtime for
+  /// the same queue is not reported: it waits for an operator. Nor is a job that
+  /// a node before schema 14 held uncertain without a mark, until a node that can
+  /// settle it starts.
   Unsettled
 }
 
@@ -1305,9 +1306,12 @@ pub fn claim_failed() -> Event(ClaimFailedMeasurements, ClaimFailedMetadata) {
 ///
 /// **Limits.** Every server repeats the report. Its cost grows with the backlog:
 /// about 20 ms with 100,000 due jobs and 140 ms with 1,000,000, on a local
-/// PostgreSQL 17 with all rows in memory. It uses one connection of the pool, and
-/// each of its three reads ends at the statement deadline. A read that fails sends
-/// no event for that minute, so no event does not prove that nothing waits.
+/// PostgreSQL 17 with all rows in memory. It makes three reads, one after the
+/// other. Each uses one connection of the pool and ends at the statement deadline,
+/// so with a database that hangs a report can hold a connection for up to three
+/// deadlines. That matters for a pool of one. A read that fails sends no event for
+/// that minute, so no event does not prove that nothing waits. A handler that
+/// crashes is removed by the Erlang `telemetry` library and gets no further event.
 pub fn unrunnable_jobs() -> Event(
   UnrunnableJobsMeasurements,
   UnrunnableJobsMetadata,
