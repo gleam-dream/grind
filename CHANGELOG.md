@@ -44,6 +44,7 @@
 
 ### Added
 
+- `worker.json_codec` builds a codec from an encoder and a function that reads the stored JSON text. Use it with a library that reads JSON text itself, such as json_blueprint, whose next major version no longer makes a `gleam/dynamic/decode` decoder. `worker.codec` is unchanged. PostgreSQL can return the text with another member order and more spaces than it was written with, so give a reader with its own size limit more room than the payload limit.
 - `worker.with_ending` gives a worker a function that Grind runs in the transaction that ends a job without success, so the application's own rows commit with the end of the job or not at all. It covers a discard, a cancellation of a job that ran, a last or declined attempt, the snooze limit, a refused result and a settlement's `ConfirmFailure`. Grind stores the answer first, and then runs the function: the first time in the attempt's slot, and for a later try or a settled job in the queue's settler. A function that refuses is tried again; the handler and the settlement are not. The function reads the job and the typed cause through the new module `grind/ended`. It may run more than once and must write only on its transaction. It needs an error codec: `grind.with_worker` panics without one. Six rarer paths end a job without it, such as the cancellation of a job that waits; the documentation of `worker.with_ending` lists them, and two ways to add an ending to a worker that is already live. Workers without it end their jobs as before, and there is no migration. See ADR-0026.
 - `admin.end_answered_in` ends a job whose ending function no node can run any more, with its stored answer, in your own transaction.
 - `testing.ended` builds the value an ending function receives, for a test. `testing.drain` runs the endings of the jobs it runs, and `admin.settle_due` runs due endings after due settlements.
@@ -54,6 +55,7 @@
 ### Changed
 
 - The description of a job that snoozed too often reads "snooze limit reached after 7 snoozes: ...". It used to name the worker's limit, which a deploy may have changed since. Review anything that searches for "snooze limit of".
+- A stored value that its codec cannot read is described with the same words everywhere, such as "expected Int, found String at amount". A job's description, a settlement, an ending and `grind/testing` used to show the Gleam error value.
 - Every consumer that polls on its own runs a settler process, also when no worker declares a settlement or an ending.
 - Every runtime, also one without consumers, runs three queries a minute for `telemetry.unrunnable_jobs`. They read all due jobs of the schema: about 20 ms with 100,000 of them and 140 ms with 1,000,000, on a local PostgreSQL 17.
 

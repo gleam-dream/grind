@@ -12,7 +12,6 @@
 import exception
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -64,12 +63,12 @@ pub type Failure {
 pub fn erase(definition: Worker(input, output, error)) -> Option(End) {
   case definition.ending, definition.error {
     Some(write), Some(codec) -> {
-      let input_decoder = definition.input.decoder
-      let error_decoder = codec.decoder
+      let decode_input = definition.input.decode
+      let decode_error = codec.decode
       Some(fn(transaction, facts) {
         let Facts(job_id:, encoded_input:, answer:, correlation:) = facts
-        use input <- result.try(decoded(encoded_input, input_decoder))
-        use cause <- result.try(cause(answer, error_decoder))
+        use input <- result.try(decoded(encoded_input, decode_input))
+        use cause <- result.try(cause(answer, decode_error))
         let ended = ended.new(job_id:, input:, cause:, correlation:)
         case exception.rescue(fn() { write(transaction, ended) }) {
           Ok(Ok(Nil)) -> Ok(Nil)
@@ -82,19 +81,21 @@ pub fn erase(definition: Worker(input, output, error)) -> Option(End) {
   }
 }
 
-fn decoded(encoded: String, decoder: decode.Decoder(a)) -> Result(a, Failure) {
-  json.parse(encoded, decoder)
-  |> result.map_error(fn(error) { Undecodable(string.inspect(error)) })
+fn decoded(
+  encoded: String,
+  decode: fn(String) -> Result(a, String),
+) -> Result(a, Failure) {
+  decode(encoded) |> result.map_error(Undecodable)
 }
 
 fn cause(
   stored: Stored,
-  decoder: decode.Decoder(error),
+  decode_error: fn(String) -> Result(error, String),
 ) -> Result(ended.Cause(error), Failure) {
   let error = fn(make) {
     answer.error(stored)
     |> option.to_result(Undecodable("the job was admitted without an error"))
-    |> result.try(decoded(_, decoder))
+    |> result.try(decoded(_, decode_error))
     |> result.map(make)
   }
   let text = answer.text(stored)

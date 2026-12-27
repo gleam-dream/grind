@@ -125,7 +125,9 @@ pub fn perform_with(
   )
   use input <- result.try(
     definition.decode_codec(worker.input, worker.input.version, encoded)
-    |> result.map_error(fn(error) { InputUndecodable(string.inspect(error)) }),
+    |> result.map_error(fn(error) {
+      InputUndecodable(definition.describe_stored_codec_error(error))
+    }),
   )
   case definition.respond(worker, context, input) {
     definition.WorkerSucceeded(output) ->
@@ -158,7 +160,7 @@ fn round_trip(
   use #(version, encoded) <- result.try(definition.encode_value(codec, value))
   use Nil <- result.try(definition.jsonb_storable(encoded))
   definition.decode_codec(codec, version, encoded)
-  |> result.map_error(string.inspect)
+  |> result.map_error(definition.describe_stored_codec_error)
 }
 
 /// Why `drain` stopped early.

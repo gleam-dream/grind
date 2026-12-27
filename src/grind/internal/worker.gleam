@@ -12,6 +12,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
@@ -25,7 +26,7 @@ pub type Codec(value) {
   Codec(
     version: String,
     encode: fn(value) -> Result(json.Json, String),
-    decoder: decode.Decoder(value),
+    decode: fn(String) -> Result(value, String),
   )
 }
 
@@ -41,7 +42,36 @@ pub fn codec(
 ) -> Result(Codec(value), CodecError) {
   case version {
     "" -> Error(EmptyCodecVersion)
-    _ -> Ok(Codec(version:, encode:, decoder:))
+    _ -> Ok(Codec(version:, encode:, decode: decode_with(decoder)))
+  }
+}
+
+/// Decodes stored text with a standard-library decoder.
+pub fn decode_with(
+  decoder: decode.Decoder(value),
+) -> fn(String) -> Result(value, String) {
+  fn(encoded) {
+    json.parse(encoded, decoder) |> result.map_error(describe_decode_error)
+  }
+}
+
+fn describe_decode_error(error: json.DecodeError) -> String {
+  case error {
+    json.UnexpectedEndOfInput -> "unexpected end of input"
+    json.UnexpectedByte(byte) -> "unexpected byte " <> byte
+    json.UnexpectedSequence(sequence) -> "unexpected sequence " <> sequence
+    json.UnableToDecode(errors) ->
+      errors
+      |> list.map(fn(error) {
+        let decode.DecodeError(expected:, found:, path:) = error
+        "expected "
+        <> expected
+        <> ", found "
+        <> found
+        <> " at "
+        <> string.join(path, ".")
+      })
+      |> string.join("; ")
   }
 }
 
@@ -551,11 +581,11 @@ pub fn decode_codec(
   stored_version: String,
   encoded: String,
 ) -> Result(value, StoredCodecError) {
-  let Codec(version:, decoder:, ..) = codec
+  let Codec(version:, decode:, ..) = codec
   case version == stored_version {
     False ->
       Error(CodecVersionMismatch(registered: version, stored: stored_version))
-    True -> json.parse(encoded, decoder) |> result.map_error(InvalidStoredJson)
+    True -> decode(encoded) |> result.map_error(InvalidStoredJson)
   }
 }
 
@@ -576,7 +606,16 @@ pub fn codec_version(codec: Codec(value)) -> String {
 
 pub type StoredCodecError {
   CodecVersionMismatch(registered: String, stored: String)
-  InvalidStoredJson(json.DecodeError)
+  /// The codec's own reason.
+  InvalidStoredJson(String)
+}
+
+pub fn describe_stored_codec_error(error: StoredCodecError) -> String {
+  case error {
+    CodecVersionMismatch(registered:, stored:) ->
+      "stored codec version " <> stored <> " is not the worker's " <> registered
+    InvalidStoredJson(reason) -> reason
+  }
 }
 
 /// The JSON-safe result of one invocation after the typed worker is erased.
@@ -633,7 +672,8 @@ pub fn execute_encoded(
   max_payload_bytes: Int,
 ) -> Execution {
   case decode_codec(worker.input, input_version, encoded_input) {
-    Error(decode_error) -> ExecutedInvalidInput(string.inspect(decode_error))
+    Error(decode_error) ->
+      ExecutedInvalidInput(describe_stored_codec_error(decode_error))
     Ok(input) -> {
       let response = respond(worker, context, input)
       let retry_context =
@@ -816,11 +856,10 @@ pub fn readable_error(
 ) -> Result(Nil, String) {
   case worker.ending, worker.error {
     Some(_), Some(codec) ->
-      json.parse(encoded, codec.decoder)
+      codec.decode(encoded)
       |> result.replace(Nil)
-      |> result.map_error(fn(error) {
-        "the codec does not read back the error it encoded: "
-        <> string.inspect(error)
+      |> result.map_error(fn(reason) {
+        "the codec does not read back the error it encoded: " <> reason
       })
     _, _ -> Ok(Nil)
   }

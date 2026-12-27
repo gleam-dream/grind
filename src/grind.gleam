@@ -50,10 +50,8 @@
 //// variants: branch on `submit_error_kind`, `read_error_kind` and
 //// `cancel_error_kind` where a new variant should not break your code.
 
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -1410,39 +1408,12 @@ fn read_error(error: postgres.JobReadError) -> ReadError {
       )
     postgres.CodecContractMismatch(mismatch) ->
       CodecMismatch(convert.codec_mismatch(mismatch))
-    postgres.CodecFailed(definition.CodecVersionMismatch(registered:, stored:)) ->
-      UndecodableValue(
-        "stored codec version "
-        <> stored
-        <> " is not the worker's "
-        <> registered,
-      )
-    postgres.CodecFailed(definition.InvalidStoredJson(reason)) ->
-      UndecodableValue(describe_decode_error(reason))
+    postgres.CodecFailed(error) ->
+      UndecodableValue(definition.describe_stored_codec_error(error))
     postgres.InvalidStoredState(value) -> CorruptRecord(value)
     postgres.SucceededOutputMissing -> CorruptRecord("succeeded without output")
     postgres.ReceiptNotFound | postgres.ReceiptJobMismatch(..) -> JobNotFound
     postgres.HandleFromAnotherInstallation -> HandleFromAnotherDatabase
-  }
-}
-
-fn describe_decode_error(error: json.DecodeError) -> String {
-  case error {
-    json.UnexpectedEndOfInput -> "unexpected end of input"
-    json.UnexpectedByte(byte) -> "unexpected byte " <> byte
-    json.UnexpectedSequence(sequence) -> "unexpected sequence " <> sequence
-    json.UnableToDecode(errors) ->
-      errors
-      |> list.map(fn(error) {
-        let decode.DecodeError(expected:, found:, path:) = error
-        "expected "
-        <> expected
-        <> ", found "
-        <> found
-        <> " at "
-        <> string.join(path, ".")
-      })
-      |> string.join("; ")
   }
 }
 

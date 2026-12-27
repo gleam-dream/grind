@@ -114,7 +114,9 @@ fn settle_erased(
   ) = request
   use input <- result.try(
     worker.decode_codec(definition.input, input_version, encoded_input)
-    |> result.map_error(fn(error) { Undecodable(string.inspect(error)) }),
+    |> result.map_error(fn(error) {
+      Undecodable(worker.describe_stored_codec_error(error))
+    }),
   )
   let abandoned =
     worker.Abandoned(
