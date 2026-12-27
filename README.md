@@ -162,6 +162,8 @@ pub fn send(name: process.Name(grind.Message), email: Email) {
 
 <!-- prettier-ignore-end -->
 
+`worker.codec` takes a `gleam/dynamic/decode` decoder. For a library that reads JSON text itself, such as [json_blueprint](https://hexdocs.pm/json_blueprint), `worker.json_codec` takes a function from the stored text to a value or a reason.
+
 The example opts into startup migration. Version 15 builds an index with `CREATE INDEX CONCURRENTLY`, which PostgreSQL refuses inside a transaction; the [migration guide](https://github.com/gleam-dream/grind/blob/main/docs/MIGRATION.md#schema-version-15-builds-an-index-concurrently) lists what operators must do. In production, give DDL permission to the runtime only when that is your migration plan; otherwise call `grind.migrate` in a deployment step or use your migration tool. Choose one migration owner per schema.
 
 ## How the runtime fits together

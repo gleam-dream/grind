@@ -93,7 +93,8 @@ import sinal/correlation.{type Correlation}
 pub type Worker(input, output, error) =
   definition.Worker(input, output, error)
 
-/// A versioned JSON boundary for one value type. Build it with `codec`.
+/// A versioned JSON boundary for one value type. Build it with `codec` or
+/// `json_codec`.
 pub type Codec(value) =
   definition.Codec(value)
 
@@ -182,7 +183,43 @@ pub fn codec(
   encode: fn(value) -> Result(json.Json, String),
   decoder: decode.Decoder(value),
 ) -> Codec(value) {
-  definition.Codec(version: "1", encode:, decoder:)
+  definition.Codec(
+    version: "1",
+    encode:,
+    decode: definition.decode_with(decoder),
+  )
+}
+
+/// Like `codec`, for a library that reads JSON text itself, such as
+/// json_blueprint. `decode` receives JSON text and answers with the value or a
+/// reason. Grind shows that reason to operators, so keep private data out of
+/// it.
+///
+/// ```gleam
+/// worker.json_codec(
+///   encode: fn(order) {
+///     blueprint.to_json(order_codec(), order)
+///     |> result.map_error(blueprint.describe_encode_error)
+///   },
+///   decode: fn(text) {
+///     blueprint.decode_json_with_limits(order_codec(), text, value.unlimited())
+///     |> result.map_error(blueprint.describe_decode_error)
+///   },
+/// )
+/// ```
+///
+/// `decode` must accept two forms of the same document. One is the text of what
+/// `encode` returned: `grind/testing` reads it, and so does the check of an
+/// error before it is stored. The other is the text that PostgreSQL returns. It
+/// stores the document as `jsonb`, so the members of an object can be in
+/// another order, and spaces are added. That text can therefore be longer than the payload limit
+/// that Grind checks before it stores a value. Give a reader with its own size
+/// limit room for that, or no limit, as above.
+pub fn json_codec(
+  encode encode: fn(value) -> Result(json.Json, String),
+  decode decode: fn(String) -> Result(value, String),
+) -> Codec(value) {
+  definition.Codec(version: "1", encode:, decode:)
 }
 
 /// Adapts an encoder that cannot fail, such as `json.string`.

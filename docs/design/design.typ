@@ -205,7 +205,7 @@
         [Handler output or error after the handler ran], [Terminal RuntimeFailed with the output codec reason; no retry], [Acknowledgement],
         [Value confirmed by an operator resolution, including one carrying a NUL character; a resolution id or by carrying a control character; details carrying a NUL], [ResolutionValueRejected with the reason, before any SQL runs], [None],
       ))
-      #points([A validating codec encoder returns Result with a reason, and worker.infallible wraps a plain encoder. A json_blueprint codec maps its encode error to the reason with its describe function.])
+      #points([A validating codec encoder returns Result with a reason, and worker.infallible wraps a plain encoder. A codec holds one function from stored text to a value or a reason. worker.codec makes it from a standard decoder, and worker.json_codec takes it from the caller, so a library with its own text reader, such as json_blueprint, needs no standard decoder. The reader must accept the text of the encoder and the text of the stored jsonb document, which can have another member order and more spaces.])
     ]
   ])
 
