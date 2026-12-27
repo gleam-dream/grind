@@ -2,9 +2,11 @@
 //// a value, and what each refusal does.
 
 import gleam/dynamic/decode
+import gleam/int
 import gleam/io
 import gleam/json
 import gleam/option.{Some}
+import gleam/result
 import gleam/time/duration
 import grind
 import grind/job
@@ -54,8 +56,12 @@ fn declined_codec() -> worker.Codec(ChargeError) {
   )
 }
 
+/// `json_codec` takes a function that reads the JSON text itself, for a library
+/// such as json_blueprint. Here `int.parse` is that function.
 fn receipt_codec() -> worker.Codec(Int) {
-  worker.codec(worker.infallible(json.int), decode.int)
+  worker.json_codec(encode: worker.infallible(json.int), decode: fn(text) {
+    int.parse(text) |> result.replace_error("a receipt is a whole number")
+  })
 }
 
 /// A handler is a function from the decoded input to a `Result`. The error

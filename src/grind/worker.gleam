@@ -191,9 +191,9 @@ pub fn codec(
 }
 
 /// Like `codec`, for a library that reads JSON text itself, such as
-/// json_blueprint. `decode` receives the stored text and answers with the
-/// value or a reason. Grind shows that reason to operators, so keep private
-/// data out of it.
+/// json_blueprint. `decode` receives JSON text and answers with the value or a
+/// reason. Grind shows that reason to operators, so keep private data out of
+/// it.
 ///
 /// ```gleam
 /// worker.json_codec(
@@ -208,9 +208,11 @@ pub fn codec(
 /// )
 /// ```
 ///
-/// PostgreSQL stores the document as `jsonb`, so the text is not the one that
-/// `encode` produced: the members of an object can be in another order, and
-/// spaces are added. The text can therefore be longer than the payload limit
+/// `decode` must accept two forms of the same document. One is the text of what
+/// `encode` returned: `grind/testing` reads it, and so does the check of an
+/// error before it is stored. The other is the text that PostgreSQL returns. It
+/// stores the document as `jsonb`, so the members of an object can be in
+/// another order, and spaces are added. That text can therefore be longer than the payload limit
 /// that Grind checks before it stores a value. Give a reader with its own size
 /// limit room for that, or no limit, as above.
 pub fn json_codec(
