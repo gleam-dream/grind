@@ -1,3 +1,105 @@
+# Migrating Grind
+
+| From | To  | Read                                                                                                                                                                      |
+| ---- | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.4  | 0.5 | [Migrating from Grind 0.4 to 0.5](#migrating-from-grind-04-to-05)                                                                                                         |
+| 0.3  | 0.4 | One change: a job that succeeds while its cancellation is pending ends `succeeded`. See the [changelog](https://github.com/gleam-dream/grind/blob/main/CHANGELOG.md#040). |
+| 0.2  | 0.3 | [Migrating from Grind 0.2 to 0.3](#migrating-from-grind-02-to-03)                                                                                                         |
+
+When you skip versions, follow every row between yours and the new one, the oldest first.
+
+# Migrating from Grind 0.4 to 0.5
+
+Grind 0.5.0 is a breaking release. Change the dependency to `grind >= 0.5.0 and < 0.6.0` in `gleam.toml`. There is no schema migration: the schema stays at version 15. The [changelog](https://github.com/gleam-dream/grind/blob/main/CHANGELOG.md#050) gives the details and the reasons of every change named here.
+
+| Change                                                                        | Who must act                                                                  |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| [PostgreSQL 17 is the minimum](#postgresql-17-is-the-minimum)                 | Every installation on PostgreSQL 16 or older                                  |
+| [The connection is checked at start](#the-connection-is-checked-at-start)     | Installations behind a pooler, or that set connection parameters of their own |
+| [A codec change needs its own deploy](#a-codec-change-needs-its-own-deploy)   | Every installation that changes an input, output or error codec               |
+| [Read errors have other names](#read-errors-have-other-names)                 | Code that reads `WorkerMismatch` or `CodecMismatch`                           |
+| [The mismatch event is gone](#the-mismatch-event-is-gone)                     | Handlers and alerts for `contract_mismatch_recorded`                          |
+| [`grind.stop` has a new answer](#grindstop-has-a-new-answer)                  | Code that matches every `grind.StopOutcome`                                   |
+| [A handler that traps exits is killed](#a-handler-that-traps-exits-is-killed) | Handlers that trap exits                                                      |
+
+## Order of the upgrade
+
+1. Upgrade PostgreSQL to 17 or later.
+2. Behind a pooler, set it up as the README says under [Behind a connection pooler](https://github.com/gleam-dream/grind/blob/main/README.md#behind-a-connection-pooler).
+3. Deploy 0.5.0 without a change to any codec.
+4. When no server runs 0.4 any more, codecs may change again.
+
+Servers on 0.4 and 0.5 have not been tested together on one schema. To avoid that state, stop the 0.4 servers before you start the first 0.5 server.
+
+## PostgreSQL 17 is the minimum
+
+**What changed.** On an older server `grind.start` returns `Unavailable`, with a text that names both versions.
+
+**What to do.** Upgrade the server before you deploy.
+
+## The connection is checked at start
+
+**What changed.** Grind sets five connection parameters on its pool: `client_connection_check_interval`, `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` and `tcp_user_timeout`. They replace your own values of the same name. `grind.start` and `grind.supervised` refuse a session where the first one is 0, or where the schema is not the one of `grind.with_schema`. They also refuse a `pog.Config` that sets `default_transaction_isolation` to another level than `read committed`.
+
+**What to do.**
+
+- **PgBouncer in session mode** works with the setup in the README. Transaction mode does not work.
+- **A server that does not support `client_connection_check_interval`**, such as one on Windows, cannot be used.
+- **If your application needs another isolation level**, ask for it at the start of each transaction, or use a separate pool.
+- **Handle `QueryTimeout` as "the statement may have committed".** An outage of about 7 seconds or more can now close the pool's connections, also under your own statements on that pool.
+
+`grind.describe_start_error` names what is wrong when a start is refused.
+
+## A codec change needs its own deploy
+
+**What changed.** A server takes only jobs whose worker, version and codec versions it registers. A job with other codec versions stays queued. Servers on 0.4 took such a job and ended it as `contract_mismatch`.
+
+**What to do.**
+
+- **Do not change a codec in the deploy that brings 0.5.0.** A server on 0.4 can take a job of the new codec and end it.
+- **Let the jobs of an old codec version finish before you remove that version from your code**, or cancel them.
+- **Check unique jobs after a codec change.** A waiting job keeps its unique key, so a new submission with that key gets `Existing` and nothing runs. Cancel the waiting job with `grind.cancel` and the handle in `Existing`, then submit again.
+- **Alert on `telemetry.unrunnable_jobs`** with the work `Unclaimed`. It reports these jobs once a minute, with their number and the age of the oldest.
+
+## Read errors have other names
+
+**What changed.** `registered` is what your worker declares and `stored` is what the job holds. `grind.CodecMismatch` holds one value, `job.CodecMismatch`, and `job.CodecKind` is removed.
+
+| In                     | 0.4                | 0.5                  |
+| ---------------------- | ------------------ | -------------------- |
+| `grind.WorkerMismatch` | `expected_id`      | `registered_id`      |
+| `grind.WorkerMismatch` | `expected_version` | `registered_version` |
+| `grind.WorkerMismatch` | `actual_id`        | `stored_id`          |
+| `grind.WorkerMismatch` | `actual_version`   | `stored_version`     |
+
+```gleam
+// 0.4
+Error(grind.CodecMismatch(job.OutputCodec, expected, actual)) -> ..
+
+// 0.5
+Error(grind.CodecMismatch(job.OutputCodecMismatch(registered:, stored:))) -> ..
+```
+
+The compiler finds every use. Do not replace `expected` and `actual` by a text search: the removed event used them for opposite sides.
+
+## The mismatch event is gone
+
+**What changed.** `telemetry.contract_mismatch_recorded` and `telemetry.ContractMismatchMetadata` are removed, because no job ends that way any more.
+
+**What to do.** Delete the handlers, and move alerts to `telemetry.unrunnable_jobs`. The compiler does not find a handler outside Gleam that is attached to `[grind, job, contract_mismatch_recorded]`. It gets no more events.
+
+## `grind.stop` has a new answer
+
+**What changed.** `StoppedUnconfirmed(active_attempts:)` says that the runtime stopped, but that a queue did not report what it was running. At least that many attempts were still running.
+
+**What to do.** Add the case. A deploy script can go on after it. After `Error(StopTimedOut)` a process may still run, and a new runtime under the same name may be refused.
+
+## A handler that traps exits is killed
+
+**What changed.** Such a handler is killed without a message when its queue's shutdown grace expires or its queue's process crashes. It used to receive the shutdown signal as a message and keep running, so a second attempt could start beside it.
+
+**What to do.** Finish cleanup that must happen within the grace, or do it in another process.
+
 # Migrating from Grind 0.2 to 0.3
 
 Grind 0.3.0 is a breaking release. Change the dependency to `grind >= 0.3.0 and < 0.4.0` in `gleam.toml`, then work through the sections below in order. The first one affects every installation.

@@ -438,5 +438,5 @@ fn cancel_unclaimed(
 - [Compiled usage examples](examples/usage/README.md) cover workers, jobs, transactions, handlers, runtime configuration, uniqueness, recovery, retention, and migrations.
 - [Public consumer guide](consumer/README.md) exercises the API from a separate package.
 - [Design and operating contracts](docs/design/design-layer.pdf) document defaults and the detailed boundaries.
-- [Migration guide](https://github.com/gleam-dream/grind/blob/main/docs/MIGRATION.md) lists what to change when upgrading from 0.2.
+- [Migration guide](https://github.com/gleam-dream/grind/blob/main/docs/MIGRATION.md) lists what to change for each breaking release, and the [changelog](https://github.com/gleam-dream/grind/blob/main/CHANGELOG.md) lists every change.
 - [Benchmark method and retained results](docs/BENCHMARKS.md) include historical measurements and their limits.
