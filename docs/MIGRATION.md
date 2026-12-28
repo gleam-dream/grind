@@ -39,13 +39,19 @@ Servers on 0.4 and 0.5 have not been tested together on one schema. To avoid tha
 
 ## The connection is checked at start
 
-**What changed.** Grind sets five connection parameters on its pool: `client_connection_check_interval`, `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` and `tcp_user_timeout`. They replace your own values of the same name. `grind.start` and `grind.supervised` refuse a session where the first one is 0, or where the schema is not the one of `grind.with_schema`. They also refuse a `pog.Config` that sets `default_transaction_isolation` to another level than `read committed`.
+**What changed.** Grind adds five connection parameters to its pool: `client_connection_check_interval`, `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` and `tcp_user_timeout`. Like `idle_in_transaction_session_timeout`, which Grind set before, they now replace your own values of the same name. `grind.start` and `grind.supervised` refuse:
+
+- a session where `client_connection_check_interval` is 0, or where the schema is not the one of `grind.with_schema`;
+- a `pog.Config` that sets `default_transaction_isolation` to another level than `read committed`;
+- a `pog.Config` whose `options` parameter contains the name `default_transaction_isolation`, whatever its value.
 
 **What to do.**
 
 - **PgBouncer in session mode** works with the setup in the README. Transaction mode does not work.
 - **A server that does not support `client_connection_check_interval`**, such as one on Windows, cannot be used.
 - **If your application needs another isolation level**, ask for it at the start of each transaction, or use a separate pool.
+- **Remove `default_transaction_isolation` from `options`**, also when it asks for `read committed`.
+- **If a transaction of yours needs another idle limit**, set it with `SET LOCAL idle_in_transaction_session_timeout` inside that transaction. Grind's value is twice its statement deadline.
 - **Handle `QueryTimeout` as "the statement may have committed".** An outage of about 7 seconds or more can now close the pool's connections, also under your own statements on that pool.
 
 `grind.describe_start_error` names what is wrong when a start is refused.
@@ -58,8 +64,8 @@ Servers on 0.4 and 0.5 have not been tested together on one schema. To avoid tha
 
 - **Do not change a codec in the deploy that brings 0.5.0.** A server on 0.4 can take a job of the new codec and end it.
 - **Let the jobs of an old codec version finish before you remove that version from your code**, or cancel them.
-- **Check unique jobs after a codec change.** A waiting job keeps its unique key, so a new submission with that key gets `Existing` and nothing runs. Cancel the waiting job with `grind.cancel` and the handle in `Existing`, then submit again.
-- **Alert on `telemetry.unrunnable_jobs`** with the work `Unclaimed`. It reports these jobs once a minute, with their number and the age of the oldest.
+- **Check unique jobs after a codec change.** A waiting job keeps its unique key, so a new submission with that key gets `Existing` and nothing runs. Cancel the waiting job with `grind.cancel` and the handle in `Existing`, then submit again. Under the states `unique.AllRetained` a cancelled job keeps its key too: change the policy, or wait until its period ends or the job is deleted.
+- **Alert on `telemetry.unrunnable_jobs`** with the work `Unclaimed`. It reports these jobs once a minute, with their number and the age of the oldest. One report names at most 100 contracts, those whose oldest jobs wait longest, and `contracts` says how many there are.
 
 ## Read errors have other names
 
